@@ -1,0 +1,32 @@
+FreeBSD/RP2350 (Pico2BSD) -- third-party notices
+===============================================
+
+FreeBSD 15.2-RELEASE sys/libkern (vendor/freebsd/sys/libkern/)
+  Copyright (c) 1992-2025 The FreeBSD Project and contributors.
+  SPDX-License-Identifier: BSD-2-Clause / BSD-3-Clause per file.
+  The full FreeBSD compilation copyright notice is in
+  vendor/freebsd/COPYRIGHT. The files are unmodified sources compiled against
+  compat/sys/*.h with an fbsd_ symbol prefix to avoid newlib collisions.
+
+lwIP 2.2.1 (from the Pico SDK at $PICO_SDK_PATH/lib/lwip)
+  Copyright (c) Swedish Institute of Computer Science and contributors.
+  SPDX-License-Identifier: BSD-3-Clause.
+
+Raspberry Pi Pico SDK 2.x (runtime, TinyUSB, PIO/DMA helpers)
+  Copyright (c) 2020-2025 Raspberry Pi (Trading) Ltd.
+  SPDX-License-Identifier: BSD-3-Clause (some bundled components have their
+  own permissive licenses; see files under the SDK).
+
+CYW43 host driver and WLAN firmware (lib/cyw43-driver in the Pico SDK)
+  Copyright (C) 2019-2022 George Robotics Pty Ltd.
+  Licensed for use with Raspberry Pi Ltd semiconductor devices under
+  lib/cyw43-driver/LICENSE.RP; also available from the copyright owner under
+  other terms. The radio firmware blob is redistributed under the same terms.
+  This firmware is only intended to be built and run on RP2350/RP2040-class
+  Raspberry Pi devices.
+
+TinyUSB (from the Pico SDK)
+  Copyright (c) 2019 Ha Thach (tinyusb.org) and contributors.
+  SPDX-License-Identifier: MIT.
+
+No GPL-2.0/GPL-3.0 code is copied from Linux, PicoLinux or rp2350-native-linux.

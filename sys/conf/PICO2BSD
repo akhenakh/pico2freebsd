@@ -1,0 +1,23 @@
+# FreeBSD/RP2350 kernel configuration -- Pico2BSD
+#
+# The RP2350 port is a no-MMU bare-metal configuration of the FreeBSD kernel
+# services.  The machine-dependent layer lives in sys/arm/rp2350 and is built
+# with the Pico SDK toolchain; see CMakeLists.txt for the actual build.
+
+ident		PICO2BSD
+machine		arm
+cpu		CPU_CORTEX_M33
+makeoptions	NO_MMU
+makeoptions	CONF_CFLAGS="-mthumb -march=armv8-m.main+fp+dsp"
+
+options		NO_MMU
+options		MPU
+options		LIBKERN
+options		PICO2BSD_LWIP
+options		PICO2BSD_CYW43439
+
+device		usb_cdc
+device		cyw43439
+device		wlan
+device		ether
+device		loop

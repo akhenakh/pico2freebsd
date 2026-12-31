@@ -1,0 +1,19 @@
+boards:
+  - id: pico2bsd
+    name: FreeBSD/RP2350 (Pico2BSD)
+    description: RP2350A · 4 MB flash · CYW43439 on GP23/24/25/29 · USB CDC console
+    package: qfn60
+    scope: [0, 1]
+    flash_size_mb: 4
+    wifi:
+      kind: cyw43439
+      reg_on: 23
+      data: 24
+      cs: 25
+      clk: 29
+      mac: 02:11:22:33:44:55
+      ssid: "Test Network"
+      password: "secret123"
+      hosts:
+        app.lan: 10.0.2.2
+        pico.test: 10.0.2.2
