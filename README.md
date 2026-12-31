@@ -25,6 +25,14 @@ Requirements: `arm-none-eabi-gcc`, CMake, Ninja, Pico SDK 2.x, Python 3 and
 ./build.sh                    # build/pico2bsd.elf + build/pico2bsd.uf2
 ./run.sh                      # boot on rp2350sim and stop at the prompt
 python3 scripts/test_net.py   # full boot + Wi-Fi + DHCP + DNS + ping + HTTP check
+
+# or through the Taskfile:
+task build                    # build firmware
+task run                      # boot to shell prompt
+task test                     # end-to-end boot/Wi-Fi/network checks
+task ui                       # desktop UI on the console tab (live reload)
+task ui:snapshot              # headless UI frame -> build/ui-console.png
+task --list                   # all tasks
 ```
 
 `run.sh` boots with `boards/pico2bsd.yaml` and stops when `pico2bsd# ` appears.
@@ -104,6 +112,24 @@ pico2bsd#
 
 Arguments with spaces can be quoted, e.g.
 `wifi join "Test Network" secret123`.
+
+## Taskfile tasks
+
+`Taskfile.yml` wraps the workflow (`task --list` shows all of them):
+
+| Task | Description |
+|---|---|
+| `build`, `clean`, `rebuild` | firmware build lifecycle; `WIFI_SSID`/`WIFI_PASS` env override defaults |
+| `run` | boot on `rp2350sim` and stop at the shell prompt |
+| `console` | boot with an interactive USB CDC console on stdin/stdout |
+| `test`, `ci` | build and run the full verification suite |
+| `boards:check` | validate `boards/pico2bsd.yaml` |
+| `size` | `arm-none-eabi-size` of the ELF |
+| `ui` | run `rp2350sim-ui --board pico2bsd --tab console --watch` |
+| `ui:snapshot` | render a headless UI frame to `build/ui-console.png` (uses `xvfb-run` without a display) |
+
+`task ui UI_FLAGS="--tab wifi --turbo"` passes extra flags to `rp2350sim-ui`;
+set `RP2350SIM_BOARDS` via the task automatically.
 
 ## Repository layout
 

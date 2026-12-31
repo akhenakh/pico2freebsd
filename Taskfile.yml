@@ -1,0 +1,110 @@
+version: '3'
+
+vars:
+  BUILD_DIR: build
+  FW: '{{.ROOT_DIR}}/build/pico2bsd.elf'
+  BOARDS: '{{.ROOT_DIR}}/boards/pico2bsd.yaml'
+  BOARD: pico2bsd
+  SIM:
+    sh: |
+      if [ -x "{{.ROOT_DIR}}/../rp2350sim/rp2350sim" ]; then
+        echo "{{.ROOT_DIR}}/../rp2350sim/rp2350sim"
+      else
+        command -v rp2350sim || echo rp2350sim
+      fi
+  UI:
+    sh: |
+      if [ -x "{{.ROOT_DIR}}/../rp2350sim/rp2350sim-ui" ]; then
+        echo "{{.ROOT_DIR}}/../rp2350sim/rp2350sim-ui"
+      else
+        command -v rp2350sim-ui || echo rp2350sim-ui
+      fi
+  VIRTUAL_SECONDS: '120'
+  WALL_TIMEOUT: 60s
+
+tasks:
+  default:
+    desc: Build the FreeBSD/RP2350 firmware image
+    cmds:
+      - task: build
+
+  build:
+    desc: Build build/pico2bsd.elf and build/pico2bsd.uf2 (env WIFI_SSID/WIFI_PASS override defaults)
+    cmds:
+      - ./build.sh
+
+  clean:
+    desc: Remove build output
+    cmds:
+      - rm -rf {{.BUILD_DIR}}
+
+  rebuild:
+    desc: Clean and rebuild the firmware
+    cmds:
+      - task: clean
+      - task: build
+
+  run:
+    desc: Boot on rp2350sim and stop at the pico2bsd shell prompt
+    deps: [build]
+    cmds:
+      - ./run.sh {{.CLI_ARGS}}
+
+  console:
+    desc: Boot with an interactive USB CDC console on stdin/stdout
+    deps: [build]
+    cmds:
+      - >-
+        {{.SIM}} -boards {{.BOARDS}} -board {{.BOARD}}
+        -fw {{.FW}} -seconds {{.VIRTUAL_SECONDS}}
+        -wall-timeout 10m -stdin -log-format text
+
+  test:
+    desc: Run the end-to-end boot, Wi-Fi, DHCP, DNS, ping and HTTP checks
+    deps: [build]
+    cmds:
+      - python3 scripts/test_net.py --sim {{.SIM}} --fw {{.FW}}
+
+  boards:check:
+    desc: Validate boards/pico2bsd.yaml with rp2350sim
+    cmds:
+      - '{{.SIM}} -check-boards {{.BOARDS}}'
+
+  size:
+    desc: Show firmware size
+    deps: [build]
+    cmds:
+      - arm-none-eabi-size build/pico2bsd.elf
+
+  ui:
+    desc: Run FreeBSD/RP2350 in rp2350sim-ui on the console tab (live reload)
+    deps: [build]
+    env:
+      RP2350SIM_BOARDS: '{{.BOARDS}}'
+    cmds:
+      - >-
+        {{.UI}} --board {{.BOARD}} --tab console --watch
+        {{.UI_FLAGS}} {{.FW}}
+
+  ui:snapshot:
+    desc: Render a headless rp2350sim-ui frame to build/ui-console.png
+    deps: [build]
+    env:
+      RP2350SIM_BOARDS: '{{.BOARDS}}'
+    cmds:
+      - |
+        set -eu
+        mkdir -p {{.BUILD_DIR}}
+        if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+          {{.UI}} --board {{.BOARD}} --tab console --run 1.5 \
+            --png {{.BUILD_DIR}}/ui-console.png {{.FW}}
+        else
+          xvfb-run -a {{.UI}} --board {{.BOARD}} --tab console --run 1.5 \
+            --png {{.BUILD_DIR}}/ui-console.png {{.FW}}
+        fi
+
+  ci:
+    desc: Build and run the full verification suite
+    cmds:
+      - task: build
+      - task: test
