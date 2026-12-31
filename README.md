@@ -269,14 +269,6 @@ FreeBSD code actually compiled into the image: `sys/libkern` `strlen`,
 `memcmp`, `memset` and `ffs` from FreeBSD 15.2-RELEASE. They are linked under
 an `fbsd_` prefix to avoid newlib symbol clashes and are used by the shell.
 
-### Bugs/gaps found in the simulator path
-
-The Pico SDK CYW43 driver required a small simulator detail to pass DHCP:
-lwIP 2.2.1 enables address-conflict detection by default; the virtual AP does
-not answer the probe ARP for the address it leases. The port sets
-`LWIP_DHCP_DOES_ACD_CHECK=0` in `lwipopts.h`. Wi-Fi association, DHCP offer/ACK,
-DNS, ICMP and TCP all work through `rp2350sim`'s CYW43439 model.
-
 ## Scope and limitations
 
 - This is a **minimal FreeBSD-derived kernel port**, not the full FreeBSD
