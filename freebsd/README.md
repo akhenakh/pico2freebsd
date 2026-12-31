@@ -93,6 +93,41 @@ working board image remains available as a test oracle.
     `pico2bsd` board (CYW43439 + host TCP forward), waits for the mailbox
     service, then verifies SSH exec of `uname -a; cat /hello.txt; ls; ifconfig`
     returns FreeBSD/ramfs output and core-1 Wi-Fi/DHCP status.
+- **M6a — DONE:** real FreeBSD mbuf/socket/netinet stack on loopback (lo0).
+  - The M5 dual-core image remains unchanged. M6a is a separate standalone
+    core-0 image (`M6_NET=1 ./freebsd/build.sh` ->
+    `build/freebsd-rp2350-m6.elf`) linked at full SRAM `0x20000000` with a
+    `0x7f000` RAM aperture, so loopback networking does not disturb M5's
+    `0x20048000` split; flat userland still loads at `0x20078000`.
+  - Imported and compiled mostly unmodified from FreeBSD 15.2:
+    `sys/kern/{uipc_mbuf,uipc_mbuf2,uipc_sockbuf,uipc_socket,uipc_domain,kern_mbuf,subr_epoch,subr_hash,subr_unit}.c`,
+    `sys/libkern/{jenkins_hash,strcat,strnlen,inet_ntoa}.c`,
+    `sys/crypto/siphash/siphash.c`, `sys/contrib/ck/src/ck_epoch.c`, and
+    `sys/netinet/` `in`, `in_proto`, `in_pcb`, `in_rmx`, `ip_input`,
+    `ip_output`, `ip_icmp`, `ip_id`, `ip_options`, `ip_reass`, `raw_ip`,
+    `tcp_input`, `tcp_output`, `tcp_subr`, `tcp_timer`, `tcp_usrreq`,
+    `tcp_hostcache`, `tcp_reass`, `tcp_sack`, `tcp_syncache`, `tcp_ecn`,
+    `tcp_timewait`, `udp_usrreq`, `in_mcast`, `igmp`, `cc/cc`,
+    `cc/cc_newreno`. `opt_inet.h` enables `INET`; CK builds with
+    `CK_USE_CC_BUILTINS=1` so Cortex-M33 gets `dmb`/`ldrex` instead of
+    ARMv6 CP15 barriers.
+  - Port glue in `sys/arm/rp2350/m6_net.c` supplies the missing dataplane
+    edge: a static IFF_LOOPBACK `lo0` ifnet/`in_ifaddr` (plus its
+    `INADDR_HASH` entry), one `fib4_lookup` nexthop for `127/8`, minimal
+    `if_*`/`ifa_*` helpers, portable little-endian Internet checksums,
+    credentials/prison0 for kernel-originated sockets, and a small deferred
+    software-RX ring for `netisr_queue(NETISR_IP, ...)` so loopback packets
+    are drained after the sender unlocks/advances TCP state (also polled from
+    `cpu_idle`). `m6_stubs.c` covers optional hooks (kqueue/select wakeups,
+    AIO/sendfile, jail restrictions, link-layer tables, taskqueues, sysctl
+    handlers) not used by the loopback path.
+  - A kthread runs a kernel self-test over `127.0.0.1`: creates a TCP
+    listener, connects a client via the real three-way handshake, accepts
+    with `solisten_dequeue`/`soaccept`, exchanges data both ways with
+    `sosend`/`soreceive`, then does a UDP bind/sendto/recvfrom exchange.
+    Output: `rp2350: M6 lo0 up ...`, `rp2350: M6 TCP loopback
+    send/recv/accept OK`, `rp2350: M6 UDP loopback send/recv OK`,
+    `rp2350: M6 FreeBSD mbuf/socket/netinet loopback selftest OK`.
 
 ## Current limitations
 
@@ -108,6 +143,12 @@ working board image remains available as a test oracle.
   network commands on core 1; it is not a full FreeBSD userland shell.
 - Combined-image layout is a fixed SRAM/flash split; real-hardware picobin
   wrapping and flash programming are not done yet.
+- M6a's FreeBSD network stack is loopback-only on core 0. Full FreeBSD
+  `sys/net/if.c`, route/ARP/LLTABLE and Ethernet output are not imported yet;
+  `m6_net.c` fakes the minimal ifnet/route edge, and `netisr_queue` is a
+  small deferred ring drained synchronously from the selftest and `cpu_idle`.
+  The CYW43439 raw-Ethernet bridge from core 1 (M6b) and moving SSH onto the
+  FreeBSD stack remain future work.
 
 ## Build and run
 
@@ -125,6 +166,10 @@ Requires FreeBSD 15.2 source. The build looks for it at:
 ./freebsd/build_m5.sh   # Pico core1 stack + FreeBSD core0 -> build/freebsd-m5.elf
 ./freebsd/run_m5.sh     # boot combined image with CYW43439 board
 ./freebsd/test_m5.sh    # build + SSH/VFS/mailbox end-to-end test
+
+M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack -> build/freebsd-rp2350-m6.elf
+./freebsd/run_m6.sh          # boot M6a on rp2350sim
+./freebsd/test_m6.sh         # build + assert M1-M6 loopback TCP/UDP selftest
 ```
 
 Expected M1 output on UART0:
@@ -146,8 +191,9 @@ rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)
   clang-friendly headers and `int32_t` types; `arm-none-eabi-gcc`'s newlib
   `int32_t` is `long int` and conflicts with FreeBSD's `_types.h`).
 - Linker: `ld.lld` with `sys/arm/rp2350/linker.ld`, XIP flash at
-  `0x10000000` (standalone) or `0x10100000` (M5), SRAM at `0x20048000`,
-  16 KiB stack at top. Loader uses ELF physical addresses, so `.data` is
+  `0x10000000` (standalone/M6a) or `0x10100000` (M5), SRAM at `0x20048000`
+  for M1-M5 or `0x20000000` (length `0x7f000`) for standalone M6a, 16 KiB
+  stack at top. Loader uses ELF physical addresses, so `.data` is
   linked with physical = virtual SRAM address.
   Link the Cortex-M33 `thumb/v8-m.main/nofp/libgcc.a` multilib, not the
   default ARM-state archive (which faults on M33).

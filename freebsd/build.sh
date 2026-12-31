@@ -7,6 +7,8 @@ root=$(cd -- "$here/.." && pwd)
 out=${BUILD_DIR:-"$root/build/freebsd-rp2350"}
 if [ "${M5_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m5.elf"
+elif [ "${M6_NET:-0}" = 1 ]; then
+	elf="$root/build/freebsd-rp2350-m6.elf"
 else
 	elf="$root/build/freebsd-rp2350.elf"
 fi
@@ -94,6 +96,11 @@ CFLAGS=(
 if [ "${M5_NET:-0}" = 1 ]; then
 	CFLAGS+=(-DRP2350_M5_NET -I"$root/build/generated")
 fi
+if [ "${M6_NET:-0}" = 1 ]; then
+	# CK's ARM backend selects CP15 barriers for pre-ARMv7 targets; on
+	# Cortex-M33 use GCC/clang C11 atomics so CK emits dmb/ldrex instead.
+	CFLAGS+=(-DRP2350_M6_NET -DCK_USE_CC_BUILTINS=1)
+fi
 
 # Generate offset.inc (thread field offsets used by critical_enter/exit).
 genflags=()
@@ -139,11 +146,42 @@ cc "$here/sys/arm/rp2350/m3_arch.c" m3_arch
 if [ "${M5_NET:-0}" = 1 ]; then
 	cc "$here/sys/arm/rp2350/m5_net.c" m5_net
 fi
+if [ "${M6_NET:-0}" = 1 ]; then
+	cc "$here/sys/arm/rp2350/m6_net.c" m6_net
+	cc "$here/sys/arm/rp2350/m6_stubs.c" m6_stubs
+	m6_net_files=(
+		kern/uipc_mbuf.c kern/uipc_mbuf2.c kern/uipc_sockbuf.c
+		kern/uipc_domain.c kern/uipc_socket.c kern/kern_mbuf.c
+		kern/subr_epoch.c kern/subr_hash.c kern/subr_unit.c
+		libkern/jenkins_hash.c libkern/strcat.c libkern/strnlen.c
+		libkern/inet_ntoa.c crypto/siphash/siphash.c
+		contrib/ck/src/ck_epoch.c
+		netinet/in.c netinet/in_proto.c netinet/in_pcb.c netinet/in_rmx.c
+		netinet/ip_input.c netinet/ip_output.c netinet/ip_icmp.c
+		netinet/ip_id.c netinet/ip_options.c netinet/ip_reass.c
+		netinet/raw_ip.c netinet/tcp_input.c netinet/tcp_output.c
+		netinet/tcp_subr.c netinet/tcp_timer.c netinet/tcp_usrreq.c
+		netinet/tcp_hostcache.c netinet/tcp_reass.c netinet/tcp_sack.c
+		netinet/tcp_syncache.c netinet/tcp_ecn.c netinet/tcp_timewait.c
+		netinet/udp_usrreq.c netinet/in_mcast.c netinet/igmp.c
+		netinet/cc/cc.c netinet/cc/cc_newreno.c
+	)
+	for f in "${m6_net_files[@]}"; do
+		cc "$SRC/sys/$f" "m6_$(echo "$f" | tr '/' '_')"
+	done
+fi
 
 linker="$here/sys/arm/rp2350/linker.ld"
 if [ "${M5_NET:-0}" = 1 ]; then
 	sed 's/ORIGIN = 0x10000000/ORIGIN = 0x10100000/' "$linker" > "$out/linker-m5.ld"
 	linker="$out/linker-m5.ld"
+fi
+if [ "${M6_NET:-0}" = 1 ]; then
+	# Standalone core-0 image: reuse the full SRAM below userland/stack.
+	sed -e 's/ORIGIN = 0x20048000/ORIGIN = 0x20000000/' \
+	    -e 's/LENGTH = 0x37000/LENGTH = 0x7f000/' \
+	    "$linker" > "$out/linker-m6.ld"
+	linker="$out/linker-m6.ld"
 fi
 ld.lld -T "$linker" --gc-sections \
 	-o "$elf" "${objs[@]}" \

@@ -124,6 +124,8 @@ cpu_idle_wakeup(int cpu __unused)
 	return (1);
 }
 
+void (*rp2350_net_poll)(void);
+
 static void
 rp2350_poll_time(void)
 {
@@ -256,6 +258,8 @@ cpu_idle(int busy __unused)
 		rp2350_poll_time();
 		if (sched_runnable() > 0)
 			return;
+		if (rp2350_net_poll != NULL)
+			rp2350_net_poll();
 		DELAY(100);
 	}
 }

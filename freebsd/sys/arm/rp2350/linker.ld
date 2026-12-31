@@ -55,3 +55,4 @@ SECTIONS {
 __stack_top = ORIGIN(RAM) + LENGTH(RAM);
 __stack_bottom = __stack_top - 0x4000;
 ASSERT(__bss_end <= __stack_bottom, "RP2350 SRAM overflow")
+ASSERT(__bss_end <= 0x20078000, "RP2350 SRAM overflow into userland")

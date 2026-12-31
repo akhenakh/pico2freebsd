@@ -115,6 +115,22 @@ tasks:
     cmds:
       - ./freebsd/test_m5.sh
 
+  freebsd:m6:build:
+    desc: Build the standalone M6a image with FreeBSD mbuf/socket/netinet lo0 stack
+    cmds:
+      - M6_NET=1 ./freebsd/build.sh
+
+  freebsd:m6:run:
+    desc: Boot the M6a FreeBSD loopback network stack image on rp2350sim
+    deps: [freebsd:m6:build]
+    cmds:
+      - ./freebsd/run_m6.sh {{.CLI_ARGS}}
+
+  freebsd:m6:test:
+    desc: Build and assert M6a TCP/UDP loopback selftest over real FreeBSD netinet
+    cmds:
+      - ./freebsd/test_m6.sh
+
   ui:
     desc: Run FreeBSD/RP2350 in rp2350sim-ui on the console tab (live reload)
     deps: [build]
