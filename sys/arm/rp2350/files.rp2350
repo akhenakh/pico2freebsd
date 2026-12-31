@@ -8,5 +8,11 @@ sys/arm/rp2350/platform.h		standard
 src/main.c				standard
 src/kernel.c				standard
 src/shell.c				standard
+src/mailbox.c				standard
+src/netlog.c				standard
 src/wifi.c				standard
 src/net.c				standard
+src/netcmd.c				standard
+src/fs.c				standard
+src/ssh.c				standard
+src/pico2bsd_mbedtls_config.h		standard

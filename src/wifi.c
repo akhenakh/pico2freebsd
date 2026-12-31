@@ -13,7 +13,8 @@
 #include "pico/cyw43_arch.h"
 #include "lwip/netif.h"
 
-#include "kernel.h"
+#include "netlog.h"
+#include "mailbox.h"
 
 static char current_ssid[33];
 static uint8_t current_mac[6];
@@ -49,12 +50,12 @@ int wifi_hw_init(void)
 	int rc = cyw43_arch_init();
 
 	if (rc != 0) {
-		klog("wlan0: cyw43_arch_init failed (%d)", rc);
+		nlog("wlan0: cyw43_arch_init failed (%d)", rc);
 		return rc;
 	}
 	cyw43_arch_enable_sta_mode();
 	cyw43_wifi_get_mac(&cyw43_state, CYW43_ITF_STA, current_mac);
-	klog("wlan0: CYW43439 gSPI MAC %02x:%02x:%02x:%02x:%02x:%02x",
+	nlog("wlan0: CYW43439 gSPI MAC %02x:%02x:%02x:%02x:%02x:%02x",
 	    current_mac[0], current_mac[1], current_mac[2],
 	    current_mac[3], current_mac[4], current_mac[5]);
 	wifi_ready = true;
@@ -79,16 +80,16 @@ int wifi_join(const char *ssid, const char *pass, uint32_t timeout_ms)
 		pass = "";
 	auth = pass[0] != '\0' ? CYW43_AUTH_WPA2_AES_PSK : CYW43_AUTH_OPEN;
 
-	klog("wlan0: joining \"%s\"%s", ssid,
+	nlog("wlan0: joining \"%s\"%s", ssid,
 	    pass[0] != '\0' ? " (WPA2-PSK)" : " (open)");
 	cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
 	int rc = cyw43_arch_wifi_connect_timeout_ms(ssid, pass, auth, timeout_ms);
 	if (rc != 0) {
-		klog("wlan0: join failed (%d)", rc);
+		nlog("wlan0: join failed (%d)", rc);
 		return rc;
 	}
 	snprintf(current_ssid, sizeof(current_ssid), "%s", ssid);
-	klog("wlan0: link up, ssid \"%s\"", current_ssid);
+	nlog("wlan0: link up, ssid \"%s\"", current_ssid);
 	return 0;
 }
 

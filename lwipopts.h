@@ -18,6 +18,10 @@
 
 #define CYW43_HOST_NAME             "pico2bsd"
 
+#define MEMP_NUM_TCP_PCB            24
+#define MEMP_NUM_TCP_PCB_LISTEN     4
+#define MEMP_NUM_TCP_SEG            48
+
 #define MEM_ALIGNMENT               4
 #define MEM_SIZE                    (48 * 1024)
 #define TCP_WND                     (4 * TCP_MSS)

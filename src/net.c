@@ -96,6 +96,10 @@ static int resolve_addr(const char *host, ip_addr_t *out, uint32_t timeout_ms)
 		er = ERR_OK;
 	} else {
 		er = dns_gethostbyname(host, &req.addr, dns_cb, &req);
+		if (er == ERR_OK) {
+			req.ok = true;
+			req.done = true;
+		}
 	}
 	cyw43_arch_lwip_end();
 
@@ -402,24 +406,32 @@ static int ping_send_one(struct ping_request *r, const ip_addr_t *addr)
 	return 0;
 }
 
-int net_ping(const char *host, int count)
+int net_ping(const char *host, int count, char *out, size_t out_cap)
 {
 	ip_addr_t addr;
 	char ip_str[16];
 	struct ping_request r;
 	int sent = 0, received = 0;
+	size_t used = 0;
 
+	if (out != NULL && out_cap > 0)
+		out[0] = '\0';
 	if (count <= 0)
 		count = 4;
 	if (net_resolve(host, 5000, ip_str, sizeof(ip_str)) != 0) {
-		printf("ping: cannot resolve %s\n", host ? host : "");
+		if (out != NULL)
+			snprintf(out, out_cap, "ping: cannot resolve %s\n",
+			    host ? host : "");
 		return 1;
 	}
 	if (!ipaddr_aton(ip_str, &addr)) {
-		printf("ping: bad address %s\n", ip_str);
+		if (out != NULL)
+			snprintf(out, out_cap, "ping: bad address %s\n", ip_str);
 		return 1;
 	}
-	printf("PING %s (%s): 32 data bytes\n", host, ip_str);
+	if (out != NULL)
+		used += snprintf(out + used, used < out_cap ? out_cap - used : 0,
+		    "PING %s (%s): 32 data bytes\n", host, ip_str);
 
 	memset(&r, 0, sizeof(r));
 	r.id = (uint16_t)(0x5042 ^ now_ms());
@@ -431,7 +443,9 @@ int net_ping(const char *host, int count)
 	}
 	cyw43_arch_lwip_end();
 	if (r.pcb == NULL) {
-		printf("ping: no raw PCB\n");
+		if (out != NULL)
+			snprintf(out + used, used < out_cap ? out_cap - used : 0,
+			    "ping: no raw PCB\n");
 		return 1;
 	}
 	ping_active = &r;
@@ -444,23 +458,32 @@ int net_ping(const char *host, int count)
 		sent++;
 		while (!r.reply && now_ms() - t0 < 1000)
 			net_pump(5);
-		if (r.reply) {
-			received++;
-			char from[16];
-			ipaddr_ntoa_r(&r.from, from, sizeof(from));
-			printf("32 bytes from %s: icmp_seq=%u ttl=64 time=%lu ms\n",
-			    from, (unsigned)r.seq,
-			    (unsigned long)(now_ms() - t0));
-		} else {
-			printf("Request timeout for icmp_seq %u\n",
-			    (unsigned)r.seq);
+		if (out != NULL) {
+			if (r.reply) {
+				char from[16];
+				ipaddr_ntoa_r(&r.from, from, sizeof(from));
+				used += snprintf(out + used,
+				    used < out_cap ? out_cap - used : 0,
+				    "32 bytes from %s: icmp_seq=%u ttl=64 time=%lu ms\n",
+				    from, (unsigned)r.seq,
+				    (unsigned long)(now_ms() - t0));
+			} else {
+				used += snprintf(out + used,
+				    used < out_cap ? out_cap - used : 0,
+				    "Request timeout for icmp_seq %u\n",
+				    (unsigned)r.seq);
+			}
 		}
+		if (r.reply)
+			received++;
 	}
 	ping_active = NULL;
 	cyw43_arch_lwip_begin();
 	raw_remove(r.pcb);
 	cyw43_arch_lwip_end();
-	printf("%d packets transmitted, %d received, %d%% packet loss\n",
-	    sent, received, sent ? ((sent - received) * 100) / sent : 0);
+	if (out != NULL)
+		snprintf(out + used, used < out_cap ? out_cap - used : 0,
+		    "%d packets transmitted, %d received, %d%% packet loss\n",
+		    sent, received, sent ? ((sent - received) * 100) / sent : 0);
 	return received > 0 ? 0 : 1;
 }

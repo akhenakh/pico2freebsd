@@ -12,7 +12,7 @@ lwIP 2.2.1 (from the Pico SDK at $PICO_SDK_PATH/lib/lwip)
   Copyright (c) Swedish Institute of Computer Science and contributors.
   SPDX-License-Identifier: BSD-3-Clause.
 
-Raspberry Pi Pico SDK 2.x (runtime, TinyUSB, PIO/DMA helpers)
+Raspberry Pi Pico SDK 2.x (runtime, TinyUSB, PIO/DMA/GPIO helpers)
   Copyright (c) 2020-2025 Raspberry Pi (Trading) Ltd.
   SPDX-License-Identifier: BSD-3-Clause (some bundled components have their
   own permissive licenses; see files under the SDK).
@@ -24,6 +24,12 @@ CYW43 host driver and WLAN firmware (lib/cyw43-driver in the Pico SDK)
   other terms. The radio firmware blob is redistributed under the same terms.
   This firmware is only intended to be built and run on RP2350/RP2040-class
   Raspberry Pi devices.
+
+Mbed TLS 3.6.6 (lib/mbedtls in the Pico SDK)
+  Copyright (c) 2001-2025 The Mbed TLS Contributors, ARM Limited.
+  Dual-licensed Apache-2.0 OR GPL-2.0-or-later. This project uses and
+  distributes it under the Apache License, Version 2.0 only; see
+  LICENSE-APACHE-2.0. No GPL-licensed code is used.
 
 TinyUSB (from the Pico SDK)
   Copyright (c) 2019 Ha Thach (tinyusb.org) and contributors.

@@ -28,6 +28,6 @@ int net_resolve(const char *host, uint32_t timeout_ms, char *ip_out,
     size_t ip_out_len);
 int net_http_get(const char *url, char *out, size_t out_cap,
     size_t *out_len, char *err, size_t err_cap);
-int net_ping(const char *host, int count);
+int net_ping(const char *host, int count, char *out, size_t out_cap);
 
 #endif
