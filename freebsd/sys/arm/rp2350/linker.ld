@@ -1,0 +1,52 @@
+/* FreeBSD/RP2350 kernel image layout (XIP flash + SRAM data/bss/stack). */
+ENTRY(reset)
+MEMORY {
+	FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 4M
+	RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 0x7f000
+}
+
+SECTIONS {
+	.text : {
+		KEEP(*(.vectors))
+		*(.text .text.*)
+		*(.rodata .rodata.*)
+		. = ALIGN(4);
+		__start_set_sysinit_set = .;
+		KEEP(*(set_sysinit_set))
+		__stop_set_sysinit_set = .;
+		__start_set_sysuninit_set = .;
+		KEEP(*(set_sysuninit_set))
+		__stop_set_sysuninit_set = .;
+		__start_set_sysctl_set = .;
+		KEEP(*(set_sysctl_set))
+		__stop_set_sysctl_set = .;
+		__start_set_pcpu = .;
+		KEEP(*(set_pcpu))
+		__stop_set_pcpu = .;
+		. = ALIGN(4);
+	} > FLASH
+
+	.data : {
+		*(.data .data.*)
+		. = ALIGN(4);
+	} > RAM
+
+	.bss (NOLOAD) : {
+		__bss_start = .;
+		*(.bss .bss.*)
+		*(COMMON)
+		. = ALIGN(4);
+		__bss_end = .;
+	} > RAM
+
+	/DISCARD/ : {
+		*(.comment)
+		*(.ARM.attributes)
+		*(.eh_frame .eh_frame.*)
+		*(.note .note.*)
+	}
+}
+
+__stack_top = ORIGIN(RAM) + LENGTH(RAM);
+__stack_bottom = __stack_top - 0x4000;
+ASSERT(__bss_end <= __stack_bottom, "RP2350 SRAM overflow")

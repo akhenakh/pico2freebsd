@@ -162,6 +162,25 @@ the OS core, so nested RPC works without deadlock. The host key in
 `src/ssh_host_key.h` is a demo key: replace it with your own before exposing a
 real board on a network.
 
+## Real FreeBSD kernel port (`freebsd/`)
+
+Alongside this working prototype, `freebsd/` contains the staged port of the
+actual FreeBSD 15.2 kernel to Cortex-M33. **Milestone M1 is working**: real
+`sys/kern/init_main.c` + `subr_prf.c`/`subr_sbuf.c`/`subr_msgbuf.c` +
+`sys/libkern` compile for `armv8m.main-none-eabi` (clang + lld) and boot through
+`mi_startup()`/SYSINIT, printing the FreeBSD copyright and version over UART0:
+
+```sh
+./freebsd/build.sh      # build/freebsd-rp2350.elf
+./freebsd/run.sh        # rp2350sim UART0 console
+./freebsd/test.sh       # build + assert M1 boot
+```
+
+M1 uses a new `sys/arm/rp2350` machine layer and temporary M1 stubs; M2–M5
+(no-MMU VM/UMA, kthreads/locks, VFS/syscalls/exec, core-1 network integration)
+are the next milestones, documented in `freebsd/README.md`. The existing
+Pico2BSD image above remains the working network/SSH/ramfs prototype.
+
 ## Taskfile tasks
 
 `Taskfile.yml` wraps the workflow (`task --list` shows all of them):
@@ -175,6 +194,7 @@ real board on a network.
 | `boards:check` | validate `boards/pico2bsd.yaml` |
 | `size` | `arm-none-eabi-size` of the ELF |
 | `ssh` | connect to a running board's `127.0.0.1:2222` forward (`root`/`freebsd`) |
+| `freebsd:build`, `freebsd:run`, `freebsd:test` | real FreeBSD 15.2 kernel M1 target |
 | `ui` | run `rp2350sim-ui --board pico2bsd --tab console --watch` |
 | `ui:snapshot` | render a headless UI frame to `build/ui-console.png` (uses `xvfb-run` without a display) |
 

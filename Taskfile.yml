@@ -83,6 +83,22 @@ tasks:
         ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
         -p 2222 root@127.0.0.1 {{.CLI_ARGS}}
 
+  freebsd:build:
+    desc: Build the real FreeBSD 15.2-derived RP2350 kernel (M1)
+    cmds:
+      - ./freebsd/build.sh
+
+  freebsd:run:
+    desc: Boot the FreeBSD 15.2 RP2350 kernel on rp2350sim (UART0)
+    deps: [freebsd:build]
+    cmds:
+      - ./freebsd/run.sh {{.CLI_ARGS}}
+
+  freebsd:test:
+    desc: Build and assert the M1 FreeBSD SYSINIT boot on rp2350sim
+    cmds:
+      - ./freebsd/test.sh
+
   ui:
     desc: Run FreeBSD/RP2350 in rp2350sim-ui on the console tab (live reload)
     deps: [build]

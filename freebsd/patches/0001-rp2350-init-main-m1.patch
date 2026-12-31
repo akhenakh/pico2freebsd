@@ -1,0 +1,18 @@
+--- a/sys/kern/init_main.c
++++ b/sys/kern/init_main.c
+@@ -452,6 +452,7 @@
+ 	.sv_regset_end  = NULL,
+ };
+ 
++#ifndef RP2350_M1_NO_PROC0
+ /*
+  * The two following SYSINIT's are proc0 specific glue code.  I am not
+  * convinced that they can not be safely combined, but their order of
+@@ -872,6 +873,7 @@
+ 	sched_add(td, SRQ_BORING);
+ }
+ SYSINIT(kickinit, SI_SUB_KTHREAD_INIT, SI_ORDER_MIDDLE, kick_init, NULL);
++#endif /* RP2350_M1_NO_PROC0 */
+ 
+ /*
+  * DDB(4).
