@@ -84,20 +84,36 @@ tasks:
         -p 2222 root@127.0.0.1 {{.CLI_ARGS}}
 
   freebsd:build:
-    desc: Build the real FreeBSD 15.2-derived RP2350 kernel (M1-M4)
+    desc: Build the standalone real FreeBSD 15.2-derived RP2350 kernel (M1-M4)
     cmds:
       - ./freebsd/build.sh
 
   freebsd:run:
-    desc: Boot the FreeBSD 15.2 RP2350 kernel on rp2350sim (UART0)
+    desc: Boot the standalone FreeBSD 15.2 RP2350 kernel on rp2350sim (UART0)
     deps: [freebsd:build]
     cmds:
       - ./freebsd/run.sh {{.CLI_ARGS}}
 
   freebsd:test:
-    desc: Build and assert the M1 FreeBSD SYSINIT boot on rp2350sim
+    desc: Build and assert the M1-M4 FreeBSD selftests on rp2350sim
     cmds:
       - ./freebsd/test.sh
+
+  freebsd:m5:build:
+    desc: Build the combined M5 image (FreeBSD core0 + Pico SDK network core1)
+    cmds:
+      - ./freebsd/build_m5.sh
+
+  freebsd:m5:run:
+    desc: Boot the M5 dual-core image on rp2350sim with CYW43439 board
+    deps: [freebsd:m5:build]
+    cmds:
+      - ./freebsd/run_m5.sh {{.CLI_ARGS}}
+
+  freebsd:m5:test:
+    desc: Build and run M5 SSH/VFS/core1 mailbox end-to-end test
+    cmds:
+      - ./freebsd/test_m5.sh
 
   ui:
     desc: Run FreeBSD/RP2350 in rp2350sim-ui on the console tab (live reload)

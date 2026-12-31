@@ -30,7 +30,7 @@ working board image remains available as a test oracle.
     supplies the no-MMU identity pmap, contiguous `kmem_*` helpers, minimal
     `pcpu`/`counter(9)` and lock/sysctl/sleep placeholders until M3.
   - Boot-time self-test allocates, zero-checks, corrupt-checks and frees UMA
-    buffers; output: `rp2350: FreeBSD VM: 116 pages; UMA ready` and
+    buffers; output: `rp2350: FreeBSD VM: <N> pages; UMA ready` and
     `rp2350: FreeBSD UMA malloc/free selftest OK`.
 - **M3 — DONE:** real FreeBSD locks, sleepqueue, callouts and ULE scheduler.
   - Imported unmodified: `kern_mutex.c`, `kern_rwlock.c`, `kern_sx.c`,
@@ -63,23 +63,51 @@ working board image remains available as a test oracle.
     r0-r5 args, carry-on-error return convention) using an SVC handler in
     `start_m3.S` and the Cortex-M vector table in `start.S`.
   - `freebsd/userland/user.c` is built as a separate flat Thumb image linked at
-    `0x20060000`, embedded in the kernel flash and copied into reserved SRAM.
+    `0x20078000`, embedded in the kernel flash and copied into reserved SRAM.
     It opens/reads `/hello.txt`, creates and writes `/created.txt`, reads it
     back, calls `getdirentries("/")`, and exits: the kernel prints
     `rp2350: M4 VFS/ramfs/syscall/userland selftest OK`.
   - Full FreeBSD `vfs_subr.c`/namecache/exec plumbing is not imported yet;
     the port VFS core resolves paths directly over `VOP_LOOKUP` and executes
     the flat image in privileged thread mode (no MMU/MPU isolation).
-- **M5 — planned:** keep CYW43439 + lwIP + SSH on core 1 (Pico SDK boot/net
-  stage), connect kernel through mailbox/device; CONFIG_NET stays off.
+- **M5 — DONE:** dual-core FreeBSD core 0 + Pico SDK network core 1.
+  - `src/main_m5.c` / `src/m5_heap.c` add a `pico2bsd_net` CMake target: Pico
+    SDK runtime on core 0 launches the existing CYW43439 + lwIP + SSH core-1
+    stack (`src/wifi.c`, `src/net.c`, `src/ssh.c`, `src/netcmd.c`), then jumps
+    to the FreeBSD kernel linked at flash `0x10100000` / SRAM `0x20048000`.
+  - Shared SRAM mailbox addresses (`mb_shell_req`, `mb_net_req`, `net_pub`)
+    are extracted from `pico2bsd_net.elf` at build time into
+    `build/generated/m5_mailbox_addrs.h`; `sys/arm/rp2350/m5_net.c` runs on
+    FreeBSD core 0, executes SSH shell RPC commands (`uname`, `cat`, `ls`,
+    `pwd`, `echo`, ...), and forwards network commands (`ifconfig`, `wifi`,
+    `dhcp`, `ping`, `fetch`) to core 1 over `mb_net_req`. No network stack is
+    linked into the FreeBSD core (`CONFIG_NET` stays off).
+  - `freebsd/merge_m5.py` merges the Pico SDK ELF segments and the high-flash
+    FreeBSD ELF segments into `build/freebsd-m5.elf` for the simulator.
+  - Memory split: Pico SDK core1 `.data`/`.bss` 0x20000000-0x20026000, its
+    newlib heap bounded by a strong `_sbrk` at 0x20046000; FreeBSD kernel
+    data/bss/VM starts at 0x20048000; flat userland is loaded at 0x20078000;
+    FreeBSD stack is 0x2007b000-0x2007f000. Core 1's `sleep_ms` is wrapped to
+    a busy wait because the Pico alarm IRQ pool belongs to core 0 (now FreeBSD).
+  - `./freebsd/test_m5.sh` boots the combined image on `rp2350sim` with the
+    `pico2bsd` board (CYW43439 + host TCP forward), waits for the mailbox
+    service, then verifies SSH exec of `uname -a; cat /hello.txt; ls; ifconfig`
+    returns FreeBSD/ramfs output and core-1 Wi-Fi/DHCP status.
 
-## M4 limitations
+## Current limitations
 
 - No MMU/MPU: flat userland runs privileged and shares the kernel address
   space; syscall pointers are trusted.
 - No full `vfs_subr.c`/`namei`/namecache, no vnode reference counting,
   no `vfork`/`execve` loader yet; the flat userland blob is loaded at boot.
-- RAM filesystem is static/in-memory (16 inodes, 1 KiB per file).
+- RAM filesystem is static/in-memory (8 inodes, 512 bytes per file).
+- Kernel execution is cooperative on core 0: no hardware timer/PendSV
+  preemption, callouts are polled from `cpu_idle()`; core 1 runs the existing
+  Pico SDK polled network stack.
+- M5 SSH shell supports a focused command set on core 0 plus forwarded
+  network commands on core 1; it is not a full FreeBSD userland shell.
+- Combined-image layout is a fixed SRAM/flash split; real-hardware picobin
+  wrapping and flash programming are not done yet.
 
 ## Build and run
 
@@ -90,9 +118,13 @@ Requires FreeBSD 15.2 source. The build looks for it at:
 3. `../freebsd-src-comment/.cache/15.2-RELEASE/src/usr/src` (current workspace)
 
 ```sh
-./freebsd/build.sh      # -> build/freebsd-rp2350.elf
-./freebsd/run.sh        # boot on rp2350sim, UART0 console
-./freebsd/test.sh       # build + assert M1 boot output
+./freebsd/build.sh      # -> build/freebsd-rp2350.elf (standalone M1-M4)
+./freebsd/run.sh        # boot standalone on rp2350sim, UART0 console
+./freebsd/test.sh       # build + assert M1-M4 selftests
+
+./freebsd/build_m5.sh   # Pico core1 stack + FreeBSD core0 -> build/freebsd-m5.elf
+./freebsd/run_m5.sh     # boot combined image with CYW43439 board
+./freebsd/test_m5.sh    # build + SSH/VFS/mailbox end-to-end test
 ```
 
 Expected M1 output on UART0:
@@ -113,9 +145,10 @@ rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)
 - Compiler: `clang --target=armv8m.main-none-eabi -mcpu=cortex-m33` (FreeBSD's
   clang-friendly headers and `int32_t` types; `arm-none-eabi-gcc`'s newlib
   `int32_t` is `long int` and conflicts with FreeBSD's `_types.h`).
-- Linker: `ld.lld` with `sys/arm/rp2350/linker.ld`, XIP flash at `0x10000000`,
-  SRAM at `0x20000000`, 16 KiB stack at top. Loader uses ELF physical
-  addresses, so `.data` is linked with physical = virtual SRAM address.
+- Linker: `ld.lld` with `sys/arm/rp2350/linker.ld`, XIP flash at
+  `0x10000000` (standalone) or `0x10100000` (M5), SRAM at `0x20048000`,
+  16 KiB stack at top. Loader uses ELF physical addresses, so `.data` is
+  linked with physical = virtual SRAM address.
   Link the Cortex-M33 `thumb/v8-m.main/nofp/libgcc.a` multilib, not the
   default ARM-state archive (which faults on M33).
 - Headers: a build-time `machine/` overlay symlinks all of
@@ -124,17 +157,18 @@ rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)
   `<stdint.h>` to FreeBSD's `<sys/stdint.h>`, and `freebsd/include/opt/*.h`
   are the minimal kernel option headers.
 - The M1 patch guards `proc0_init`, `proc0_post`, `start_init`, `create_init`
-  and `kick_init` with `RP2350_M1_NO_PROC0`; M2/M3 will restore process
-  creation once VM and kernel threads exist.
+  and `kick_init` with `RP2350_M1_NO_PROC0`; the port bootstraps `proc0` and
+  `thread0` and creates kernel threads through its own `kthread_add`/`kproc_kthread_add`
+  implementation.
 
-## M1 limitations / stubs
+## Stubs still in use
 
-Everything in `m1_stubs.c` is temporary and marked for replacement:
-
-- M1's bump `malloc` was replaced by real FreeBSD UMA/malloc in M2
-- lock/sysctl/sleep/copyin/uiomove/msgbuf stubs (single-core; replaced in M3)
-- no process table/scheduler, no VM/mmap, no filesystem/syscalls
-- no interrupts or MPU yet; UART0 polling console
-- `init_main.c` process-init SYSINITs are compiled out
+- `m1_stubs.c`/`m2_stubs.c` retain minimal sysctl/msgbuf/copyin/uiomove-adjacent
+  helpers and `sched_*`/pcpu glue; VM/UMA/malloc and locks/sleepqueues are real
+  FreeBSD code from M2/M3.
+- Process/credential/fork/exec and most BSD syscalls are not ported yet; the
+  M4 syscall layer is a focused subset for the flat userland.
+- Interrupts/MPU are not used by the FreeBSD core; exceptions are limited to
+  SVCall for syscalls plus fault diagnostics.
 - ELF is loaded directly by rp2350sim; real-hardware picobin/boot2 wrapping is
-  part of the M5 bootstrap work.
+  not done yet.

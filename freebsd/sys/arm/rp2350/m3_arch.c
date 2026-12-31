@@ -176,7 +176,7 @@ struct rp_kthread {
 	struct thread td;
 	uint64_t td_sched[10];
 	struct rp_pcb pcb;
-	uint8_t stack[8192];
+	uint8_t stack[6144];
 	uint8_t pad[64];
 	int used;
 	void (*func)(void *);
@@ -557,12 +557,24 @@ rp2350_kthread_entry(void)
 }
 
 /* ---- early bootstrap before mi_startup ---- */
+extern char __vector_table[];
+
 void
 rp2350_m3_early_init(void)
 {
 	struct thread *td = &thread0;
 	struct proc *p = &proc0;
 
+	/* We may be entered from a Pico SDK core-0 stage: take over the
+	 * vector table and make sure no Pico alarm/SysTick/NVIC interrupt is
+	 * left armed. */
+	*(volatile uint32_t *)0xe000e010 = 0;	/* SysTick CTRL */
+	for (int i = 0; i < 8; i++) {
+		*(volatile uint32_t *)(0xe000e180 + 4 * i) = 0xffffffffu;
+		*(volatile uint32_t *)(0xe000e280 + 4 * i) = 0xffffffffu;
+	}
+	*(volatile uint32_t *)0xe000ed08 = (uint32_t)(uintptr_t)__vector_table;
+	__asm __volatile("dsb\n\tisb" : : : "memory");
 	pcpup = &__pcpu[0];
 	bzero(pcpup, sizeof(*pcpup));
 	rp2350_pcpu_bootstrap();

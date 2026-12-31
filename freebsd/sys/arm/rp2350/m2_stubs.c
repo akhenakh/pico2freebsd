@@ -390,7 +390,7 @@ rp2350_vm_init(void *dummy __unused)
 	/* Free all SRAM above the kernel image and the 16 KiB stack. */
 	start = round_page((vm_paddr_t)(uintptr_t)__bss_end);
 	phys_avail[0] = start;
-	phys_avail[1] = 0x20060000; /* reserve 0x20060000+ for flat userland */
+	phys_avail[1] = 0x20078000; /* reserve 0x20078000+ for flat userland */
 	(void)stack;
 	phys_avail[2] = 0;
 	phys_avail[3] = 0;

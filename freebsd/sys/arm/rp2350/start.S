@@ -20,7 +20,9 @@
 	.word 0
 	.word fault_handler		/* PendSV */
 	.word fault_handler		/* SysTick */
-	.space 0x100
+	.rept 64
+	.word fault_handler	/* IRQ 0..63 */
+	.endr
 
 	.section .text
 	.thumb_func

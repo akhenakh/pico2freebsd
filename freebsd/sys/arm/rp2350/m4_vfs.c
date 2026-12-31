@@ -58,9 +58,9 @@ strrchr(const char *s, int c)
 
 extern char rp_user_blob_start[], rp_user_blob_end[];
 
-#define	RP_USER_ADDR	0x20060000u
-#define	RP_RAMFS_INODES	16
-#define	RP_RAMFS_DATA	1024
+#define	RP_USER_ADDR	0x20078000u
+#define	RP_RAMFS_INODES	8
+#define	RP_RAMFS_DATA	512
 #define	RP_MAXFD	16
 
 struct rp_inode {
@@ -708,6 +708,57 @@ rp_sys_mkdir(const char *path)
 	return (VOP_MKDIR(&dino->vn, &newvp, &cnp, &vap));
 }
 
+int
+rp_m4_read_file(const char *path, char *out, size_t cap)
+{
+	struct vnode *vp;
+	struct rp_inode *ino;
+	int error;
+
+	error = rp_path_lookup(path, 0, 0, 0, &vp, NULL);
+	if (error != 0)
+		return (-error);
+	ino = vp->v_data;
+	if (cap == 0)
+		return (0);
+	size_t n = ino->size;
+	if (n > cap - 1)
+		n = cap - 1;
+	memcpy(out, ino->data, n);
+	out[n] = '\0';
+	return ((int)n);
+}
+
+int
+rp_m4_list_dir(const char *path, char *out, size_t cap)
+{
+	struct vnode *vp;
+	struct rp_inode *dino;
+	size_t used = 0;
+	int error, i;
+
+	if (cap == 0)
+		return (0);
+	out[0] = '\0';
+	error = rp_path_lookup(path != NULL ? path : "/", 0, 0, 1, &vp, NULL);
+	if (error != 0)
+		return (-error);
+	dino = vp->v_data;
+	for (i = 0; i < RP_RAMFS_INODES; i++) {
+		struct rp_inode *ino = &rp_inodes[i];
+		if (!ino->used || ino->parent != dino || ino == rp_root)
+			continue;
+		size_t nl = strlen(ino->name);
+		if (used + nl + 2 > cap)
+			break;
+		memcpy(out + used, ino->name, nl);
+		used += nl;
+		out[used++] = '\n';
+	}
+	out[used] = '\0';
+	return ((int)used);
+}
+
 void
 rp_svc_dispatch(uint32_t *saved)
 {
@@ -798,9 +849,9 @@ rp_m4_init(void *dummy __unused)
 	size_t len = (size_t)(rp_user_blob_end - rp_user_blob_start);
 
 	rp_ramfs_init();
-	if (len > 0x8000)
+	if (len > 0x3000)
 		panic("M4: userland blob too large: %lu", (u_long)len);
-	memset((void *)RP_USER_ADDR, 0, 0x8000);
+	memset((void *)RP_USER_ADDR, 0, 0x3000);
 	memcpy((void *)RP_USER_ADDR, rp_user_blob_start, len);
 	__asm __volatile("dsb\n\tisb" : : : "memory");
 	printf("rp2350: M4 loaded %lu-byte userland image\n", (u_long)len);

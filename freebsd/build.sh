@@ -5,6 +5,11 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$here/.." && pwd)
 out=${BUILD_DIR:-"$root/build/freebsd-rp2350"}
+if [ "${M5_NET:-0}" = 1 ]; then
+	elf="$root/build/freebsd-rp2350-m5.elf"
+else
+	elf="$root/build/freebsd-rp2350.elf"
+fi
 
 find_src() {
 	if [ -n "${FREEBSD_SRC:-}" ] && [ -d "$FREEBSD_SRC/sys/kern" ]; then
@@ -59,7 +64,7 @@ for p in "$here"/patches/*.patch; do
 	patch -s -d "$out/src" -p1 < "$p"
 done
 
-# Build the flat FreeBSD-ABI Thumb userland image loaded at 0x20060000.
+# Build the flat FreeBSD-ABI Thumb userland image loaded at 0x20078000.
 ul_flags=(--target=armv8m.main-none-eabi -mcpu=cortex-m33 -mthumb -mfloat-abi=soft
 	-ffreestanding -fno-builtin -nostdlib -O2 -fno-pic -fno-stack-protector)
 mkdir -p "$out/userland"
@@ -86,6 +91,9 @@ CFLAGS=(
 	-I"$out/obj"
 	-I"$SRC/sys" -I"$SRC/sys/arm/include" -I"$SRC/sys/contrib/ck/include"
 )
+if [ "${M5_NET:-0}" = 1 ]; then
+	CFLAGS+=(-DRP2350_M5_NET -I"$root/build/generated")
+fi
 
 # Generate offset.inc (thread field offsets used by critical_enter/exit).
 genflags=()
@@ -118,7 +126,7 @@ cc "$out/obj/vnode_if.c" vnode_if
 for f in uma_core vm_phys vm_page vm_domainset vm_radix; do
 	cc "$SRC/sys/vm/$f.c" "$f"
 done
-for f in bcd strlen strlcpy strncpy strdup strsep strcmp memcmp memchr memset strchr strcpy; do
+for f in bcd strlen strlcpy strncpy strncmp strdup strsep strcmp memcmp memchr memset strchr strcpy; do
 	cc "$SRC/sys/libkern/$f.c" "libkern_$f"
 done
 cc "$here/sys/arm/rp2350/machdep.c" machdep
@@ -128,9 +136,17 @@ cc "$here/sys/arm/rp2350/start_m3.S" m3_switch
 cc "$out/obj/userland_blob.S" userland_blob
 cc "$here/sys/arm/rp2350/m4_vfs.c" m4_vfs
 cc "$here/sys/arm/rp2350/m3_arch.c" m3_arch
+if [ "${M5_NET:-0}" = 1 ]; then
+	cc "$here/sys/arm/rp2350/m5_net.c" m5_net
+fi
 
-ld.lld -T "$here/sys/arm/rp2350/linker.ld" --gc-sections \
-	-o "$root/build/freebsd-rp2350.elf" "${objs[@]}" \
+linker="$here/sys/arm/rp2350/linker.ld"
+if [ "${M5_NET:-0}" = 1 ]; then
+	sed 's/ORIGIN = 0x10000000/ORIGIN = 0x10100000/' "$linker" > "$out/linker-m5.ld"
+	linker="$out/linker-m5.ld"
+fi
+ld.lld -T "$linker" --gc-sections \
+	-o "$elf" "${objs[@]}" \
 	"$(arm-none-eabi-gcc -mthumb -mcpu=cortex-m33 -mfloat-abi=soft -print-libgcc-file-name)"
 
-arm-none-eabi-size "$root/build/freebsd-rp2350.elf"
+arm-none-eabi-size "$elf"

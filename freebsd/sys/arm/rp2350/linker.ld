@@ -2,10 +2,11 @@
 ENTRY(reset)
 MEMORY {
 	FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 4M
-	RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 0x7f000
+	RAM   (rwx) : ORIGIN = 0x20048000, LENGTH = 0x37000
 }
 
 SECTIONS {
+	__vector_table = ORIGIN(FLASH);
 	.text : {
 		KEEP(*(.vectors))
 		*(.text .text.*)
