@@ -9,6 +9,8 @@ if [ "${M5_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m5.elf"
 elif [ "${M6_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m6.elf"
+elif [ "${M6B_NET:-0}" = 1 ]; then
+	elf="$root/build/freebsd-rp2350-m6b.elf"
 else
 	elf="$root/build/freebsd-rp2350.elf"
 fi
@@ -101,6 +103,9 @@ if [ "${M6_NET:-0}" = 1 ]; then
 	# Cortex-M33 use GCC/clang C11 atomics so CK emits dmb/ldrex instead.
 	CFLAGS+=(-DRP2350_M6_NET -DCK_USE_CC_BUILTINS=1)
 fi
+if [ "${M6B_NET:-0}" = 1 ]; then
+	CFLAGS+=(-DRP2350_M6B_NET -DCK_USE_CC_BUILTINS=1 -I"$root/src" -I"$root/build/generated")
+fi
 
 # Generate offset.inc (thread field offsets used by critical_enter/exit).
 genflags=()
@@ -146,9 +151,12 @@ cc "$here/sys/arm/rp2350/m3_arch.c" m3_arch
 if [ "${M5_NET:-0}" = 1 ]; then
 	cc "$here/sys/arm/rp2350/m5_net.c" m5_net
 fi
-if [ "${M6_NET:-0}" = 1 ]; then
+if [ "${M6_NET:-0}" = 1 ] || [ "${M6B_NET:-0}" = 1 ]; then
 	cc "$here/sys/arm/rp2350/m6_net.c" m6_net
 	cc "$here/sys/arm/rp2350/m6_stubs.c" m6_stubs
+	if [ "${M6B_NET:-0}" = 1 ]; then
+		cc "$here/sys/arm/rp2350/m6b_bridge.c" m6b_bridge
+	fi
 	m6_net_files=(
 		kern/uipc_mbuf.c kern/uipc_mbuf2.c kern/uipc_sockbuf.c
 		kern/uipc_domain.c kern/uipc_socket.c kern/kern_mbuf.c
@@ -182,6 +190,15 @@ if [ "${M6_NET:-0}" = 1 ]; then
 	    -e 's/LENGTH = 0x37000/LENGTH = 0x7f000/' \
 	    "$linker" > "$out/linker-m6.ld"
 	linker="$out/linker-m6.ld"
+fi
+if [ "${M6B_NET:-0}" = 1 ]; then
+	# Combined core-1 raw bridge + FreeBSD core 0: core 1 SRAM/heap is
+	# reserved below 0x20020000, FreeBSD kernel starts there.
+	sed -e 's/ORIGIN = 0x10000000/ORIGIN = 0x10100000/' \
+	    -e 's/ORIGIN = 0x20048000/ORIGIN = 0x20008000/' \
+	    -e 's/LENGTH = 0x37000/LENGTH = 0x77000/' \
+	    "$linker" > "$out/linker-m6b.ld"
+	linker="$out/linker-m6b.ld"
 fi
 ld.lld -T "$linker" --gc-sections \
 	-o "$elf" "${objs[@]}" \

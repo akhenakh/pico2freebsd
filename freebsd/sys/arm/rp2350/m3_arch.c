@@ -178,14 +178,14 @@ struct rp_kthread {
 	struct thread td;
 	uint64_t td_sched[10];
 	struct rp_pcb pcb;
-	uint8_t stack[6144];
+	uint8_t stack[3072];
 	uint8_t pad[64];
 	int used;
 	void (*func)(void *);
 	void *arg;
 } __attribute__((aligned(32)));
 
-static struct rp_kthread rp_kthreads[6] __attribute__((aligned(32)));
+static struct rp_kthread rp_kthreads[8] __attribute__((aligned(32)));
 static struct proc rp_procs[4] __attribute__((aligned(16)));
 static struct pstats rp_pstats[4];
 static int rp_next_proc = 1;
@@ -197,7 +197,7 @@ rp_kthread_of(struct thread *td)
 {
 	int i;
 
-	for (i = 0; i < 6; i++)
+	for (i = 0; i < 8; i++)
 		if (&rp_kthreads[i].td == td)
 			return (&rp_kthreads[i]);
 	return (NULL);
@@ -428,7 +428,7 @@ rp_kthread_setup(void (*func)(void *), void *arg, struct proc *p,
 	struct thread *td, *oldtd;
 	int i;
 
-	for (i = 0; i < 6; i++) {
+	for (i = 0; i < 8; i++) {
 		if (!rp_kthreads[i].used) {
 			kt = &rp_kthreads[i];
 			break;

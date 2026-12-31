@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
-/* Keep the Pico SDK/newlib heap below the FreeBSD SRAM region (0x20040000). */
+/* Keep the Pico SDK/newlib heap below the FreeBSD SRAM region. */
 #include <stddef.h>
 #include <stdint.h>
 #include <errno.h>

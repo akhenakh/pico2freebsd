@@ -128,6 +128,34 @@ working board image remains available as a test oracle.
     Output: `rp2350: M6 lo0 up ...`, `rp2350: M6 TCP loopback
     send/recv/accept OK`, `rp2350: M6 UDP loopback send/recv OK`,
     `rp2350: M6 FreeBSD mbuf/socket/netinet loopback selftest OK`.
+- **M6b — DONE:** raw CYW43439 Ethernet bridge core 1 + FreeBSD `et0` stack.
+  - A new Pico SDK target `pico2bsd_netraw` (`src/main_m6.c`, `src/rawbridge.c`,
+    `src/rawbridge_abi.h`) links `pico_cyw43_arch_poll` with `CYW43_LWIP=0`,
+    so core 1 contains only the CYW43439 driver/async context and no
+    lwIP/mbedTLS/SSH. Core 1 joins Wi-Fi, sends raw frames with
+    `cyw43_send_ethernet()`, receives them in `cyw43_cb_process_ethernet()`,
+    and exposes a 4-slot TX/RX shared-SRAM ring (`struct rb_shared`,
+    address extracted into `build/generated/m6b_raw_addrs.h`).
+  - `sys/arm/rp2350/m6b_bridge.c` adds a minimal port Ethernet `et0` ifnet
+    (MAC from CYW43439, static 10.0.2.15/24), a small ARP cache/responder,
+    on-link + default-gateway `fib4_lookup()` nexthops for `10.0.2.0/24`,
+    and a deferred RX poll combined with the M6a netisr drain.  The kernel
+    selftest resolves `10.0.2.2` via a real ARP request/reply over Wi-Fi,
+    then sends a 48-byte NTP UDP request through the real FreeBSD
+    `udp_send`/`ip_output`/mbuf stack and verifies the echoed NTP reply from
+    the simulator, received via `et0` -> `ip_input` -> UDP socket:
+    `rp2350: M6b raw Ethernet et0 up ...`, `rp2350: M6b ARP 10.0.2.2
+    resolved ...`, `rp2350: M6b raw Ethernet UDP/NTP selftest OK`.
+  - Memory rebalance: raw core 1 ends at SRAM `0x200062a8` and is bounded by
+    `HEAP_LIMIT=0x20008000`; the FreeBSD M6b kernel starts at `0x20008000`
+    (`0x77000` aperture, userland still at `0x20078000`, stack
+    `0x2007b000-0x2007f000`, 76 free VM pages).  The M3 kthread pool was
+    rebalanced to 8 threads with 3 KiB stacks to make room for the network
+    stack while keeping M5's `0x20048000` split unchanged.
+  - Full FreeBSD `if_ethersubr`/`netinet/if_ether`/LLTABLE/route are still
+    replaced by the minimal `m6b_bridge.c` edge; IPv4 is statically
+    configured (no DHCP client yet), and core 1 has no SSH.  M6c/M6d remain:
+    move SSH and the remaining network userland onto the FreeBSD side.
 
 ## Current limitations
 
@@ -143,12 +171,12 @@ working board image remains available as a test oracle.
   network commands on core 1; it is not a full FreeBSD userland shell.
 - Combined-image layout is a fixed SRAM/flash split; real-hardware picobin
   wrapping and flash programming are not done yet.
-- M6a's FreeBSD network stack is loopback-only on core 0. Full FreeBSD
-  `sys/net/if.c`, route/ARP/LLTABLE and Ethernet output are not imported yet;
-  `m6_net.c` fakes the minimal ifnet/route edge, and `netisr_queue` is a
-  small deferred ring drained synchronously from the selftest and `cpu_idle`.
-  The CYW43439 raw-Ethernet bridge from core 1 (M6b) and moving SSH onto the
-  FreeBSD stack remain future work.
+- M6b's FreeBSD network stack is a real mbuf/socket/netinet stack over a
+  minimal port Ethernet/ARP edge, not full FreeBSD `sys/net/if.c`,
+  `if_ethersubr`, `netinet/if_ether`, LLTABLE or route code.  IPv4 is
+  statically configured (10.0.2.15/24, gateway 10.0.2.2); there is no DHCP
+  client or SSH server on the FreeBSD side yet.  Moving SSH onto core 0 and
+  dropping the remaining M5 lwIP/core-1 network stack remain future work.
 
 ## Build and run
 
@@ -170,6 +198,10 @@ Requires FreeBSD 15.2 source. The build looks for it at:
 M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack -> build/freebsd-rp2350-m6.elf
 ./freebsd/run_m6.sh          # boot M6a on rp2350sim
 ./freebsd/test_m6.sh         # build + assert M1-M6 loopback TCP/UDP selftest
+
+./freebsd/build_m6b.sh       # raw CYW43439 core1 + FreeBSD core0 -> build/freebsd-m6b.elf
+./freebsd/run_m6b.sh         # boot M6b with CYW43439 board
+./freebsd/test_m6b.sh        # build + assert raw-Ethernet ARP + UDP/NTP selftest
 ```
 
 Expected M1 output on UART0:
@@ -191,9 +223,10 @@ rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)
   clang-friendly headers and `int32_t` types; `arm-none-eabi-gcc`'s newlib
   `int32_t` is `long int` and conflicts with FreeBSD's `_types.h`).
 - Linker: `ld.lld` with `sys/arm/rp2350/linker.ld`, XIP flash at
-  `0x10000000` (standalone/M6a) or `0x10100000` (M5), SRAM at `0x20048000`
-  for M1-M5 or `0x20000000` (length `0x7f000`) for standalone M6a, 16 KiB
-  stack at top. Loader uses ELF physical addresses, so `.data` is
+  `0x10000000` (standalone/M6a) or `0x10100000` (M5/M6b), SRAM at
+  `0x20048000` for M1-M5, `0x20000000` (length `0x7f000`) for standalone
+  M6a, or `0x20008000` (length `0x77000`, after raw CYW43439 core 1) for
+  M6b, 16 KiB stack at top. Loader uses ELF physical addresses, so `.data` is
   linked with physical = virtual SRAM address.
   Link the Cortex-M33 `thumb/v8-m.main/nofp/libgcc.a` multilib, not the
   default ARM-state archive (which faults on M33).

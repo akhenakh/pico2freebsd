@@ -165,13 +165,15 @@ real board on a network.
 ## Real FreeBSD kernel port (`freebsd/`)
 
 Alongside this working prototype, `freebsd/` contains the staged port of the
-actual FreeBSD 15.2 kernel to Cortex-M33. **Milestones M1–M6a are working**:
+actual FreeBSD 15.2 kernel to Cortex-M33. **Milestones M1–M6b are working**:
 real FreeBSD `init_main`/SYSINIT, no-MMU `vm_page`/UMA/malloc, real FreeBSD
 mutex/sx/rwlock/sleepqueue/callout and ULE scheduler, a FreeBSD vnode/VOP
 ramfs with a flat FreeBSD-ABI Thumb userland, a dual-core M5 image where
 FreeBSD runs on core 0 while the existing Pico SDK CYW43439 + lwIP + SSH stack
-stays on core 1 behind SRAM mailboxes, and an M6a standalone core-0 image with
-the real FreeBSD `mbuf`/socket/`netinet` TCP+UDP stack running over `lo0`.
+stays on core 1 behind SRAM mailboxes, an M6a standalone core-0 image with
+the real FreeBSD `mbuf`/socket/`netinet` TCP+UDP stack running over `lo0`, and
+an M6b dual-core image where core 1 is a raw CYW43439 Ethernet bridge (no
+lwIP) and core 0 drives a FreeBSD `et0`/ARP/IP/UDP stack over it.
 
 ```sh
 ./freebsd/build.sh      # standalone M1-M4 kernel -> build/freebsd-rp2350.elf
@@ -183,6 +185,9 @@ the real FreeBSD `mbuf`/socket/`netinet` TCP+UDP stack running over `lo0`.
 M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack
 ./freebsd/run_m6.sh          # boot M6a on rp2350sim
 ./freebsd/test_m6.sh         # build + assert M6 TCP/UDP loopback selftest
+./freebsd/build_m6b.sh       # raw CYW43439 core1 + FreeBSD core0 -> build/freebsd-m6b.elf
+./freebsd/run_m6b.sh         # boot M6b with CYW43439 board
+./freebsd/test_m6b.sh        # build + assert raw-Ethernet ARP + UDP/NTP selftest
 ```
 
 Details, memory layout and limitations are in `freebsd/README.md`. The
@@ -204,6 +209,7 @@ existing Pico2BSD image above remains the single-image network/SSH prototype.
 | `freebsd:build`, `freebsd:run`, `freebsd:test` | real FreeBSD 15.2 kernel M1–M4 target |
 | `freebsd:m5:build`, `freebsd:m5:run`, `freebsd:m5:test` | M5 dual-core FreeBSD core0 + Pico SDK network core1 |
 | `freebsd:m6:build`, `freebsd:m6:run`, `freebsd:m6:test` | M6a standalone FreeBSD mbuf/netinet loopback TCP/UDP selftest |
+| `freebsd:m6b:build`, `freebsd:m6b:run`, `freebsd:m6b:test` | M6b raw CYW43439 core 1 + FreeBSD `et0` ARP/UDP over raw Ethernet |
 | `ui` | run `rp2350sim-ui --board pico2bsd --tab console --watch` |
 | `ui:snapshot` | render a headless UI frame to `build/ui-console.png` (uses `xvfb-run` without a display) |
 

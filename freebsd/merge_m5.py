@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Merge the Pico SDK core-0/core-1 network image and the FreeBSD kernel
-(linked at 0x10100000/0x20040000) into one simulator-loadable ELF32 image."""
+"""Merge a Pico SDK image and the FreeBSD kernel linked behind it
+(high flash/high SRAM) into one simulator-loadable ELF32 image."""
 import struct
 import sys
 from elftools.elf.elffile import ELFFile

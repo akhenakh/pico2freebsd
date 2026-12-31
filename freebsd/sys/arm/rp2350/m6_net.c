@@ -445,6 +445,11 @@ if_simloop(if_t ifp, struct mbuf *m, int af, int hlen __unused)
 if_t
 ifnet_byindex(u_int idx)
 {
+#ifdef RP2350_M6B_NET
+	extern if_t rp_m6b_ifbyindex(u_int idx);
+	if (idx == 2)
+		return (rp_m6b_ifbyindex(idx));
+#endif
 	return (idx == 1 ? loif : NULL);
 }
 
@@ -569,6 +574,15 @@ ifa_ifwithaddr_fib(const struct sockaddr *addr, int fibnum __unused)
 		return (NULL);
 	if (rp_sin_equal(addr, &rp_lo_ia.ia_addr))
 		return (&rp_lo_ia.ia_ifa);
+#ifdef RP2350_M6B_NET
+	{
+		extern struct ifaddr *rp_m6b_ifa_ifwithaddr(
+		    const struct sockaddr *addr);
+		struct ifaddr *ifa = rp_m6b_ifa_ifwithaddr(addr);
+		if (ifa != NULL)
+			return (ifa);
+	}
+#endif
 	return (NULL);
 }
 
@@ -599,6 +613,15 @@ ifa_ifwithnet(const struct sockaddr *addr, int ignore __unused, int fibnum __unu
 		return (NULL);
 	if ((ntohl(sin->sin_addr.s_addr) & 0xff000000u) == 0x7f000000u)
 		return (&rp_lo_ia.ia_ifa);
+#ifdef RP2350_M6B_NET
+	{
+		extern struct ifaddr *rp_m6b_ifa_ifwithnet(
+		    const struct sockaddr *addr);
+		struct ifaddr *ifa = rp_m6b_ifa_ifwithnet(addr);
+		if (ifa != NULL)
+			return (ifa);
+	}
+#endif
 	return (NULL);
 }
 
@@ -727,7 +750,15 @@ fib4_lookup(uint32_t fibnum __unused, struct in_addr dst, uint32_t scope __unuse
 {
 	if ((ntohl(dst.s_addr) & 0xff000000u) == 0x7f000000u)
 		return (&rp_lo_nhop);
+#ifdef RP2350_M6B_NET
+	{
+		extern struct nhop_object *rp_m6b_fib4_lookup(
+		    struct in_addr dst);
+		return (rp_m6b_fib4_lookup(dst));
+	}
+#else
 	return (NULL);
+#endif
 }
 
 void

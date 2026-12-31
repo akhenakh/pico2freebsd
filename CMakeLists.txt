@@ -149,3 +149,31 @@ target_link_options(pico2bsd_net PRIVATE
     "-Wl,--wrap=sleep_ms")
 pico_enable_stdio_uart(pico2bsd_net 0)
 pico_enable_stdio_usb(pico2bsd_net 0)
+
+
+# M6b combined image: raw CYW43439 Ethernet bridge on core 1 (no lwIP) and
+# FreeBSD core 0 linked at 0x10100000.  Core 1 SRAM/heap stays below 0x20008000.
+add_executable(pico2bsd_netraw
+    src/main_m6.c
+    src/m5_heap.c
+    src/rawbridge.c)
+target_include_directories(pico2bsd_netraw PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(pico2bsd_netraw PRIVATE
+    PICO2BSD_WIFI_SSID="${PICO2BSD_WIFI_SSID}"
+    PICO2BSD_WIFI_PASS="${PICO2BSD_WIFI_PASS}"
+    CYW43_LWIP=0)
+target_link_libraries(pico2bsd_netraw
+    pico_stdlib
+    pico_cyw43_arch_poll
+    hardware_pio
+    hardware_dma
+    hardware_watchdog
+    hardware_sync
+    pico_multicore)
+target_link_options(pico2bsd_netraw PRIVATE
+    "-Wl,--defsym=HEAP_LIMIT=0x20008000"
+    "-Wl,--wrap=sleep_ms")
+pico_enable_stdio_uart(pico2bsd_netraw 0)
+pico_enable_stdio_usb(pico2bsd_netraw 0)
