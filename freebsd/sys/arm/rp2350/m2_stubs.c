@@ -309,7 +309,6 @@ smr_create(const char *name __unused, int limit __unused, int flags __unused)
 
 vm_offset_t kva_alloc(vm_size_t size __unused) { return (0); }
 void kva_free(vm_offset_t va __unused, vm_size_t size __unused) {}
-void vdrop(struct vnode *vp __unused) {}
 int ratecheck(struct timeval *last __unused, const struct timeval *min __unused) { return (0); }
 eventhandler_tag eventhandler_register(struct eventhandler_list *list __unused,
     const char *name __unused, void *func __unused, void *arg __unused,
@@ -391,7 +390,8 @@ rp2350_vm_init(void *dummy __unused)
 	/* Free all SRAM above the kernel image and the 16 KiB stack. */
 	start = round_page((vm_paddr_t)(uintptr_t)__bss_end);
 	phys_avail[0] = start;
-	phys_avail[1] = 0x2007f000 - stack;
+	phys_avail[1] = 0x20060000; /* reserve 0x20060000+ for flat userland */
+	(void)stack;
 	phys_avail[2] = 0;
 	phys_avail[3] = 0;
 

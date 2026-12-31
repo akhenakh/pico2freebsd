@@ -25,3 +25,18 @@ rp2350_throw:
 	mov	sp, r0
 	pop	{r4-r11, pc}
 	.size rp2350_throw, .-rp2350_throw
+
+/* Cortex-M33 SVCall: save r4-r11, pass a pointer to the saved register
+ * frame to the C syscall dispatcher, then exception-return. */
+	.global SVC_Handler
+	.type SVC_Handler, %function
+	.thumb_func
+SVC_Handler:
+	push	{r4-r11, lr}
+	sub	sp, sp, #4
+	add	r0, sp, #4
+	bl	rp_svc_dispatch
+	add	sp, sp, #4
+	pop	{r4-r11, lr}
+	bx	lr
+	.size SVC_Handler, .-SVC_Handler

@@ -10,6 +10,7 @@ SECTIONS {
 		KEEP(*(.vectors))
 		*(.text .text.*)
 		*(.rodata .rodata.*)
+		KEEP(*(.userland))
 		. = ALIGN(4);
 		__start_set_sysinit_set = .;
 		KEEP(*(set_sysinit_set))

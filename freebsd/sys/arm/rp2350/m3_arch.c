@@ -544,6 +544,8 @@ rp2350_kthread_entry(void)
 
 	td->td_critnest = 0;
 	td->td_md.md_spinlock_count = 0;
+	td->td_md.md_saved_cspr = 0;
+	__asm __volatile("cpsie i" : : : "memory");
 	td->td_oncpu = 0;
 	td->td_lastcpu = 0;
 	td->td_lock = (kt != NULL && kt->func != NULL) ? td->td_lock : td->td_lock;

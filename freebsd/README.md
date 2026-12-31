@@ -50,10 +50,36 @@ working board image remains available as a test oracle.
     `sx`; the timeout fires from `cpu_idle`, wakes thread 0, which releases
     the `sx` and wakes thread 1: `rp2350: M3 kthread/mutex/sx/sleepq/callout
     selftest OK`.
-- **M4 — planned:** FreeBSD VFS + ramfs (vnops/namei), syscall table,
-  `vfork`/`exec` flat in-place binaries, minimal FreeBSD-syscall userland.
+- **M4 — DONE:** FreeBSD vnode/VOP ramfs, syscall layer, flat Thumb userland.
+  - `sys/kern/subr_uio.c` and generated `vnode_if.c` / `vnode_if.h` from
+    FreeBSD 15.2 are imported, so file I/O uses real FreeBSD `uiomove()` and
+    the real generated `VOP_*` dispatch.
+  - New `sys/arm/rp2350/m4_vfs.c` implements a RAM filesystem using genuine
+    FreeBSD `struct vnode`, `struct vop_vector`, `struct componentname`,
+    `struct vattr`, `struct uio` and `struct dirent` interfaces: VOP_LOOKUP,
+    CREATE, MKDIR, REMOVE, GETATTR, READ, WRITE, READDIR, OPEN/CLOSE/ACCESS.
+  - A small FreeBSD-ABI syscall layer implements `exit`, `read`, `write`,
+    `open`, `close`, `mkdir`, `unlink`, `getdirentries` (r7 syscall number,
+    r0-r5 args, carry-on-error return convention) using an SVC handler in
+    `start_m3.S` and the Cortex-M vector table in `start.S`.
+  - `freebsd/userland/user.c` is built as a separate flat Thumb image linked at
+    `0x20060000`, embedded in the kernel flash and copied into reserved SRAM.
+    It opens/reads `/hello.txt`, creates and writes `/created.txt`, reads it
+    back, calls `getdirentries("/")`, and exits: the kernel prints
+    `rp2350: M4 VFS/ramfs/syscall/userland selftest OK`.
+  - Full FreeBSD `vfs_subr.c`/namecache/exec plumbing is not imported yet;
+    the port VFS core resolves paths directly over `VOP_LOOKUP` and executes
+    the flat image in privileged thread mode (no MMU/MPU isolation).
 - **M5 — planned:** keep CYW43439 + lwIP + SSH on core 1 (Pico SDK boot/net
   stage), connect kernel through mailbox/device; CONFIG_NET stays off.
+
+## M4 limitations
+
+- No MMU/MPU: flat userland runs privileged and shares the kernel address
+  space; syscall pointers are trusted.
+- No full `vfs_subr.c`/`namei`/namecache, no vnode reference counting,
+  no `vfork`/`execve` loader yet; the flat userland blob is loaded at boot.
+- RAM filesystem is static/in-memory (16 inodes, 1 KiB per file).
 
 ## Build and run
 

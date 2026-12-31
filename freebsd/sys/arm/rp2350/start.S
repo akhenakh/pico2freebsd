@@ -9,9 +9,27 @@
 	.section .vectors, "a"
 	.word __stack_top
 	.word reset
+	.word fault_handler		/* NMI */
+	.word fault_handler		/* HardFault */
+	.word fault_handler		/* MemManage */
+	.word fault_handler		/* BusFault */
+	.word fault_handler		/* UsageFault */
+	.word 0, 0, 0, 0		/* reserved */
+	.word SVC_Handler		/* SVCall */
+	.word fault_handler		/* DebugMon */
+	.word 0
+	.word fault_handler		/* PendSV */
+	.word fault_handler		/* SysTick */
 	.space 0x100
 
 	.section .text
+	.thumb_func
+	.global fault_handler
+fault_handler:
+	mrs	r0, msp
+	bl	rp_fault_report
+	b	fault_handler
+
 	.thumb_func
 	.global reset
 reset:

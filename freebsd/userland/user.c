@@ -1,0 +1,193 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Tiny FreeBSD-ABI Thumb userland loaded by the RP2350 kernel from a flat
+ * image at 0x20060000.  It exercises open/read/write/close/getdirentries
+ * against the kernel's FreeBSD vnode ramfs.
+ */
+typedef unsigned int u32;
+typedef unsigned long usize;
+typedef unsigned long long u64;
+typedef long long i64;
+
+extern long user_syscall(long num, long a1, long a2, long a3, long a4);
+
+#define SYS_exit		1
+#define SYS_read		3
+#define SYS_write		4
+#define SYS_open		5
+#define SYS_close		6
+#define SYS_unlink		10
+#define SYS_getdirentries	554
+
+#define O_RDONLY	0x0000
+#define O_WRONLY	0x0001
+#define O_RDWR		0x0002
+#define O_CREAT		0x0200
+#define O_TRUNC		0x0400
+#define O_DIRECTORY	0x00020000
+
+struct dirent {
+	u64 d_fileno;
+	i64 d_off;
+	unsigned short d_reclen;
+	unsigned char d_type;
+	unsigned char d_pad0;
+	unsigned short d_namlen;
+	unsigned short d_pad1;
+	char d_name[256];
+};
+
+static long
+sys_write(int fd, const void *buf, usize n)
+{
+	return (user_syscall(SYS_write, fd, (long)buf, (long)n, 0));
+}
+
+static long
+sys_read(int fd, void *buf, usize n)
+{
+	return (user_syscall(SYS_read, fd, (long)buf, (long)n, 0));
+}
+
+static long
+sys_open(const char *path, int flags, int mode)
+{
+	return (user_syscall(SYS_open, (long)path, flags, mode, 0));
+}
+
+static long
+sys_close(int fd)
+{
+	return (user_syscall(SYS_close, fd, 0, 0, 0));
+}
+
+static long
+sys_getdirentries(int fd, void *buf, usize n, long *basep)
+{
+	return (user_syscall(SYS_getdirentries, fd, (long)buf, (long)n,
+	    (long)basep));
+}
+
+static long
+sys_exit(int code)
+{
+	return (user_syscall(SYS_exit, code, 0, 0, 0));
+}
+
+static usize
+slen(const char *s)
+{
+	usize n = 0;
+
+	while (s[n] != '\0')
+		n++;
+	return (n);
+}
+
+static void
+puts(const char *s)
+{
+	sys_write(1, s, slen(s));
+}
+
+static void
+putbuf(const char *buf, long n)
+{
+	if (n > 0)
+		sys_write(1, buf, (usize)n);
+}
+
+static int
+user_main(void)
+{
+	char rbuf[128];
+	char dbuf[256];
+	long fd, n, i;
+
+	puts("userland: hello from FreeBSD-ABI Thumb userland\n");
+
+	fd = sys_open("/hello.txt", O_RDONLY, 0);
+	if (fd < 0) {
+		puts("userland: open /hello.txt failed\n");
+		return (1);
+	}
+	n = sys_read(fd, rbuf, sizeof(rbuf));
+	sys_close(fd);
+	puts("userland: /hello.txt says: ");
+	putbuf(rbuf, n);
+	if (n <= 0 || rbuf[n - 1] != '\n')
+		puts("\n");
+
+	fd = sys_open("/created.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	if (fd < 0) {
+		puts("userland: create /created.txt failed\n");
+		return (2);
+	}
+	puts("userland: writing /created.txt via write(2)\n");
+	n = sys_write(fd, "written by userland syscall\n", 29);
+	sys_close(fd);
+	if (n != 29) {
+		puts("userland: write short\n");
+		return (3);
+	}
+
+	fd = sys_open("/created.txt", O_RDONLY, 0);
+	n = sys_read(fd, rbuf, sizeof(rbuf));
+	sys_close(fd);
+	puts("userland: read back /created.txt: ");
+	putbuf(rbuf, n);
+
+	fd = sys_open("/", O_RDONLY | O_DIRECTORY, 0);
+	if (fd < 0) {
+		puts("userland: open / failed\n");
+		return (4);
+	}
+	n = sys_getdirentries(fd, dbuf, sizeof(dbuf), 0);
+	sys_close(fd);
+	printf_entries:
+	puts("userland: getdirentries(/) = ");
+	{
+		char num[16];
+		int p = 0, v = (int)n;
+		if (v < 0) {
+			num[p++] = '-';
+			v = -v;
+		}
+		if (v == 0)
+			num[p++] = '0';
+		while (v > 0) {
+			char tmp[12];
+			int t = 0;
+			while (v > 0) {
+				tmp[t++] = (char)('0' + (v % 10));
+				v /= 10;
+			}
+			while (t > 0)
+				num[p++] = tmp[--t];
+		}
+		num[p] = '\0';
+		puts(num);
+		puts(" bytes, entries:");
+	}
+	for (i = 0; i < n; ) {
+		struct dirent *dp = (struct dirent *)(dbuf + i);
+		if (dp->d_reclen == 0)
+			break;
+		puts(" ");
+		putbuf(dp->d_name, (long)dp->d_namlen);
+		i += dp->d_reclen;
+	}
+	puts("\n");
+	if (n < 0)
+		return (5);
+	puts("userland: all syscalls ok, calling exit(0)\n");
+	sys_exit(0);
+	return (0);
+}
+
+__attribute__((section(".text.start"), used))
+void
+_start(void)
+{
+	user_main();
+}

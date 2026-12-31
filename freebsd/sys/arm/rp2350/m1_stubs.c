@@ -40,6 +40,12 @@ volatile time_t time_uptime;
 struct sysctl_oid sysctl___kern;
 struct sysctl_oid sysctl___debug;
 bool boottrace_enabled;
+int copyout(const void *kaddr, void *uaddr, size_t len)
+{
+	memcpy(uaddr, kaddr, len);
+	return (0);
+}
+
 int copyin(const void *uaddr, void *kaddr, size_t len)
 {
 	memcpy(kaddr, uaddr, len);
@@ -62,15 +68,6 @@ int copyinstr(const void *uaddr, void *kaddr, size_t len, size_t *done)
 	}
 	return (ENAMETOOLONG);
 }
-
-int uiomove(void *cp, int n, struct uio *uio)
-{
-	(void)cp; (void)n; (void)uio;
-	return (0);
-}
-
-struct uio *cloneuio(struct uio *uiop) { (void)uiop; return (NULL); }
-void freeuio(struct uio *uio) { (void)uio; }
 
 int getenv_string(const char *name, char *data, int size)
 {

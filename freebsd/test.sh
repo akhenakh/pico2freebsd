@@ -15,8 +15,10 @@ timeout 10 "$sim" -fw "$root/build/freebsd-rp2350.elf" \
 	-expect "rp2350: FreeBSD M3 ULE scheduler + locks ready" \
 	-expect "rp2350: FreeBSD VM:" \
 	-expect "rp2350: FreeBSD UMA malloc/free selftest OK" \
+	-expect "rp2350: M4 loaded 1519-byte userland image" \
+	-expect "rp2350: M4 VFS/ramfs/syscall/userland selftest OK" \
 	-expect "rp2350: M3 kthread/mutex/sx/sleepq/callout selftest OK" \
 	-expect "rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)" \
 	-stop-on-expect >"$log" 2>/dev/null
 cat "$log"
-echo "M3 OK (M1+M2+M3)"
+echo "M4 OK (M1-M4)"

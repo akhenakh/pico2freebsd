@@ -1,0 +1,833 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Milestone M4: FreeBSD vnode/VOP ramfs, a small FreeBSD-ABI syscall
+ * layer, and execution of a flat Thumb userland image loaded in SRAM.
+ *
+ * The vnode operations use the genuine FreeBSD VFS types and the
+ * generated vnode_if.h/VOP dispatch; the filesystem keeps inodes and
+ * file data in a small static RAM arena (no page cache / buffers).
+ */
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/stdarg.h>
+#include <sys/bus.h>
+#include <sys/dirent.h>
+#include <sys/errno.h>
+#include <sys/event.h>
+#include <sys/fcntl.h>
+#include <sys/file.h>
+#include <sys/kernel.h>
+#include <sys/kthread.h>
+#include <sys/lock.h>
+#include <sys/malloc.h>
+#include <sys/mount.h>
+#include <sys/namei.h>
+#include <sys/proc.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/unistd.h>
+#include <sys/vnode.h>
+#include <sys/ucred.h>
+
+MALLOC_DEFINE(M_IOV, "iov", "iovslabs");
+void vdrop(struct vnode *vp __unused) {}
+void vop_create_pre(void *a __unused) {}
+void vop_create_post(void *a __unused, int rc __unused) {}
+void vop_mkdir_pre(void *a __unused) {}
+void vop_mkdir_post(void *a __unused, int rc __unused) {}
+void vop_remove_pre(void *a __unused) {}
+void vop_remove_post(void *a __unused, int rc __unused) {}
+void vop_open_post(void *a __unused, int rc __unused) {}
+void vop_close_post(void *a __unused, int rc __unused) {}
+void vop_read_post(void *a __unused, int rc __unused) {}
+void knote(struct knlist *list __unused, long hint __unused, int lockflags __unused) {}
+char *
+strrchr(const char *s, int c)
+{
+	const char *last = NULL;
+
+	for (;; s++) {
+		if (*s == (char)c)
+			last = s;
+		if (*s == '\0')
+			return ((char *)(uintptr_t)last);
+	}
+}
+
+extern char rp_user_blob_start[], rp_user_blob_end[];
+
+#define	RP_USER_ADDR	0x20060000u
+#define	RP_RAMFS_INODES	16
+#define	RP_RAMFS_DATA	1024
+#define	RP_MAXFD	16
+
+struct rp_inode {
+	int used;
+	__enum_uint8(vtype) type;
+	char name[NAME_MAX + 1];
+	struct rp_inode *parent;
+	uint8_t data[RP_RAMFS_DATA];
+	size_t size;
+	struct vnode vn;
+};
+
+static struct rp_inode rp_inodes[RP_RAMFS_INODES];
+static struct rp_inode *rp_root;
+static struct mount rp_mount;
+static struct vop_vector rp_ramfs_vnodeops;
+static int rp_user_done;
+static int rp_user_exit_code;
+
+struct rp_file {
+	struct vnode *vp;
+	int flags;
+	off_t offset;
+	int used;
+};
+static struct rp_file rp_files[RP_MAXFD];
+
+static struct vop_vector *
+rp_vops(void)
+{
+	return (&rp_ramfs_vnodeops);
+}
+
+static void
+rp_vnode_init(struct rp_inode *ino)
+{
+	bzero(&ino->vn, sizeof(ino->vn));
+	ino->vn.v_type = ino->type;
+	ino->vn.v_op = rp_vops();
+	ino->vn.v_data = ino;
+	ino->vn.v_mount = &rp_mount;
+	ino->vn.v_usecount = 1;
+	ino->vn.v_holdcnt = 1;
+	ino->vn.v_vnlock = &ino->vn.v_lock;
+	ino->vn.v_state = VSTATE_CONSTRUCTED;
+}
+
+static int
+rp_vnode_getattr(struct vop_getattr_args *ap)
+{
+	struct vnode *vp = ap->a_vp;
+	struct rp_inode *ino = vp->v_data;
+	struct vattr *vap = ap->a_vap;
+	int id = (int)(ino - rp_inodes) + 1;
+
+	bzero(vap, sizeof(*vap));
+	vap->va_type = ino->type;
+	vap->va_mode = (ino->type == VDIR) ? 0755 : 0644;
+	vap->va_nlink = (ino->type == VDIR) ? 2 : 1;
+	vap->va_uid = 0;
+	vap->va_gid = 0;
+	vap->va_fsid = 1;
+	vap->va_fileid = id;
+	vap->va_size = (ino->type == VDIR) ? 512 : ino->size;
+	vap->va_blocksize = 512;
+	vap->va_bytes = (ino->type == VDIR) ? 512 : ino->size;
+	return (0);
+}
+
+static int
+rp_vnode_lookup(struct vop_lookup_args *ap)
+{
+	struct vnode *dvp = ap->a_dvp;
+	struct rp_inode *dino = dvp->v_data;
+	struct componentname *cnp = ap->a_cnp;
+	const char *name = cnp->cn_nameptr;
+	size_t len = (size_t)cnp->cn_namelen;
+	struct rp_inode *ino;
+	int i;
+
+	if (dino->type != VDIR)
+		return (ENOTDIR);
+	if (len == 1 && name[0] == '.') {
+		*ap->a_vpp = dvp;
+		return (0);
+	}
+	if (len == 2 && name[0] == '.' && name[1] == '.') {
+		*ap->a_vpp = &dino->parent->vn;
+		return (0);
+	}
+	for (i = 0; i < RP_RAMFS_INODES; i++) {
+		ino = &rp_inodes[i];
+		if (!ino->used || ino->parent != dino || ino == rp_root)
+			continue;
+		if (strlen(ino->name) == len &&
+		    memcmp(ino->name, name, len) == 0) {
+			*ap->a_vpp = &ino->vn;
+			return (0);
+		}
+	}
+	return (ENOENT);
+}
+
+static struct rp_inode *
+rp_inode_alloc(struct rp_inode *parent, const char *name, size_t namelen,
+    __enum_uint8(vtype) type)
+{
+	struct rp_inode *ino;
+	int i;
+
+	if (parent == NULL || parent->type != VDIR || namelen == 0 ||
+	    namelen > NAME_MAX)
+		return (NULL);
+	for (i = 0; i < RP_RAMFS_INODES; i++) {
+		ino = &rp_inodes[i];
+		if (!ino->used) {
+			bzero(ino, sizeof(*ino));
+			ino->used = 1;
+			ino->type = type;
+			ino->parent = parent;
+			memcpy(ino->name, name, namelen);
+			ino->name[namelen] = '\0';
+			rp_vnode_init(ino);
+			return (ino);
+		}
+	}
+	return (NULL);
+}
+
+static int
+rp_vnode_create(struct vop_create_args *ap)
+{
+	struct rp_inode *dino = ap->a_dvp->v_data;
+	struct rp_inode *ino;
+	struct componentname *cnp = ap->a_cnp;
+
+	ino = rp_inode_alloc(dino, cnp->cn_nameptr, cnp->cn_namelen, VREG);
+	if (ino == NULL)
+		return (ENOSPC);
+	*ap->a_vpp = &ino->vn;
+	return (0);
+}
+
+static int
+rp_vnode_mkdir(struct vop_mkdir_args *ap)
+{
+	struct rp_inode *dino = ap->a_dvp->v_data;
+	struct rp_inode *ino;
+	struct componentname *cnp = ap->a_cnp;
+
+	ino = rp_inode_alloc(dino, cnp->cn_nameptr, cnp->cn_namelen, VDIR);
+	if (ino == NULL)
+		return (ENOSPC);
+	*ap->a_vpp = &ino->vn;
+	return (0);
+}
+
+static int
+rp_vnode_remove(struct vop_remove_args *ap)
+{
+	struct rp_inode *dino = ap->a_dvp->v_data;
+	struct rp_inode *ino = ap->a_vp->v_data;
+	struct componentname *cnp = ap->a_cnp;
+	size_t len = (size_t)cnp->cn_namelen;
+
+	if (ino == dino || ino == NULL || ino->parent != dino)
+		return (EINVAL);
+	if (strlen(ino->name) != len ||
+	    memcmp(ino->name, cnp->cn_nameptr, len) != 0)
+		return (ENOENT);
+	if (ino->type == VDIR) {
+		/* Non-empty directories cannot be removed. */
+		int i;
+		for (i = 0; i < RP_RAMFS_INODES; i++)
+			if (rp_inodes[i].used &&
+			    rp_inodes[i].parent == ino)
+				return (ENOTEMPTY);
+	}
+	ino->used = 0;
+	return (0);
+}
+
+static int
+rp_vnode_read(struct vop_read_args *ap)
+{
+	struct rp_inode *ino = ap->a_vp->v_data;
+	struct uio *uio = ap->a_uio;
+	off_t off = uio->uio_offset;
+	size_t n;
+
+	if (ino->type != VREG)
+		return (EISDIR);
+	if (off < 0)
+		return (EINVAL);
+	if ((size_t)off >= ino->size)
+		return (0);
+	n = ino->size - (size_t)off;
+	if (n > (size_t)uio->uio_resid)
+		n = (size_t)uio->uio_resid;
+	return (uiomove(ino->data + off, (int)n, uio));
+}
+
+static int
+rp_vnode_write(struct vop_write_args *ap)
+{
+	struct rp_inode *ino = ap->a_vp->v_data;
+	struct uio *uio = ap->a_uio;
+	off_t off = uio->uio_offset;
+	size_t n, oldresid;
+	int err;
+
+	if (ino->type != VREG)
+		return (EISDIR);
+	if (off < 0)
+		return (EINVAL);
+	if ((size_t)off >= RP_RAMFS_DATA)
+		return (EFBIG);
+	if ((size_t)off > ino->size)
+		bzero(ino->data + ino->size, (size_t)off - ino->size);
+	n = RP_RAMFS_DATA - (size_t)off;
+	if (n > (size_t)uio->uio_resid)
+		n = (size_t)uio->uio_resid;
+	oldresid = (size_t)uio->uio_resid;
+	err = uiomove(ino->data + off, (int)n, uio);
+	if (err != 0)
+		return (err);
+	if ((size_t)off + (oldresid - (size_t)uio->uio_resid) > ino->size)
+		ino->size = (size_t)off + (oldresid - (size_t)uio->uio_resid);
+	return (0);
+}
+
+static int
+rp_vnode_readdir(struct vop_readdir_args *ap)
+{
+	struct vnode *vp = ap->a_vp;
+	struct rp_inode *dino = vp->v_data;
+	struct uio *uio = ap->a_uio;
+	struct dirent de;
+	struct rp_inode *ino;
+	off_t idx = uio->uio_offset;
+	int donespace = 0;
+	int i, err;
+
+	if (dino->type != VDIR)
+		return (ENOTDIR);
+	for (;; idx++) {
+		const char *name = NULL;
+		__enum_uint8(vtype) type = VREG;
+		int found = 0;
+
+		if (idx == 0) {
+			name = ".";
+			type = VDIR;
+			found = 1;
+		} else if (idx == 1) {
+			name = "..";
+			type = VDIR;
+			found = 1;
+		} else {
+			int want = (int)(idx - 2);
+			int seen = 0;
+			for (i = 0; i < RP_RAMFS_INODES; i++) {
+				ino = &rp_inodes[i];
+				if (!ino->used || ino->parent != dino ||
+				    ino == rp_root)
+					continue;
+				if (seen++ == want) {
+					name = ino->name;
+					type = ino->type;
+					found = 1;
+					break;
+				}
+			}
+		}
+		if (!found)
+			break;
+		bzero(&de, sizeof(de));
+		de.d_fileno = (uint64_t)(idx + 1);
+		de.d_off = idx + 1;
+		de.d_type = (type == VDIR) ? DT_DIR : DT_REG;
+		de.d_namlen = (uint16_t)strlen(name);
+		de.d_reclen = (uint16_t)((__offsetof(struct dirent, d_name) +
+		    de.d_namlen + 1 + 7) & ~7);
+		strlcpy(de.d_name, name, sizeof(de.d_name));
+		if ((size_t)uio->uio_resid < de.d_reclen) {
+			donespace = 1;
+			break;
+		}
+		err = uiomove(&de, de.d_reclen, uio);
+		if (err != 0)
+			return (err);
+	}
+	/* Exhausted the directory (and not merely out of buffer space). */
+	if (ap->a_eofflag != NULL)
+		*ap->a_eofflag = !donespace;
+	return (0);
+}
+
+
+
+static int rp_vnode_open(struct vop_open_args *ap) { (void)ap; return (0); }
+static int rp_vnode_close(struct vop_close_args *ap) { (void)ap; return (0); }
+static int rp_vnode_access(struct vop_access_args *ap) { (void)ap; return (0); }
+static int rp_vnode_inactive(struct vop_inactive_args *ap) { (void)ap; return (0); }
+static int rp_vnode_reclaim(struct vop_reclaim_args *ap) { (void)ap; return (0); }
+
+static void
+rp_ramfs_init(void)
+{
+	struct rp_inode *hello;
+	const char *msg = "hello from FreeBSD ramfs\n";
+
+	bzero(rp_inodes, sizeof(rp_inodes));
+	bzero(&rp_mount, sizeof(rp_mount));
+	static const struct vop_vector ramfs_vops = {
+		.vop_default = NULL,
+		.vop_lookup = rp_vnode_lookup,
+		.vop_create = rp_vnode_create,
+		.vop_mkdir = rp_vnode_mkdir,
+		.vop_remove = rp_vnode_remove,
+		.vop_getattr = rp_vnode_getattr,
+		.vop_read = rp_vnode_read,
+		.vop_write = rp_vnode_write,
+		.vop_readdir = rp_vnode_readdir,
+		.vop_open = rp_vnode_open,
+		.vop_close = rp_vnode_close,
+		.vop_access = rp_vnode_access,
+		.vop_inactive = rp_vnode_inactive,
+		.vop_reclaim = rp_vnode_reclaim,
+	};
+	rp_ramfs_vnodeops = ramfs_vops;
+	rp_root = &rp_inodes[0];
+	rp_root->used = 1;
+	rp_root->type = VDIR;
+	strcpy(rp_root->name, "/");
+	rp_root->parent = rp_root;
+	rp_vnode_init(rp_root);
+	hello = rp_inode_alloc(rp_root, "hello.txt", 9, VREG);
+	if (hello != NULL) {
+		memcpy(hello->data, msg, strlen(msg));
+		hello->size = strlen(msg);
+	}
+	printf("rp2350: M4 ramfs mounted at / (FreeBSD vnode/VOP layer)\n");
+}
+
+/* ---- FreeBSD ABI path walk / fd / syscalls ---- */
+static int
+rp_path_lookup(const char *path, int create, int mkdir, int wantdir,
+    struct vnode **vpp, int *createdp)
+{
+	struct vnode *cur = &rp_root->vn;
+	char name[NAME_MAX + 1];
+	const char *p = path;
+	int created = 0;
+	int error;
+
+	if (path == NULL || path[0] == '\0')
+		return (ENOENT);
+	if (p[0] == '/')
+		p++;
+	for (;;) {
+		const char *start;
+		size_t len;
+		struct componentname cnp;
+		struct vnode *vp;
+		int last;
+
+		while (*p == '/')
+			p++;
+		if (*p == '\0')
+			break;
+		start = p;
+		while (*p != '\0' && *p != '/')
+			p++;
+		len = (size_t)(p - start);
+		if (len > NAME_MAX)
+			return (ENAMETOOLONG);
+		memcpy(name, start, len);
+		name[len] = '\0';
+		while (*p == '/')
+			p++;
+		last = (*p == '\0');
+		if (last && create && (strcmp(name, ".") == 0 ||
+		    strcmp(name, "..") == 0))
+			return (EEXIST);
+		bzero(&cnp, sizeof(cnp));
+		cnp.cn_nameptr = name;
+		cnp.cn_namelen = (long)len;
+		cnp.cn_nameiop = (last && create) ? CREATE : LOOKUP;
+		error = VOP_LOOKUP(cur, &vp, &cnp);
+		if (error == ENOENT && last && create) {
+			struct vattr vap;
+			bzero(&vap, sizeof(vap));
+			vap.va_type = VREG;
+			vap.va_mode = 0644;
+			if (mkdir)
+				error = VOP_MKDIR(cur, &vp, &cnp, &vap);
+			else
+				error = VOP_CREATE(cur, &vp, &cnp, &vap);
+			if (error == 0)
+				created = 1;
+		}
+		if (error != 0)
+			return (error);
+		cur = vp;
+	}
+	if (wantdir && cur->v_type != VDIR)
+		return (ENOTDIR);
+	if (!wantdir && cur->v_type == VDIR)
+		return (EISDIR);
+	*vpp = cur;
+	if (createdp != NULL)
+		*createdp = created;
+	return (0);
+}
+
+static void
+rp_uio_init(struct uio *uio, struct iovec *iov, void *buf, size_t n,
+    off_t off, int rw)
+{
+	bzero(uio, sizeof(*uio));
+	iov->iov_base = buf;
+	iov->iov_len = n;
+	uio->uio_iov = iov;
+	uio->uio_iovcnt = 1;
+	uio->uio_offset = off;
+	uio->uio_resid = (ssize_t)n;
+	uio->uio_rw = rw;
+	uio->uio_segflg = UIO_SYSSPACE;
+	uio->uio_td = curthread;
+}
+
+static int
+rp_sys_open(const char *path, int flags, int mode)
+{
+	struct vnode *vp;
+	struct rp_inode *ino;
+	int create = (flags & O_CREAT) != 0;
+	int wantdir = (flags & O_DIRECTORY) != 0;
+	int created = 0;
+	int error, fd;
+
+	error = rp_path_lookup(path, create, 0, wantdir, &vp, &created);
+	if (error != 0)
+		return (error);
+	if ((flags & O_EXCL) != 0 && created == 0 && create)
+		return (EEXIST);
+	if ((flags & O_TRUNC) != 0 && vp->v_type == VREG) {
+		ino = vp->v_data;
+		ino->size = 0;
+	}
+	for (fd = 3; fd < RP_MAXFD; fd++)
+		if (!rp_files[fd].used)
+			break;
+	if (fd == RP_MAXFD)
+		return (EMFILE);
+	rp_files[fd].used = 1;
+	rp_files[fd].vp = vp;
+	rp_files[fd].flags = flags;
+	rp_files[fd].offset = 0;
+	error = VOP_OPEN(vp, FREAD | FWRITE, NULL, curthread, NULL);
+	if (error != 0) {
+		rp_files[fd].used = 0;
+		return (error);
+	}
+	return (fd);
+}
+
+static int
+rp_sys_read(int fd, void *buf, size_t n)
+{
+	struct iovec iov;
+	struct uio uio;
+	struct rp_file *f;
+	int error;
+	size_t done;
+
+	if (fd == 0)
+		return (0);
+	if (fd < 0 || fd >= RP_MAXFD || !rp_files[fd].used)
+		return (EBADF);
+	f = &rp_files[fd];
+	rp_uio_init(&uio, &iov, buf, n, f->offset, UIO_READ);
+	error = VOP_READ(f->vp, &uio, 0, NULL);
+	if (error != 0)
+		return (error);
+	done = n - (size_t)uio.uio_resid;
+	f->offset = uio.uio_offset;
+	return ((int)done);
+}
+
+static int
+rp_sys_write(int fd, const void *buf, size_t n)
+{
+	struct iovec iov;
+	struct uio uio;
+	struct rp_file *f;
+	const char *c = buf;
+	size_t i;
+	int error;
+	size_t done;
+
+	if (fd == 1 || fd == 2) {
+		for (i = 0; i < n; i++)
+			cnputc(c[i]);
+		return ((int)n);
+	}
+	if (fd < 0 || fd >= RP_MAXFD || !rp_files[fd].used)
+		return (EBADF);
+	f = &rp_files[fd];
+	if ((f->flags & O_ACCMODE) == O_RDONLY)
+		return (EBADF);
+	rp_uio_init(&uio, &iov, (void *)(uintptr_t)buf, n, f->offset,
+	    UIO_WRITE);
+	error = VOP_WRITE(f->vp, &uio, 0, NULL);
+	if (error != 0)
+		return (error);
+	done = n - (size_t)uio.uio_resid;
+	f->offset = uio.uio_offset;
+	return ((int)done);
+}
+
+static int
+rp_sys_close(int fd)
+{
+	if (fd < 3 || fd >= RP_MAXFD || !rp_files[fd].used)
+		return (EBADF);
+	VOP_CLOSE(rp_files[fd].vp, rp_files[fd].flags, NULL, curthread);
+	rp_files[fd].used = 0;
+	return (0);
+}
+
+static int
+rp_sys_getdirentries(int fd, void *buf, size_t n, int64_t *basep)
+{
+	struct iovec iov;
+	struct uio uio;
+	struct rp_file *f;
+	int error, eofflag = 0;
+	size_t done;
+
+	if (fd < 3 || fd >= RP_MAXFD || !rp_files[fd].used)
+		return (EBADF);
+	f = &rp_files[fd];
+	rp_uio_init(&uio, &iov, buf, n, f->offset, UIO_READ);
+	error = VOP_READDIR(f->vp, &uio, NULL, &eofflag, NULL, NULL);
+	if (error != 0)
+		return (error);
+	done = n - (size_t)uio.uio_resid;
+	f->offset = uio.uio_offset;
+	if (basep != NULL)
+		*basep = f->offset;
+	return ((int)done);
+}
+
+static int
+rp_sys_unlink(const char *path, int mkdir)
+{
+	struct rp_inode *dino, *ino;
+	struct vnode *vp;
+	struct componentname cnp;
+	const char *slash;
+	char parent_path[128];
+	char name[NAME_MAX + 1];
+	size_t plen, nlen;
+	int error;
+
+	slash = strrchr(path, '/');
+	if (slash == NULL) {
+		strlcpy(parent_path, "/", sizeof(parent_path));
+		strlcpy(name, path, sizeof(name));
+	} else {
+		plen = (size_t)(slash - path);
+		if (plen == 0)
+			strlcpy(parent_path, "/", sizeof(parent_path));
+		else {
+			if (plen >= sizeof(parent_path))
+				return (ENAMETOOLONG);
+			memcpy(parent_path, path, plen);
+			parent_path[plen] = '\0';
+		}
+		strlcpy(name, slash + 1, sizeof(name));
+	}
+	error = rp_path_lookup(parent_path, 0, 0, 1, &vp, NULL);
+	if (error != 0)
+		return (error);
+	dino = vp->v_data;
+	error = rp_path_lookup(path, 0, 0, 0, &vp, NULL);
+	if (error != 0)
+		return (error);
+	ino = vp->v_data;
+	if (mkdir && ino->type != VDIR)
+		return (ENOTDIR);
+	if (!mkdir && ino->type == VDIR)
+		return (EISDIR);
+	nlen = strlen(name);
+	bzero(&cnp, sizeof(cnp));
+	cnp.cn_nameptr = name;
+	cnp.cn_namelen = (long)nlen;
+	return (VOP_REMOVE(&dino->vn, vp, &cnp));
+}
+
+static int
+rp_sys_mkdir(const char *path)
+{
+	struct rp_inode *dino;
+	struct vnode *dp, *newvp;
+	struct componentname cnp;
+	struct vattr vap;
+	const char *slash;
+	char parent_path[128];
+	char name[NAME_MAX + 1];
+	size_t plen;
+	int error;
+
+	slash = strrchr(path, '/');
+	if (slash == NULL) {
+		strlcpy(parent_path, "/", sizeof(parent_path));
+		strlcpy(name, path, sizeof(name));
+	} else {
+		plen = (size_t)(slash - path);
+		if (plen == 0)
+			strlcpy(parent_path, "/", sizeof(parent_path));
+		else {
+			if (plen >= sizeof(parent_path))
+				return (ENAMETOOLONG);
+			memcpy(parent_path, path, plen);
+			parent_path[plen] = '\0';
+		}
+		strlcpy(name, slash + 1, sizeof(name));
+	}
+	if (name[0] == '\0')
+		return (ENOENT);
+	error = rp_path_lookup(parent_path, 0, 0, 1, &dp, NULL);
+	if (error != 0)
+		return (error);
+	dino = dp->v_data;
+	bzero(&cnp, sizeof(cnp));
+	cnp.cn_nameptr = name;
+	cnp.cn_namelen = (long)strlen(name);
+	cnp.cn_nameiop = CREATE;
+	bzero(&vap, sizeof(vap));
+	vap.va_type = VDIR;
+	vap.va_mode = 0755;
+	return (VOP_MKDIR(&dino->vn, &newvp, &cnp, &vap));
+}
+
+void
+rp_svc_dispatch(uint32_t *saved)
+{
+	uint32_t *hw = saved + 9;	/* r0,r1,r2,r3,r12,lr,pc,xpsr */
+	uint32_t nr = saved[3];		/* user r7 */
+	register_t a0 = hw[0], a1 = hw[1], a2 = hw[2], a3 = hw[3];
+	int error = 0;
+	long ret = 0;
+
+	switch (nr) {
+	case SYS__exit:
+		rp_user_exit_code = (int)a0;
+		rp_user_done = 1;
+		printf("rp2350: M4 userland exit(%d)\n", (int)a0);
+		if ((int)a0 == 0)
+			printf("rp2350: M4 VFS/ramfs/syscall/userland selftest OK\n");
+		ret = 0;
+		break;
+	case SYS_read:
+		ret = rp_sys_read((int)a0, (void *)(uintptr_t)a1,
+		    (size_t)a2);
+		if (ret < 0) { error = (int)-ret; ret = 0; }
+		break;
+	case SYS_write:
+		ret = rp_sys_write((int)a0, (const void *)(uintptr_t)a1,
+		    (size_t)a2);
+		if (ret < 0) { error = (int)-ret; ret = 0; }
+		break;
+	case SYS_open:
+		ret = rp_sys_open((const char *)(uintptr_t)a0, (int)a1,
+		    (int)a2);
+		if (ret < 0) { error = (int)-ret; ret = 0; }
+		break;
+	case SYS_close:
+		ret = rp_sys_close((int)a0);
+		if (ret < 0) { error = (int)-ret; ret = 0; }
+		break;
+	case SYS_getdirentries:
+		ret = rp_sys_getdirentries((int)a0,
+		    (void *)(uintptr_t)a1, (size_t)a2,
+		    (int64_t *)(uintptr_t)a3);
+		if (ret < 0) { error = (int)-ret; ret = 0; }
+		break;
+	case SYS_mkdir:
+		ret = rp_sys_mkdir((const char *)(uintptr_t)a0);
+		if (ret < 0) { error = (int)-ret; ret = 0; }
+		break;
+	case SYS_unlink:
+		ret = rp_sys_unlink((const char *)(uintptr_t)a0, 0);
+		if (ret < 0) { error = (int)-ret; ret = 0; }
+		break;
+	default:
+		error = ENOSYS;
+		break;
+	}
+	if (error != 0) {
+		hw[0] = (uint32_t)error;
+		hw[1] = 0;
+		hw[7] |= 0x20000000u;	/* PSR_C */
+	} else {
+		hw[0] = (uint32_t)ret;
+		hw[1] = 0;
+		hw[7] &= ~0x20000000u;
+	}
+	/* tc_retval not needed */
+	(void)rp_ramfs_vnodeops;
+}
+
+static void
+rp_m4_user_thread(void *arg __unused)
+{
+	void (*entry)(void) = (void (*)(void))(RP_USER_ADDR | 1u);
+
+	printf("rp2350: M4 entering flat userland at 0x%x\n", RP_USER_ADDR);
+	entry();
+	if (!rp_user_done)
+		printf("rp2350: M4 userland returned without exit\n");
+	else if (rp_user_exit_code != 0)
+		printf("rp2350: M4 userland failed (exit %d)\n",
+		    rp_user_exit_code);
+	for (;;)
+		tsleep(&rp_user_done, PNOLOCK, "user", 0);
+}
+
+static void
+rp_m4_init(void *dummy __unused)
+{
+	size_t len = (size_t)(rp_user_blob_end - rp_user_blob_start);
+
+	rp_ramfs_init();
+	if (len > 0x8000)
+		panic("M4: userland blob too large: %lu", (u_long)len);
+	memset((void *)RP_USER_ADDR, 0, 0x8000);
+	memcpy((void *)RP_USER_ADDR, rp_user_blob_start, len);
+	__asm __volatile("dsb\n\tisb" : : : "memory");
+	printf("rp2350: M4 loaded %lu-byte userland image\n", (u_long)len);
+}
+SYSINIT(rp2350_m4_init, SI_SUB_VFS, SI_ORDER_FIRST, rp_m4_init, NULL);
+
+static void
+rp_m4_start(void *dummy __unused)
+{
+	if (kthread_add(rp_m4_user_thread, NULL, NULL, NULL, 0, 0,
+	    "m4user") != 0)
+		panic("M4: kthread_add failed");
+}
+SYSINIT(rp2350_m4_start, SI_SUB_LAST, SI_ORDER_THIRD, rp_m4_start, NULL);
+
+void
+rp_fault_report(uint32_t *frame)
+{
+	volatile uint32_t *scs = (volatile uint32_t *)0xe000ed00;
+	volatile uint32_t *scb = (volatile uint32_t *)0xe000ed00;
+
+	printf("FAULT pc=%x lr=%x xpsr=%x cfsr=%x hfsr=%x dfsr=%x mmfar=%x bfar=%x\n",
+	    frame[6], frame[5], frame[7], scb[0x28 / 4], scb[0x2c / 4],
+	    scb[0x30 / 4], scb[0x34 / 4], scb[0x38 / 4]);
+	printf("FAULT r0=%x r1=%x r2=%x r3=%x r12=%x\n",
+	    frame[0], frame[1], frame[2], frame[3], frame[4]);
+	(void)scs;
+	for (;;)
+		;
+}

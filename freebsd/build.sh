@@ -46,7 +46,8 @@ cp "$here"/include/opt/*.h "$out/opt/"
 # Generate FreeBSD kernel headers normally produced by the build.
 (cd "$out/obj" && awk -f "$SRC/sys/tools/vnode_if.awk" "$SRC/sys/kern/vnode_if.src" -p \
 	&& awk -f "$SRC/sys/tools/vnode_if.awk" "$SRC/sys/kern/vnode_if.src" -q \
-	&& awk -f "$SRC/sys/tools/vnode_if.awk" "$SRC/sys/kern/vnode_if.src" -h)
+	&& awk -f "$SRC/sys/tools/vnode_if.awk" "$SRC/sys/kern/vnode_if.src" -h \
+	&& awk -f "$SRC/sys/tools/vnode_if.awk" "$SRC/sys/kern/vnode_if.src" -c)
 (cd "$out/obj" \
 	&& awk -f "$SRC/sys/tools/makeobjops.awk" "$SRC/sys/kern/device_if.m" -h > device_if.h \
 	&& awk -f "$SRC/sys/tools/makeobjops.awk" "$SRC/sys/kern/bus_if.m" -h > bus_if.h)
@@ -57,6 +58,24 @@ cp "$SRC/sys/kern/sched_shim.c" "$out/src/sys/kern/sched_shim.c"
 for p in "$here"/patches/*.patch; do
 	patch -s -d "$out/src" -p1 < "$p"
 done
+
+# Build the flat FreeBSD-ABI Thumb userland image loaded at 0x20060000.
+ul_flags=(--target=armv8m.main-none-eabi -mcpu=cortex-m33 -mthumb -mfloat-abi=soft
+	-ffreestanding -fno-builtin -nostdlib -O2 -fno-pic -fno-stack-protector)
+mkdir -p "$out/userland"
+clang "${ul_flags[@]}" -c "$here/userland/user.c" -o "$out/userland/user.o"
+clang "${ul_flags[@]}" -c "$here/userland/user_syscall.S" -o "$out/userland/user_syscall.o"
+ld.lld -T "$here/userland/user.ld" -o "$out/userland/user.elf" \
+	"$out/userland/user.o" "$out/userland/user_syscall.o"
+arm-none-eabi-objcopy -O binary "$out/userland/user.elf" "$out/userland/user.bin"
+cat > "$out/obj/userland_blob.S" <<EOF
+	.section .userland, "a"
+	.global rp_user_blob_start
+	.global rp_user_blob_end
+rp_user_blob_start:
+	.incbin "$out/userland/user.bin"
+rp_user_blob_end:
+EOF
 
 CFLAGS=(
 	--target=armv8m.main-none-eabi -mcpu=cortex-m33 -mthumb -mfloat-abi=soft
@@ -91,20 +110,23 @@ cc "$out/src/sys/kern/init_main.c" init_main
 for f in subr_prf subr_sbuf subr_msgbuf; do
 	cc "$SRC/sys/kern/$f.c" "$f"
 done
-for f in kern_malloc subr_pctrie kern_mutex kern_rwlock kern_sx kern_condvar subr_sleepqueue subr_turnstile kern_timeout kern_context subr_lock kern_synch sched_ule kern_switch kern_idle; do
+for f in kern_malloc subr_pctrie subr_uio kern_mutex kern_rwlock kern_sx kern_condvar subr_sleepqueue subr_turnstile kern_timeout kern_context subr_lock kern_synch sched_ule kern_switch kern_idle; do
 	cc "$SRC/sys/kern/$f.c" "$f"
 done
 cc "$out/src/sys/kern/sched_shim.c" sched_shim
+cc "$out/obj/vnode_if.c" vnode_if
 for f in uma_core vm_phys vm_page vm_domainset vm_radix; do
 	cc "$SRC/sys/vm/$f.c" "$f"
 done
-for f in bcd strlen strlcpy strncpy strdup strsep strcmp memchr memset strchr strcpy; do
+for f in bcd strlen strlcpy strncpy strdup strsep strcmp memcmp memchr memset strchr strcpy; do
 	cc "$SRC/sys/libkern/$f.c" "libkern_$f"
 done
 cc "$here/sys/arm/rp2350/machdep.c" machdep
 cc "$here/sys/arm/rp2350/m1_stubs.c" m1_stubs
 cc "$here/sys/arm/rp2350/m2_stubs.c" m2_stubs
 cc "$here/sys/arm/rp2350/start_m3.S" m3_switch
+cc "$out/obj/userland_blob.S" userland_blob
+cc "$here/sys/arm/rp2350/m4_vfs.c" m4_vfs
 cc "$here/sys/arm/rp2350/m3_arch.c" m3_arch
 
 ld.lld -T "$here/sys/arm/rp2350/linker.ld" --gc-sections \
