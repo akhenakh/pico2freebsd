@@ -23,6 +23,9 @@ SECTIONS {
 		__start_set_pcpu = .;
 		KEEP(*(set_pcpu))
 		__stop_set_pcpu = .;
+		__start_set_sched_instance_set = .;
+		KEEP(*(set_sched_instance_set))
+		__stop_set_sched_instance_set = .;
 		. = ALIGN(4);
 	} > FLASH
 

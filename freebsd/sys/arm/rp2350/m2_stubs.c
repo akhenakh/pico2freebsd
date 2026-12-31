@@ -49,10 +49,7 @@ struct domainset domainset_firsttouch, domainset_interleave;
 struct domainset domainset_fixed[MAXMEMDOM], domainset_prefer[MAXMEMDOM];
 struct domainset domainset_roundrobin;
 cpuset_t all_cpus;
-sbintime_t tick_sbt;
-static struct thread rp2350_thread0;
 struct sysctl_oid sysctl___vm, sysctl___vm_stats;
-int hz = 100;
 struct taskqueue *taskqueue_thread;
 const struct pagerops *pagertab[16];
 uma_zone_t pcpu_zone_4;
@@ -214,37 +211,6 @@ kmem_free_contig(void *addr, vm_size_t size)
 	kmem_free(addr, size);
 }
 
-void _rw_init_flags(volatile uintptr_t *c, const char *name, int opts) { (void)c; (void)name; (void)opts; }
-void _rw_destroy(volatile uintptr_t *c) { (void)c; }
-void sx_init_flags(struct sx *sx, const char *description, int opts) { (void)sx; (void)description; (void)opts; }
-void sx_destroy(struct sx *sx) { (void)sx; }
-
-/* M2 single-core lock/sleep/sysctl placeholders (replaced in M3). */
-void __rw_rlock_int(struct rwlock *rw) { (void)rw; }
-void _rw_runlock_cookie_int(struct rwlock *rw) { (void)rw; }
-int __rw_try_wlock_int(struct rwlock *rw) { (void)rw; return (0); }
-int __rw_try_rlock_int(struct rwlock *rw) { (void)rw; return (0); }
-int __rw_try_upgrade_int(struct rwlock *rw) { (void)rw; return (0); }
-void __rw_downgrade_int(struct rwlock *rw) { (void)rw; }
-void __rw_wlock_hard(volatile uintptr_t *c, uintptr_t v) { (void)c; (void)v; }
-void __rw_wunlock_hard(volatile uintptr_t *c, uintptr_t v) { (void)c; (void)v; }
-int _sx_xlock_hard(struct sx *sx, uintptr_t x, int opts) { (void)sx; (void)x; (void)opts; return (0); }
-void _sx_xunlock_hard(struct sx *sx, uintptr_t x) { (void)sx; (void)x; }
-int _sx_slock_int(struct sx *sx, int opts) { (void)sx; (void)opts; return (0); }
-void _sx_sunlock_int(struct sx *sx) { (void)sx; }
-void __mtx_lock_flags(volatile uintptr_t *c, int opts, const char *file, int line)
-{ (void)c; (void)opts; (void)file; (void)line; }
-void __mtx_unlock_flags(volatile uintptr_t *c, int opts, const char *file, int line)
-{ (void)c; (void)opts; (void)file; (void)line; }
-int __mtx_trylock_spin_flags(volatile uintptr_t *c, int opts, const char *file, int line)
-{ (void)c; (void)opts; (void)file; (void)line; return (0); }
-void __mtx_lock_spin_flags(volatile uintptr_t *c, int opts, const char *file, int line)
-{ (void)c; (void)opts; (void)file; (void)line; }
-void __mtx_unlock_spin_flags(volatile uintptr_t *c, int opts, const char *file, int line)
-{ (void)c; (void)opts; (void)file; (void)line; }
-void __mtx_lock_sleep(volatile uintptr_t *c, uintptr_t v) { (void)c; (void)v; }
-void __mtx_unlock_sleep(volatile uintptr_t *c, uintptr_t v) { (void)c; (void)v; }
-
 /* Minimal single-CPU counter(9) and pcpu zone setup. */
 static void
 rp2350_pcpu_zones_init(void *dummy __unused)
@@ -322,9 +288,8 @@ domainset_init(void)
 void
 domainset_zero(void)
 {
-	bzero(&rp2350_thread0, sizeof(rp2350_thread0));
-	rp2350_thread0.td_domain.dr_policy = &domainset_roundrobin;
-	rp2350_curthread = &rp2350_thread0;
+	if (rp2350_curthread != NULL)
+		rp2350_curthread->td_domain.dr_policy = &domainset_roundrobin;
 }
 
 /* Preload/env/tunable helpers: no loader environment on RP2350. */
@@ -335,12 +300,6 @@ char *kern_getenv(const char *name __unused) { return (NULL); }
 int getenv_int(const char *name __unused, int *data __unused) { return (0); }
 void freeenv(char *env __unused) {}
 long long strtoq(const char *nptr __unused, char **endptr __unused, int base __unused) { return (0); }
-void _mtx_destroy(volatile uintptr_t *c __unused) {}
-int _mtx_trylock_flags_(volatile uintptr_t *c __unused, int opts __unused,
-    const char *file __unused, int line __unused) { return (0); }
-void sched_bind(struct thread *td __unused, int cpu __unused) {}
-void sched_unbind(struct thread *td __unused) {}
-void _thread_lock(struct thread *td __unused) {}
 int sysctl_remove_oid(struct sysctl_oid *oidp __unused, int del, int recurse __unused) { return (0); }
 smr_t
 smr_create(const char *name __unused, int limit __unused, int flags __unused)
@@ -351,7 +310,6 @@ smr_create(const char *name __unused, int limit __unused, int flags __unused)
 vm_offset_t kva_alloc(vm_size_t size __unused) { return (0); }
 void kva_free(vm_offset_t va __unused, vm_size_t size __unused) {}
 void vdrop(struct vnode *vp __unused) {}
-void sleepq_lock(const void *wchan __unused) {}
 int ratecheck(struct timeval *last __unused, const struct timeval *min __unused) { return (0); }
 eventhandler_tag eventhandler_register(struct eventhandler_list *list __unused,
     const char *name __unused, void *func __unused, void *arg __unused,
@@ -376,16 +334,6 @@ int sysctl_handle_16(SYSCTL_HANDLER_ARGS) { return (0); }
 int sysctl_handle_32(SYSCTL_HANDLER_ARGS) { return (0); }
 int sysctl_handle_64(SYSCTL_HANDLER_ARGS) { return (0); }
 int sysctl_handle_counter_u64(SYSCTL_HANDLER_ARGS) { return (0); }
-
-void
-wakeup_one(const void *ident __unused)
-{
-}
-
-void
-wakeup(const void *ident __unused)
-{
-}
 
 void
 pagedaemon_wakeup(int domain __unused)
@@ -457,22 +405,6 @@ rp2350_vm_init(void *dummy __unused)
 	printf("rp2350: FreeBSD VM: %u pages; UMA ready\n", vm_cnt.v_page_count);
 }
 SYSINIT(rp2350_vm, SI_SUB_VM, SI_ORDER_FIRST, rp2350_vm_init, NULL);
-
-void
-sleepq_add(const void *wchan __unused, struct lock_object *lock __unused,
-    const char *wmesg __unused, int flags __unused, int queue __unused)
-{
-}
-
-void
-sleepq_release(const void *wchan __unused)
-{
-}
-
-void
-sleepq_wait(const void *wchan __unused, int pri __unused)
-{
-}
 
 void
 tunable_int_init(const void *arg __unused)

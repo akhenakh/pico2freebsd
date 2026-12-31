@@ -27,7 +27,6 @@
 #include <sys/boottrace.h>
 
 /* Kernel globals referenced by the imported FreeBSD sources. */
-struct mtx Giant;
 struct mtx msgbuf_lock;
 struct sx proctree_lock;
 struct msgbuf consmsgbuf;
@@ -86,11 +85,6 @@ int tty_checkoutq(struct tty *tp) { (void)tp; return (0); }
 int tty_putchar(struct tty *tp, char c) { (void)tp; (void)c; return (0); }
 
 /* Mutex/sx stubs: single-core M1 has no blocking locks yet. */
-void _mtx_init(volatile uintptr_t *c, const char *name, const char *type,
-    int opts) { (void)c; (void)name; (void)type; (void)opts; }
-int _sleep(const void *chan, struct lock_object *lock, int pri,
-    const char *wmesg, sbintime_t sbt, sbintime_t pr, int flags)
-{ (void)chan; (void)lock; (void)pri; (void)wmesg; (void)sbt; (void)pr; (void)flags; return (0); }
 int boottrace(const char *tdname, const char *eventfmt, ...)
 { (void)tdname; (void)eventfmt; return (0); }
 

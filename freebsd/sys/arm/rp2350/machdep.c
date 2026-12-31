@@ -92,22 +92,6 @@ rp2350_m1_init(void *dummy __unused)
 }
 SYSINIT(rp2350_m1, SI_SUB_LAST, SI_ORDER_ANY, rp2350_m1_init, NULL);
 
-void critical_enter_KBI(void)
-{
-}
-
-void critical_exit_KBI(void)
-{
-}
-
-void spinlock_enter(void)
-{
-}
-
-void spinlock_exit(void)
-{
-}
-
 int priv_check(struct thread *td, int priv)
 {
 	(void)td;

@@ -84,7 +84,7 @@ tasks:
         -p 2222 root@127.0.0.1 {{.CLI_ARGS}}
 
   freebsd:build:
-    desc: Build the real FreeBSD 15.2-derived RP2350 kernel (M1)
+    desc: Build the real FreeBSD 15.2-derived RP2350 kernel (M1-M3)
     cmds:
       - ./freebsd/build.sh
 

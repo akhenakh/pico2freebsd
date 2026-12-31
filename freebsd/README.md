@@ -32,7 +32,24 @@ working board image remains available as a test oracle.
   - Boot-time self-test allocates, zero-checks, corrupt-checks and frees UMA
     buffers; output: `rp2350: FreeBSD VM: 116 pages; UMA ready` and
     `rp2350: FreeBSD UMA malloc/free selftest OK`.
-- **M3 — planned:** FreeBSD `kthread`, scheduler, callouts, mutex/sx/rwlock.
+- **M3 — DONE:** real FreeBSD locks, sleepqueue, callouts and ULE scheduler.
+  - Imported unmodified: `kern_mutex.c`, `kern_rwlock.c`, `kern_sx.c`,
+    `kern_condvar.c`, `subr_sleepqueue.c`, `subr_turnstile.c`,
+    `kern_timeout.c`, `kern_synch.c`, `kern_switch.c`, `kern_idle.c`,
+    `kern_context.c`, `subr_lock.c`, `sched_ule.c`, `libkern/strcpy.c`.
+  - FreeBSD 15's `sched_shim.c` uses ELF IFUNC; `patches/0002-rp2350-sched-shim-no-ifunc.patch`
+    replaces the IFUNC dispatchers with direct calls to the selected ULE
+    instance (bare-metal ELF loader has no ifunc resolver).
+  - New `m3_arch.c` supplies the Cortex-M33 timebase (RP2350 TIMER0), DPCPU
+    RAM copy, cooperative context switch (`start_m3.S`), spinlock/critical
+    sections, per-CPU/cpuset stubs, `cpu_idle()` callout polling, and the
+    `kthread_add`/`kproc_kthread_add` APIs. `build.sh` generates `offset.inc`
+    and the `device_if.h`/`bus_if.h` headers.
+  - Boot self-test creates two kernel threads via `kthread_add`; one holds an
+    `sx` and sleeps on a callout timeout, the other blocks contending on the
+    `sx`; the timeout fires from `cpu_idle`, wakes thread 0, which releases
+    the `sx` and wakes thread 1: `rp2350: M3 kthread/mutex/sx/sleepq/callout
+    selftest OK`.
 - **M4 — planned:** FreeBSD VFS + ramfs (vnops/namei), syscall table,
   `vfork`/`exec` flat in-place binaries, minimal FreeBSD-syscall userland.
 - **M5 — planned:** keep CYW43439 + lwIP + SSH on core 1 (Pico SDK boot/net
