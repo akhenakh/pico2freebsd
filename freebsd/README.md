@@ -18,8 +18,20 @@ working board image remains available as a test oracle.
     console, panic, critical-section primitives, linker script, M33 `pcpu.h`
     thread-pointer override (no CP15 on Cortex-M33), and M1 stubs for
     not-yet-ported services (`malloc`, locks, msgbuf/sbuf support, sysctl).
-- **M2 — planned:** no-MMU `pmap` + FreeBSD `vm_page`/`vm_phys` + UMA/malloc
-  arena (replaces the M1 bump allocator and stubs).
+- **M2 — DONE:** real no-MMU VM/UMA/malloc.
+  - `sys/vm/vm_phys.c`, `vm_page.c`, `vm_domainset.c`, `vm_radix.c`,
+    `sys/vm/uma_core.c`, `sys/kern/kern_malloc.c`, `sys/kern/subr_pctrie.c`
+    (plus `sys/libkern/strchr.c`) are built unmodified.
+  - RP2350 allocation is a true `vm_page`/`vm_phys` free list over SRAM above
+    the kernel image and stack; `malloc`/`free` use real FreeBSD UMA kegs and
+    the M1 bump allocator is gone.
+  - New port headers: `vmparam.h` (identity-mapped no-MMU), `atomic.h`
+    (Cortex-M33 LDREX/STREX + IRQ-masked 64-bit), `sf_buf.h`. `m2_stubs.c`
+    supplies the no-MMU identity pmap, contiguous `kmem_*` helpers, minimal
+    `pcpu`/`counter(9)` and lock/sysctl/sleep placeholders until M3.
+  - Boot-time self-test allocates, zero-checks, corrupt-checks and frees UMA
+    buffers; output: `rp2350: FreeBSD VM: 116 pages; UMA ready` and
+    `rp2350: FreeBSD UMA malloc/free selftest OK`.
 - **M3 — planned:** FreeBSD `kthread`, scheduler, callouts, mutex/sx/rwlock.
 - **M4 — planned:** FreeBSD VFS + ramfs (vnops/namei), syscall table,
   `vfork`/`exec` flat in-place binaries, minimal FreeBSD-syscall userland.
@@ -61,6 +73,8 @@ rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)
 - Linker: `ld.lld` with `sys/arm/rp2350/linker.ld`, XIP flash at `0x10000000`,
   SRAM at `0x20000000`, 16 KiB stack at top. Loader uses ELF physical
   addresses, so `.data` is linked with physical = virtual SRAM address.
+  Link the Cortex-M33 `thumb/v8-m.main/nofp/libgcc.a` multilib, not the
+  default ARM-state archive (which faults on M33).
 - Headers: a build-time `machine/` overlay symlinks all of
   `sys/arm/include/*`, replacing only the files the Cortex-M33 port owns
   (currently `pcpu.h`). `freebsd/include/stdint.h` redirects kernel
@@ -74,8 +88,8 @@ rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)
 
 Everything in `m1_stubs.c` is temporary and marked for replacement:
 
-- bump `malloc`/`free`, no UMA/vm
-- no-op mutex/sx/copyin/uiomove/msgbuf support for `subr_prf`/`subr_sbuf`
+- M1's bump `malloc` was replaced by real FreeBSD UMA/malloc in M2
+- lock/sysctl/sleep/copyin/uiomove/msgbuf stubs (single-core; replaced in M3)
 - no process table/scheduler, no VM/mmap, no filesystem/syscalls
 - no interrupts or MPU yet; UART0 polling console
 - `init_main.c` process-init SYSINITs are compiled out

@@ -56,7 +56,7 @@ done
 
 CFLAGS=(
 	--target=armv8m.main-none-eabi -mcpu=cortex-m33 -mthumb -mfloat-abi=soft
-	-ffreestanding -fno-builtin -std=gnu11 -O2 -g
+	-ffreestanding -fno-builtin -std=gnu11 -O2 -g -ffunction-sections -fdata-sections
 	-D_KERNEL -D__arm__ -DKTR_CRITICAL -DRP2350_M1_NO_PROC0
 	-Wno-everything
 	-I"$out/inc" -I"$here/include" -I"$here/include/opt"
@@ -76,14 +76,21 @@ cc "$out/src/sys/kern/init_main.c" init_main
 for f in subr_prf subr_sbuf subr_msgbuf; do
 	cc "$SRC/sys/kern/$f.c" "$f"
 done
-for f in bcd strlen strlcpy strncpy strdup strsep strcmp memchr memset; do
+for f in kern_malloc subr_pctrie; do
+	cc "$SRC/sys/kern/$f.c" "$f"
+done
+for f in uma_core vm_phys vm_page vm_domainset vm_radix; do
+	cc "$SRC/sys/vm/$f.c" "$f"
+done
+for f in bcd strlen strlcpy strncpy strdup strsep strcmp memchr memset strchr; do
 	cc "$SRC/sys/libkern/$f.c" "libkern_$f"
 done
 cc "$here/sys/arm/rp2350/machdep.c" machdep
 cc "$here/sys/arm/rp2350/m1_stubs.c" m1_stubs
+cc "$here/sys/arm/rp2350/m2_stubs.c" m2_stubs
 
 ld.lld -T "$here/sys/arm/rp2350/linker.ld" --gc-sections \
 	-o "$root/build/freebsd-rp2350.elf" "${objs[@]}" \
-	"$(arm-none-eabi-gcc -print-libgcc-file-name)"
+	"$(arm-none-eabi-gcc -mthumb -mcpu=cortex-m33 -mfloat-abi=soft -print-libgcc-file-name)"
 
 arm-none-eabi-size "$root/build/freebsd-rp2350.elf"

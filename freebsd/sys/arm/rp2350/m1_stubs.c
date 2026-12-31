@@ -41,34 +41,6 @@ volatile time_t time_uptime;
 struct sysctl_oid sysctl___kern;
 struct sysctl_oid sysctl___debug;
 bool boottrace_enabled;
-MALLOC_DEFINE(M_TEMP, "temp", "misc temporary data buffers");
-
-/* Bump allocator for M1; replaced by FreeBSD UMA/vm in M2. */
-#undef malloc
-static uint8_t m1_heap[64 * 1024] __attribute__((aligned(8)));
-static size_t m1_heap_used;
-
-void *malloc(size_t size, struct malloc_type *type, int flags)
-{
-	(void)type;
-	(void)flags;
-	size = (size + 7) & ~(size_t)7;
-	if (m1_heap_used + size > sizeof(m1_heap))
-		return (NULL);
-	void *p = m1_heap + m1_heap_used;
-	m1_heap_used += size;
-	return (p);
-}
-
-void free(void *addr, struct malloc_type *type)
-{
-	(void)addr;
-	(void)type;
-}
-
-void malloc_init(void *data) { (void)data; }
-void malloc_uninit(void *data) { (void)data; }
-
 int copyin(const void *uaddr, void *kaddr, size_t len)
 {
 	memcpy(kaddr, uaddr, len);
@@ -116,10 +88,6 @@ int tty_putchar(struct tty *tp, char c) { (void)tp; (void)c; return (0); }
 /* Mutex/sx stubs: single-core M1 has no blocking locks yet. */
 void _mtx_init(volatile uintptr_t *c, const char *name, const char *type,
     int opts) { (void)c; (void)name; (void)type; (void)opts; }
-void __mtx_lock_sleep(volatile uintptr_t *c, uintptr_t v) { (void)c; (void)v; }
-void __mtx_unlock_sleep(volatile uintptr_t *c, uintptr_t v) { (void)c; (void)v; }
-int _sx_slock_int(struct sx *sx, int opts) { (void)sx; (void)opts; return (0); }
-void _sx_sunlock_int(struct sx *sx) { (void)sx; }
 int _sleep(const void *chan, struct lock_object *lock, int pri,
     const char *wmesg, sbintime_t sbt, sbintime_t pr, int flags)
 { (void)chan; (void)lock; (void)pri; (void)wmesg; (void)sbt; (void)pr; (void)flags; return (0); }
