@@ -36,6 +36,7 @@ int kdb_active;
 const char *panicstr;
 struct proc *pageproc;
 volatile time_t time_uptime;
+volatile time_t time_second;
 struct sysctl_oid sysctl___kern;
 struct sysctl_oid sysctl___debug;
 bool boottrace_enabled;

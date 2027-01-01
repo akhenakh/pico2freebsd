@@ -62,21 +62,18 @@ struct ifgrouphead ifg_head;
 struct ifnet *loif;
 static struct ifnet rp_loif;
 static struct in_ifaddr rp_lo_ia;
-static struct nhop_object rp_lo_nhop;
-static struct rib_head rp_rib_head;
 struct hhook_head *ipsec_hhh_in[HHOOK_IPSEC_COUNT];
 struct hhook_head *ipsec_hhh_out[HHOOK_IPSEC_COUNT];
 epoch_t net_epoch_preempt;
-
-VNET_DEFINE(uint32_t, _rt_numfibs) = 1;
-VNET_DEFINE(u_int, rt_add_addr_allfibs) = 0;
 
 /* Optional-subsystem hook pointers referenced by in.c; none installed. */
 int	(*carp_master_p)(struct ifaddr *);
 int	(*carp_attach_p)(struct ifaddr *, int);
 void	(*carp_detach_p)(struct ifaddr *, bool);
 int	(*carp_iamatch_p)(struct ifaddr *, uint8_t **);
+#ifndef RP2350_NET_ETHERNET
 bool	(*bridge_member_ifaddrs_p)(void);
+#endif
 
 extern struct domain inetdomain;
 extern void ip_input(struct mbuf *);
@@ -313,6 +310,7 @@ struct rp_net_rxent {
 static struct rp_net_rxent rp_net_rxq[RP_NET_RXQ_SIZE];
 static u_int rp_net_rxq_head, rp_net_rxq_tail;
 static volatile int rp_net_rxq_draining;
+static const struct netisr_handler *rp_netisr_handlers[16];
 
 static void
 rp_net_rxq_enqueue(u_int proto, struct mbuf *m)
@@ -341,6 +339,10 @@ rp_netisr_drain(void)
 		rp_net_rxq_head = (rp_net_rxq_head + 1) % RP_NET_RXQ_SIZE;
 		if (e.proto == NETISR_IP || e.proto == NETISR_IP_DIRECT)
 			ip_input(e.m);
+		else if (e.proto < nitems(rp_netisr_handlers) &&
+		    rp_netisr_handlers[e.proto] != NULL &&
+		    rp_netisr_handlers[e.proto]->nh_handler != NULL)
+			rp_netisr_handlers[e.proto]->nh_handler(e.m);
 		else
 			m_freem(e.m);
 	}
@@ -373,13 +375,18 @@ netisr_dispatch_src(u_int proto, uintptr_t source __unused, struct mbuf *m)
 }
 
 void
-netisr_register(const struct netisr_handler *nhp __unused)
+netisr_register(const struct netisr_handler *nhp)
 {
+	if (nhp != NULL && nhp->nh_proto < nitems(rp_netisr_handlers))
+		rp_netisr_handlers[nhp->nh_proto] = nhp;
 }
 
 void
-netisr_unregister(const struct netisr_handler *nhp __unused)
+netisr_unregister(const struct netisr_handler *nhp)
 {
+	if (nhp != NULL && nhp->nh_proto < nitems(rp_netisr_handlers) &&
+	    rp_netisr_handlers[nhp->nh_proto] == nhp)
+		rp_netisr_handlers[nhp->nh_proto] = NULL;
 }
 
 void
@@ -475,6 +482,15 @@ if_ref(if_t ifp)
 		atomic_add_int(&ifp->if_refcount, 1);
 }
 
+bool
+if_try_ref(if_t ifp)
+{
+	if (ifp == NULL || ifp->if_refcount <= 0)
+		return (false);
+	atomic_add_int(&ifp->if_refcount, 1);
+	return (true);
+}
+
 void
 if_rele(if_t ifp)
 {
@@ -493,7 +509,195 @@ ifunit(const char *name)
 {
 	if (name != NULL && strncmp(name, "lo", 2) == 0)
 		return (loif);
+#ifdef RP2350_NET_ETHERNET
+	{
+		extern if_t rp_eth_unit(const char *name);
+		if_t ifp = rp_eth_unit(name);
+		if (ifp != NULL)
+			return (ifp);
+	}
+#endif
 	return (NULL);
+}
+
+const char *
+if_name(if_t ifp)
+{
+	return (ifp != NULL ? ifp->if_xname : "?");
+}
+
+struct sockaddr_dl *
+link_init_sdl(struct ifnet *ifp, struct sockaddr *paddr, u_char iftype)
+{
+	struct sockaddr_dl *sdl;
+
+	sdl = (struct sockaddr_dl *)paddr;
+	memset(sdl, 0, sizeof(struct sockaddr_dl));
+	sdl->sdl_len = sizeof(struct sockaddr_dl);
+	sdl->sdl_family = AF_LINK;
+	sdl->sdl_index = ifp->if_index;
+	sdl->sdl_type = iftype;
+	return (sdl);
+}
+
+extern void *in_domifattach(struct ifnet *ifp);
+int rp_route_add_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net, uint32_t mask);
+
+void
+if_attach(struct ifnet *ifp)
+{
+	struct ifaddr *ifa;
+	struct sockaddr_dl *sdl;
+	unsigned ifasize, masklen, namelen, socksize;
+
+	IF_AFDATA_LOCK_INIT(ifp);
+	namelen = strlen(ifp->if_xname);
+	masklen = offsetof(struct sockaddr_dl, sdl_data[0]) + IFNAMSIZ;
+	socksize = masklen + ifp->if_addrlen;
+	if (socksize < sizeof(*sdl))
+		socksize = sizeof(*sdl);
+	socksize = roundup2(socksize, sizeof(long));
+	ifasize = sizeof(*ifa) + 2 * socksize;
+	ifa = ifa_alloc(ifasize, M_WAITOK);
+	sdl = (struct sockaddr_dl *)(ifa + 1);
+	sdl->sdl_len = socksize;
+	sdl->sdl_family = AF_LINK;
+	bcopy(ifp->if_xname, sdl->sdl_data, namelen);
+	sdl->sdl_nlen = namelen;
+	sdl->sdl_index = ifp->if_index;
+	sdl->sdl_type = ifp->if_type;
+	ifp->if_addr = ifa;
+	ifa->ifa_ifp = ifp;
+	ifa->ifa_addr = (struct sockaddr *)sdl;
+	sdl = (struct sockaddr_dl *)((caddr_t)sdl + socksize);
+	ifa->ifa_netmask = (struct sockaddr *)sdl;
+	sdl->sdl_len = masklen;
+	while (namelen != 0)
+		sdl->sdl_data[--namelen] = 0xff;
+	CK_STAILQ_INSERT_HEAD(&ifp->if_addrhead, ifa, ifa_link);
+	ifp->if_broadcastaddr = NULL;
+	if (ifp->if_type == IFT_ETHER)
+		ifp->if_hw_addr = malloc(ifp->if_addrlen, M_IFADDR,
+		    M_WAITOK | M_ZERO);
+	ifp->if_afdata[AF_INET] = in_domifattach(ifp);
+	ifp->if_afdata_initialized = 2;
+	CK_STAILQ_INSERT_TAIL(&ifnet, ifp, if_link);
+}
+
+/* ---- port helper: install kernel routes through the imported RIB ---- */
+int
+rp_route_add_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net, uint32_t mask)
+{
+	struct sockaddr_in dst, nm;
+	struct sockaddr_dl_short sdl;
+	struct rt_addrinfo info;
+	struct rib_cmd_info rc;
+	struct epoch_tracker et;
+	int error;
+
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_addr.s_addr = htonl(net & mask);
+	bzero(&nm, sizeof(nm));
+	nm.sin_len = sizeof(nm);
+	nm.sin_family = AF_INET;
+	nm.sin_addr.s_addr = htonl(mask);
+	bzero(&sdl, sizeof(sdl));
+	sdl.sdl_family = AF_LINK;
+	sdl.sdl_len = sizeof(sdl);
+	sdl.sdl_index = ifp->if_index;
+	sdl.sdl_type = ifp->if_type;
+	bzero(&info, sizeof(info));
+	info.rti_ifp = ifp;
+	info.rti_ifa = ifa;
+	info.rti_flags = RTF_PINNED |
+	    (mask == 0xffffffffu ? RTF_HOST : 0);
+	info.rti_info[RTAX_DST] = (struct sockaddr *)&dst;
+	info.rti_info[RTAX_NETMASK] =
+	    mask == 0xffffffffu ? NULL : (struct sockaddr *)&nm;
+	info.rti_info[RTAX_GATEWAY] = (struct sockaddr *)&sdl;
+	NET_EPOCH_ENTER(et);
+	error = rib_add_route(ifp->if_fib, &info, &rc);
+	NET_EPOCH_EXIT(et);
+	return (error == EEXIST ? 0 : error);
+}
+
+int
+rp_route_del_prefix(if_t ifp, uint32_t net, uint32_t mask)
+{
+	struct sockaddr_in dst;
+	struct rib_cmd_info rc;
+	struct epoch_tracker et;
+	int plen, error;
+
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_addr.s_addr = htonl(net & mask);
+	plen = __builtin_popcount(mask);
+	NET_EPOCH_ENTER(et);
+	error = rib_del_route_px(ifp->if_fib, (struct sockaddr *)&dst, plen,
+	    NULL, NULL, RTM_F_FORCE, &rc);
+	NET_EPOCH_EXIT(et);
+	return (error == ESRCH || error == ENOENT ? 0 : error);
+}
+
+int
+rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw)
+{
+	struct sockaddr_in dst, nm, gate;
+	struct rt_addrinfo info;
+	struct rib_cmd_info rc;
+	struct epoch_tracker et;
+	int error;
+
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_addr.s_addr = INADDR_ANY;
+	bzero(&nm, sizeof(nm));
+	nm.sin_len = sizeof(nm);
+	nm.sin_family = AF_INET;
+	nm.sin_addr.s_addr = INADDR_ANY;
+	bzero(&gate, sizeof(gate));
+	gate.sin_len = sizeof(gate);
+	gate.sin_family = AF_INET;
+	gate.sin_addr.s_addr = htonl(gw);
+	bzero(&info, sizeof(info));
+	info.rti_ifp = ifp;
+	info.rti_ifa = ifa;
+	info.rti_flags = RTF_UP | RTF_GATEWAY | RTF_STATIC;
+	info.rti_info[RTAX_DST] = (struct sockaddr *)&dst;
+	info.rti_info[RTAX_NETMASK] = (struct sockaddr *)&nm;
+	info.rti_info[RTAX_GATEWAY] = (struct sockaddr *)&gate;
+	NET_EPOCH_ENTER(et);
+	error = rib_add_route(ifp->if_fib, &info, &rc);
+	NET_EPOCH_EXIT(et);
+	return (error == EEXIST ? 0 : error);
+}
+
+int
+rp_route_del_gateway(if_t ifp, uint32_t gw)
+{
+	struct sockaddr_in dst, gate;
+	struct rib_cmd_info rc;
+	struct epoch_tracker et;
+	int error;
+
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_addr.s_addr = INADDR_ANY;
+	bzero(&gate, sizeof(gate));
+	gate.sin_len = sizeof(gate);
+	gate.sin_family = AF_INET;
+	gate.sin_addr.s_addr = htonl(gw);
+	NET_EPOCH_ENTER(et);
+	error = rib_del_route_px_gw(ifp->if_fib, (struct sockaddr *)&dst, 0,
+	    (const struct sockaddr *)&gate, RTM_F_FORCE, &rc);
+	NET_EPOCH_EXIT(et);
+	return (error == ESRCH || error == ENOENT ? 0 : error);
 }
 
 int
@@ -539,8 +743,15 @@ ifa_alloc(size_t size, int flags)
 void
 ifa_free(struct ifaddr *ifa)
 {
-	if (ifa != NULL)
+	if (ifa == NULL)
+		return;
+	if (atomic_fetchadd_int(&ifa->ifa_refcnt, -1) == 1) {
+		counter_u64_free(ifa->ifa_opackets);
+		counter_u64_free(ifa->ifa_ipackets);
+		counter_u64_free(ifa->ifa_obytes);
+		counter_u64_free(ifa->ifa_ibytes);
 		free(ifa, M_IFADDR);
+	}
 }
 
 void
@@ -671,128 +882,6 @@ if_freemulti(struct ifmultiaddr *ifma __unused)
 {
 }
 
-int
-ifa_add_loopback_route(struct ifaddr *ifa __unused, struct sockaddr *ia __unused)
-{
-	return (0);
-}
-
-int
-ifa_del_loopback_route(struct ifaddr *ifa __unused, struct sockaddr *ia __unused)
-{
-	return (0);
-}
-
-int
-ifa_switch_loopback_route(struct ifaddr *ifa __unused,
-    struct sockaddr *ia __unused)
-{
-	return (0);
-}
-
-int
-rt_addrmsg(int cmd __unused, struct ifaddr *ifa __unused, int fibnum __unused)
-{
-	return (0);
-}
-
-struct rib_head *
-rt_table_init(int hsize __unused, int af __unused, u_int fibnum __unused)
-{
-	bzero(&rp_rib_head, sizeof(rp_rib_head));
-	rp_rib_head.rib_family = af;
-	rp_rib_head.rib_fibnum = fibnum;
-	return (&rp_rib_head);
-}
-
-struct rib_head *
-rt_tables_get_rnh(uint32_t table __unused, sa_family_t family __unused)
-{
-	return (&rp_rib_head);
-}
-
-struct rib_head *
-rt_tables_get_rnh_safe(uint32_t table __unused, sa_family_t family __unused)
-{
-	return (&rp_rib_head);
-}
-
-u_int
-rt_tables_get_gen(uint32_t table __unused, sa_family_t family __unused)
-{
-	return (1);
-}
-
-void
-rib_foreach_table_walk_del(int family __unused, rib_filter_f_t *filter_f __unused,
-    void *arg __unused)
-{
-}
-
-int
-rib_handle_ifaddr_info(uint32_t fibnum __unused, int cmd __unused,
-    struct rt_addrinfo *info __unused)
-{
-	return (0);
-}
-
-int
-rib_add_redirect(u_int fibnum __unused, struct sockaddr *dst __unused,
-    struct sockaddr *gateway __unused, struct sockaddr *author __unused,
-    struct ifnet *ifp __unused, int flags __unused, int expire_sec __unused)
-{
-	return (0);
-}
-
-struct nhop_object *
-fib4_lookup(uint32_t fibnum __unused, struct in_addr dst, uint32_t scope __unused,
-    uint32_t flags __unused, uint32_t flowid __unused)
-{
-	if ((ntohl(dst.s_addr) & 0xff000000u) == 0x7f000000u)
-		return (&rp_lo_nhop);
-#ifdef RP2350_NET_ETHERNET
-	{
-		extern struct nhop_object *rp_eth_fib4_lookup(
-		    struct in_addr dst);
-		return (rp_eth_fib4_lookup(dst));
-	}
-#else
-	return (NULL);
-#endif
-}
-
-void
-nhop_free(struct nhop_object *nh __unused)
-{
-}
-
-int
-nhop_get_rtflags(const struct nhop_object *nh __unused)
-{
-	return (0);
-}
-
-enum nhop_type
-nhop_get_type(const struct nhop_object *nh __unused)
-{
-	return (0);
-}
-
-void
-nhop_set_broadcast(struct nhop_object *nh __unused, bool b __unused)
-{
-}
-
-void
-nhop_set_pxtype_flag(struct nhop_object *nh __unused, int f __unused)
-{
-}
-
-void
-nhop_set_type(struct nhop_object *nh __unused, enum nhop_type t __unused)
-{
-}
-
 struct mbuf *
 ip_tryforward(struct mbuf *m)
 {
@@ -805,11 +894,13 @@ encap4_input(struct mbuf **mp __unused, int *offp __unused, int proto __unused)
 	return (0);
 }
 
+#ifndef RP2350_NET_ETHERNET
 void
 arprequest(struct ifnet *ifp __unused, const struct in_addr *src __unused,
     const struct in_addr *dst __unused, u_char *lladdr __unused)
 {
 }
+#endif
 
 /* ---- portable Internet checksums (little-endian Cortex-M33) ---- */
 static u_short
@@ -893,6 +984,7 @@ rp_net_init(void *arg __unused)
 {
 	struct sockaddr_in *sin = &rp_lo_ia.ia_addr;
 	struct sockaddr_in *mask = &rp_lo_ia.ia_sockmask;
+	int err;
 
 	extern void (*rp2350_net_poll)(void);
 	extern void rp_netisr_drain(void);
@@ -904,7 +996,6 @@ rp_net_init(void *arg __unused)
 
 	bzero(&rp_loif, sizeof(rp_loif));
 	bzero(&rp_lo_ia, sizeof(rp_lo_ia));
-	bzero(&rp_lo_nhop, sizeof(rp_lo_nhop));
 	CK_STAILQ_INIT(&ifnet);
 	CK_STAILQ_INIT(&ifg_head);
 
@@ -944,9 +1035,7 @@ rp_net_init(void *arg __unused)
 	rp_lo_ia.ia_ifa.ifa_opackets = counter_u64_alloc(M_WAITOK);
 	rp_lo_ia.ia_ifa.ifa_ibytes = counter_u64_alloc(M_WAITOK);
 	rp_lo_ia.ia_ifa.ifa_obytes = counter_u64_alloc(M_WAITOK);
-	rp_lo_nhop.nh_pksent = counter_u64_alloc(M_WAITOK);
-	if (rp_lo_nhop.nh_pksent == NULL ||
-	    rp_lo_ia.ia_ifa.ifa_ipackets == NULL ||
+	if (rp_lo_ia.ia_ifa.ifa_ipackets == NULL ||
 	    rp_lo_ia.ia_ifa.ifa_opackets == NULL ||
 	    rp_lo_ia.ia_ifa.ifa_ibytes == NULL ||
 	    rp_lo_ia.ia_ifa.ifa_obytes == NULL)
@@ -955,14 +1044,10 @@ rp_net_init(void *arg __unused)
 	CK_STAILQ_INSERT_TAIL(&V_in_ifaddrhead, &rp_lo_ia, ia_link);
 	CK_LIST_INSERT_HEAD(INADDR_HASH(rp_lo_ia.ia_addr.sin_addr.s_addr),
 	    &rp_lo_ia, ia_hash);
-
-	rp_lo_nhop.nh_ifp = loif;
-	rp_lo_nhop.nh_aifp = loif;
-	rp_lo_nhop.nh_ifa = &rp_lo_ia.ia_ifa;
-	rp_lo_nhop.nh_mtu = 16384;
-	rp_lo_nhop.nh_flags = 0;
-	rp_lo_nhop.gw_sa.sa_family = AF_INET;
-	rp_lo_nhop.gw_sa.sa_len = sizeof(struct sockaddr_in);
+	err = rp_route_add_prefix(loif, &rp_lo_ia.ia_ifa,
+	    0x7f000000u, 0xff000000u);
+	if (err != 0)
+		panic("net: lo0 route add failed: %d", err);
 
 	printf("rp2350: lo0: up, loopback 127.0.0.1/8 (FreeBSD mbuf/socket/netinet)\n");
 }

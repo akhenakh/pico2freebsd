@@ -6,9 +6,9 @@
  * lwIP/SSH; it exchanges bare Ethernet frames through the shared-SRAM rings
  * defined in src/rawbridge_abi.h.
  *
- * This file supplies the minimal port Ethernet ifnet and ARP cache needed
- * to drive the real FreeBSD IPv4/UDP/TCP stack over that link; full FreeBSD
- * ethernet/ARP/route code is still not imported.
+ * This file is the CYW43439 driver edge: it attaches et0 through FreeBSD
+ * ether_ifattach(), hands received frames to ether_input(), and transmits
+ * frames built by ether_output() over the shared-SRAM raw bridge rings.
  */
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -28,11 +28,15 @@
 #include <net/if_var.h>
 #include <net/if_private.h>
 #include <net/if_types.h>
+#include <net/if_dl.h>
+#include <net/if_llatbl.h>
 #include <net/ethernet.h>
 #include <net/route.h>
 #include <net/route/nhop.h>
+#include <net/route/route_ctl.h>
 #include <net/netisr.h>
 #include <netinet/in.h>
+#include <netinet/if_ether.h>
 #include <netinet/in_var.h>
 #include <netinet/in_pcb.h>
 #include <netinet/ip.h>
@@ -44,22 +48,12 @@
 #include "rawbridge_addrs.h"
 
 #define	RP_ETH_ETH_INDEX	2
-#define	RP_ETH_ARP_CACHE	8
-
-struct rp_eth_arp_ent {
-	uint32_t ip_nbo;
-	uint8_t mac[6];
-	int valid;
-};
 
 static struct rb_shared * const rp_rb =
     (struct rb_shared *)(uintptr_t)RP_RAWBRIDGE_ADDR;
 static struct ifnet rp_eth_if;
 static struct in_ifaddr rp_eth_ia;
-static struct nhop_object rp_eth_nhop_direct;
-static struct nhop_object rp_eth_nhop_gw;
 static uint8_t rp_eth_mac[ETHER_ADDR_LEN];
-static struct rp_eth_arp_ent rp_eth_arp[RP_ETH_ARP_CACHE];
 /* IPv4 configuration is rewritten from the DHCP lease (static defaults are
  * only fallbacks until the DHCP client completes). */
 static uint32_t rp_eth_ip;
@@ -72,6 +66,11 @@ static int rp_eth_dhcp_bound;
 extern struct ifnethead ifnet;
 extern void rp_netisr_drain(void);
 extern void (*rp2350_net_poll)(void);
+extern int rp_route_add_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net, uint32_t mask);
+extern int rp_route_del_prefix(if_t ifp, uint32_t net, uint32_t mask);
+extern int rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw);
+extern int rp_route_del_gateway(if_t ifp, uint32_t gw);
+void rp_eth_poll(void);
 
 static inline void
 rp_eth_dmb(void)
@@ -92,202 +91,59 @@ rp_eth_get_counter(if_t ifp __unused, ift_counter cnt __unused)
 }
 
 static int
-rp_eth_arp_lookup(uint32_t ip_nbo, uint8_t mac[ETHER_ADDR_LEN])
-{
-	int i;
-
-	for (i = 0; i < RP_ETH_ARP_CACHE; i++) {
-		if (rp_eth_arp[i].valid && rp_eth_arp[i].ip_nbo == ip_nbo) {
-			if (mac != NULL)
-				memcpy(mac, rp_eth_arp[i].mac, ETHER_ADDR_LEN);
-			return (1);
-		}
-	}
-	return (0);
-}
-
-static void
-rp_eth_arp_learn(uint32_t ip_nbo, const uint8_t mac[ETHER_ADDR_LEN])
-{
-	int i, free_slot = -1;
-
-	for (i = 0; i < RP_ETH_ARP_CACHE; i++) {
-		if (rp_eth_arp[i].valid && rp_eth_arp[i].ip_nbo == ip_nbo)
-			break;
-		if (free_slot < 0 && !rp_eth_arp[i].valid)
-			free_slot = i;
-	}
-	if (i == RP_ETH_ARP_CACHE) {
-		i = free_slot >= 0 ? free_slot : 0;
-		rp_eth_arp[i].ip_nbo = ip_nbo;
-		rp_eth_arp[i].valid = 1;
-	}
-	memcpy(rp_eth_arp[i].mac, mac, ETHER_ADDR_LEN);
-}
-
-static int
-rp_eth_tx_frame(const void *buf, uint32_t len)
+rp_eth_transmit(struct ifnet *ifp __unused, struct mbuf *m)
 {
 	struct rb_ring *tx = &rp_rb->tx;
 	struct rb_slot *slot;
-	uint32_t tail, next;
+	uint32_t tail, next, len;
 
+	len = m->m_pkthdr.len;
 	if (len < ETHER_HDR_LEN || len > RB_FRAME_MAX) {
 		rp_rb->tx_dropped++;
-		return (EINVAL);
+		m_freem(m);
+		return (EMSGSIZE);
 	}
 	rp_eth_dmb();
 	tail = tx->tail;
 	next = tail + 1;
 	if (next - tx->head > RB_RING_SLOTS) {
 		rp_rb->tx_dropped++;
+		m_freem(m);
 		return (ENOBUFS);
 	}
 	slot = &tx->slots[tail % RB_RING_SLOTS];
 	slot->len = len;
-	memcpy((void *)slot->data, buf, len);
+	m_copydata(m, 0, (int)len, (caddr_t)(uintptr_t)slot->data);
 	rp_eth_dmb();
 	tx->tail = next;
 	rp_eth_dmb();
 	rp_eth_sev();
+	m_freem(m);
 	return (0);
 }
 
-static void
-rp_eth_send_arp_request(uint32_t target_nbo)
-{
-	uint8_t frame[ETHER_HDR_LEN + 28];
-	uint32_t local_nbo = htonl(rp_eth_ip);
-
-	bzero(frame, sizeof(frame));
-	memset(frame, 0xff, ETHER_ADDR_LEN);
-	memcpy(frame + 6, rp_eth_mac, ETHER_ADDR_LEN);
-	frame[12] = 0x08;
-	frame[13] = 0x06;
-	frame[14] = 0x00;
-	frame[15] = 0x01;
-	frame[16] = 0x08;
-	frame[17] = 0x00;
-	frame[18] = 6;
-	frame[19] = 4;
-	frame[20] = 0x00;
-	frame[21] = 0x01;
-	memcpy(frame + 22, rp_eth_mac, ETHER_ADDR_LEN);
-	memcpy(frame + 28, &local_nbo, 4);
-	memcpy(frame + 38, &target_nbo, 4);
-	(void)rp_eth_tx_frame(frame, sizeof(frame));
-}
-
-static void
-rp_eth_send_arp_reply(const uint8_t dst_mac[ETHER_ADDR_LEN],
-    uint32_t dst_ip_nbo)
-{
-	uint8_t frame[ETHER_HDR_LEN + 28];
-	uint32_t local_nbo = htonl(rp_eth_ip);
-
-	bzero(frame, sizeof(frame));
-	memcpy(frame, dst_mac, ETHER_ADDR_LEN);
-	memcpy(frame + 6, rp_eth_mac, ETHER_ADDR_LEN);
-	frame[12] = 0x08;
-	frame[13] = 0x06;
-	frame[14] = 0x00;
-	frame[15] = 0x01;
-	frame[16] = 0x08;
-	frame[17] = 0x00;
-	frame[18] = 6;
-	frame[19] = 4;
-	frame[20] = 0x00;
-	frame[21] = 0x02;
-	memcpy(frame + 22, rp_eth_mac, ETHER_ADDR_LEN);
-	memcpy(frame + 28, &local_nbo, 4);
-	memcpy(frame + 32, dst_mac, ETHER_ADDR_LEN);
-	memcpy(frame + 38, &dst_ip_nbo, 4);
-	(void)rp_eth_tx_frame(frame, sizeof(frame));
-}
-
+/* Resolve an IPv4 next hop through the FreeBSD LLTABLE/ARP path.  The
+ * returned ether_header carries the destination MAC in ether_dhost. */
 static int
-rp_eth_output(struct ifnet *ifp __unused, struct mbuf *m,
-    const struct sockaddr *dst, struct route *ro __unused)
+rp_eth_wait_arp(uint32_t ip_host, struct ether_header *eh)
 {
-	const struct sockaddr_in *sin = (const struct sockaddr_in *)dst;
-	struct ether_header *eh;
-	uint8_t dst_mac[ETHER_ADDR_LEN];
-	uint32_t len;
-	int error;
+	struct sockaddr_in sin;
+	int i, error;
 
-	if (dst->sa_family != AF_INET) {
-		m_freem(m);
-		return (EAFNOSUPPORT);
+	bzero(&sin, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(ip_host);
+	for (i = 0; i < 5000; i++) {
+		bzero(eh, sizeof(*eh));
+		error = arpresolve(&rp_eth_if, 0, NULL,
+		    (const struct sockaddr *)&sin, (u_char *)eh, NULL, NULL);
+		if (error == 0)
+			return (0);
+		rp_eth_poll();
+		DELAY(100);
 	}
-	{
-		uint32_t h = ntohl(sin->sin_addr.s_addr);
-		uint32_t bcast = (rp_eth_ip & rp_eth_mask) |
-		    (rp_eth_mask ^ 0xffffffffu);
-
-		if (h == 0xffffffffu || h == bcast) {
-			memset(dst_mac, 0xff, ETHER_ADDR_LEN);
-		} else if (!rp_eth_arp_lookup(sin->sin_addr.s_addr, dst_mac)) {
-			rp_eth_send_arp_request(sin->sin_addr.s_addr);
-			m_freem(m);
-			return (EHOSTUNREACH);
-		}
-	}
-	M_PREPEND(m, sizeof(struct ether_header), M_NOWAIT);
-	if (m == NULL)
-		return (ENOBUFS);
-	eh = mtod(m, struct ether_header *);
-	memcpy(eh->ether_dhost, dst_mac, ETHER_ADDR_LEN);
-	memcpy(eh->ether_shost, rp_eth_mac, ETHER_ADDR_LEN);
-	eh->ether_type = htons(ETHERTYPE_IP);
-	len = m->m_pkthdr.len;
-	if (len > RB_FRAME_MAX) {
-		m_freem(m);
-		return (EMSGSIZE);
-	}
-	{
-		struct rb_ring *tx = &rp_rb->tx;
-		struct rb_slot *slot;
-		uint32_t tail, next;
-
-		rp_eth_dmb();
-		tail = tx->tail;
-		next = tail + 1;
-		if (next - tx->head > RB_RING_SLOTS) {
-			rp_rb->tx_dropped++;
-			m_freem(m);
-			return (ENOBUFS);
-		}
-		slot = &tx->slots[tail % RB_RING_SLOTS];
-		slot->len = len;
-		m_copydata(m, 0, (int)len, (caddr_t)(uintptr_t)slot->data);
-		rp_eth_dmb();
-		tx->tail = next;
-		rp_eth_dmb();
-		rp_eth_sev();
-	}
-	error = 0;
-	m_freem(m);
-	return (error);
-}
-
-static void
-rp_eth_arp_input(struct mbuf *m)
-{
-	uint8_t *frame = mtod(m, uint8_t *);
-	uint8_t *p = frame + ETHER_HDR_LEN;
-	uint32_t spa_nbo, tpa_nbo;
-	uint32_t local_nbo = htonl(rp_eth_ip);
-	uint16_t op;
-
-	if (m->m_pkthdr.len < ETHER_HDR_LEN + 28)
-		return;
-	op = ((uint16_t)p[6] << 8) | p[7];
-	memcpy(&spa_nbo, p + 14, 4);
-	memcpy(&tpa_nbo, p + 24, 4);
-	if (spa_nbo != 0)
-		rp_eth_arp_learn(spa_nbo, p + 8);
-	if (op == 1 && tpa_nbo == local_nbo)
-		rp_eth_send_arp_reply(p + 8, spa_nbo);
+	return (-1);
 }
 
 static void
@@ -301,8 +157,6 @@ rp_eth_bridge_poll_rx(void)
 		struct rb_slot *slot;
 		struct mbuf *m;
 		uint32_t head, len;
-		uint8_t *frame;
-		uint16_t ethertype;
 
 		rp_eth_dmb();
 		head = rx->head;
@@ -329,19 +183,9 @@ rp_eth_bridge_poll_rx(void)
 		m->m_pkthdr.rcvif = &rp_eth_if;
 		rx->head = head + 1;
 		rp_eth_dmb();
-		frame = mtod(m, uint8_t *);
-		ethertype = ((uint16_t)frame[12] << 8) | frame[13];
 		counter_u64_add(rp_eth_ia.ia_ifa.ifa_ipackets, 1);
 		counter_u64_add(rp_eth_ia.ia_ifa.ifa_ibytes, len);
-		if (ethertype == ETHERTYPE_ARP) {
-			rp_eth_arp_input(m);
-			m_freem(m);
-		} else if (ethertype == ETHERTYPE_IP) {
-			m_adj(m, ETHER_HDR_LEN);
-			netisr_queue(NETISR_IP, m);
-		} else {
-			m_freem(m);
-		}
+		rp_eth_if.if_input(&rp_eth_if, m);
 	}
 }
 
@@ -350,25 +194,6 @@ rp_eth_poll(void)
 {
 	rp_eth_bridge_poll_rx();
 	rp_netisr_drain();
-}
-
-/* Hooks called from net.c for the non-loopback interface/address. */
-struct nhop_object *
-rp_eth_fib4_lookup(struct in_addr dst)
-{
-	uint32_t h = ntohl(dst.s_addr);
-
-	if (h == 0xffffffffu || h == 0 ||
-	    (rp_eth_mask != 0 &&
-	    (h & rp_eth_mask) == (rp_eth_ip & rp_eth_mask)) ||
-	    h == ((rp_eth_ip & rp_eth_mask) |
-	    (rp_eth_mask ^ 0xffffffffu))) {
-		if (rp_eth_nhop_direct.nh_ifp != NULL)
-			return (&rp_eth_nhop_direct);
-	}
-	if (rp_eth_nhop_gw.nh_ifp != NULL)
-		return (&rp_eth_nhop_gw);
-	return (NULL);
 }
 
 uint32_t
@@ -402,65 +227,115 @@ rp_eth_get_lease(void)
 	return (rp_eth_lease);
 }
 
+struct rp_eth_arp_dump_ctx {
+	char *out;
+	size_t cap;
+	size_t used;
+};
+
+static int
+rp_eth_arp_dump_cb(struct lltable *llt __unused, struct llentry *lle,
+    void *farg)
+{
+	struct rp_eth_arp_dump_ctx *ctx = farg;
+	uint32_t ip;
+	const uint8_t *mac;
+	int n;
+
+	if ((lle->la_flags & LLE_VALID) == 0 || lle->ll_addr == NULL)
+		return (0);
+	ip = ntohl(lle->r_l3addr.addr4.s_addr);
+	mac = (const uint8_t *)lle->ll_addr;
+	n = snprintf(ctx->out + ctx->used, ctx->cap - ctx->used,
+	    "%u.%u.%u.%u %02x:%02x:%02x:%02x:%02x:%02x\n",
+	    (ip >> 24) & 0xff, (ip >> 16) & 0xff,
+	    (ip >> 8) & 0xff, ip & 0xff,
+	    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	if (n < 0 || (size_t)n >= ctx->cap - ctx->used)
+		return (1);
+	ctx->used += (size_t)n;
+	return (0);
+}
+
 int
 rp_eth_arp_dump(char *out, size_t cap)
 {
-	size_t used = 0;
-	int i;
+	struct lltable *llt;
+	struct rp_eth_arp_dump_ctx ctx;
 
 	if (cap == 0)
 		return (0);
 	out[0] = '\0';
-	for (i = 0; i < RP_ETH_ARP_CACHE; i++) {
-		uint32_t ip;
-		int n;
-		if (!rp_eth_arp[i].valid)
-			continue;
-		ip = ntohl(rp_eth_arp[i].ip_nbo);
-		n = snprintf(out + used, cap - used,
-		    "%u.%u.%u.%u %02x:%02x:%02x:%02x:%02x:%02x\n",
+	bzero(&ctx, sizeof(ctx));
+	ctx.out = out;
+	ctx.cap = cap;
+	llt = LLTABLE(&rp_eth_if);
+	if (llt == NULL)
+		return (0);
+	IF_AFDATA_WLOCK(&rp_eth_if);
+	(void)lltable_foreach_lle(llt, rp_eth_arp_dump_cb, &ctx);
+	IF_AFDATA_WUNLOCK(&rp_eth_if);
+	return ((int)ctx.used);
+}
+
+struct rp_eth_route_dump_ctx {
+	char *out;
+	size_t cap;
+	size_t used;
+};
+
+static int
+rp_eth_route_dump_cb(struct rtentry *rt, void *farg)
+{
+	struct rp_eth_route_dump_ctx *ctx = farg;
+	struct in_addr paddr;
+	uint32_t scopeid;
+	const struct nhop_object *nh;
+	uint32_t ip, gw;
+	int plen, n;
+
+	if (rt_get_family(rt) != AF_INET)
+		return (0);
+	rt_get_inet_prefix_plen(rt, &paddr, &plen, &scopeid);
+	ip = ntohl(paddr.s_addr);
+	nh = rt_get_raw_nhop(rt);
+	if (nh == NULL)
+		return (0);
+	if (nh->nh_flags & NHF_GATEWAY) {
+		gw = ntohl(((const struct sockaddr_in *)&nh->gw_sa)
+		    ->sin_addr.s_addr);
+		n = snprintf(ctx->out + ctx->used, ctx->cap - ctx->used,
+		    "%u.%u.%u.%u/%d via %u.%u.%u.%u %s\n",
 		    (ip >> 24) & 0xff, (ip >> 16) & 0xff,
-		    (ip >> 8) & 0xff, ip & 0xff,
-		    rp_eth_arp[i].mac[0], rp_eth_arp[i].mac[1],
-		    rp_eth_arp[i].mac[2], rp_eth_arp[i].mac[3],
-		    rp_eth_arp[i].mac[4], rp_eth_arp[i].mac[5]);
-		if (n < 0 || (size_t)n >= cap - used)
-			break;
-		used += (size_t)n;
+		    (ip >> 8) & 0xff, ip & 0xff, plen,
+		    (gw >> 24) & 0xff, (gw >> 16) & 0xff,
+		    (gw >> 8) & 0xff, gw & 0xff, nh->nh_ifp->if_xname);
+	} else {
+		n = snprintf(ctx->out + ctx->used, ctx->cap - ctx->used,
+		    "%u.%u.%u.%u/%d link#%u %s\n",
+		    (ip >> 24) & 0xff, (ip >> 16) & 0xff,
+		    (ip >> 8) & 0xff, ip & 0xff, plen,
+		    nh->nh_ifp->if_index, nh->nh_ifp->if_xname);
 	}
-	return ((int)used);
+	if (n < 0 || (size_t)n >= ctx->cap - ctx->used)
+		return (1);
+	ctx->used += (size_t)n;
+	return (0);
 }
 
 int
 rp_eth_route_dump(char *out, size_t cap)
 {
-	uint32_t net = rp_eth_ip & rp_eth_mask;
-	uint32_t bcast = net | (rp_eth_mask ^ 0xffffffffu);
-	uint32_t gw = rp_eth_gateway;
-	int n;
+	struct rp_eth_route_dump_ctx ctx;
 
 	if (cap == 0)
 		return (0);
-	if (rp_eth_dhcp_bound)
-		n = snprintf(out, cap,
-		    "destination        gateway            netmask\n"
-		    "%u.%u.%u.%u/24   link#2            0x%08x\n"
-		    "%u.%u.%u.%u      link#2            broadcast\n"
-		    "default            %u.%u.%u.%u      et0 (dhcp)\n",
-		    (net >> 24) & 0xff, (net >> 16) & 0xff,
-		    (net >> 8) & 0xff, net & 0xff,
-		    (unsigned)rp_eth_mask,
-		    (bcast >> 24) & 0xff, (bcast >> 16) & 0xff,
-		    (bcast >> 8) & 0xff, bcast & 0xff,
-		    (gw >> 24) & 0xff, (gw >> 16) & 0xff,
-		    (gw >> 8) & 0xff, gw & 0xff);
-	else
-		n = snprintf(out, cap, "no IPv4 routes (DHCP pending)\n");
-	if (n < 0)
-		n = 0;
-	if ((size_t)n >= cap)
-		n = (int)cap - 1;
-	return (n);
+	out[0] = '\0';
+	bzero(&ctx, sizeof(ctx));
+	ctx.out = out;
+	ctx.cap = cap;
+	rib_walk(0, AF_INET, false, rp_eth_route_dump_cb, &ctx);
+	return ((int)ctx.used);
 }
 
 int
@@ -469,7 +344,7 @@ rp_eth_ntp_query(char *out, size_t cap)
 	struct sockaddr_in dst;
 	struct socket *so = NULL;
 	uint8_t ntp[48], reply[48];
-	uint8_t gw_mac[ETHER_ADDR_LEN];
+	struct ether_header gw_eh;
 	struct uio uio;
 	struct iovec iov;
 	uint32_t gw;
@@ -480,12 +355,7 @@ rp_eth_ntp_query(char *out, size_t cap)
 	if (rp_eth_gateway == 0 || !rp_eth_dhcp_bound)
 		return (snprintf(out, cap, "ntp: no gateway/lease\n"));
 	gw = htonl(rp_eth_gateway);
-	rp_eth_send_arp_request(gw);
-	for (i = 0; i < 5000 && !rp_eth_arp_lookup(gw, gw_mac); i++) {
-		rp_eth_poll();
-		DELAY(100);
-	}
-	if (!rp_eth_arp_lookup(gw, gw_mac))
+	if (rp_eth_wait_arp(rp_eth_gateway, &gw_eh) != 0)
 		return (snprintf(out, cap, "ntp: ARP timeout\n"));
 	error = socreate(PF_INET, &so, SOCK_DGRAM, IPPROTO_UDP,
 	    curthread->td_ucred, curthread);
@@ -606,9 +476,18 @@ rp_eth_configure(uint32_t ip, uint32_t mask, uint32_t gateway,
     uint32_t dns, uint32_t lease)
 {
 	struct in_ifaddr *ia = &rp_eth_ia;
+	uint32_t old_net, old_mask, old_gw;
+	int error;
 
 	if (mask == 0)
 		mask = 0xffffff00u;
+	old_net = rp_eth_ip & rp_eth_mask;
+	old_mask = rp_eth_mask;
+	old_gw = rp_eth_gateway;
+	if (rp_eth_dhcp_bound) {
+		(void)rp_route_del_gateway(&rp_eth_if, old_gw);
+		(void)rp_route_del_prefix(&rp_eth_if, old_net, old_mask);
+	}
 	rp_eth_ip = ip;
 	rp_eth_mask = mask;
 	rp_eth_gateway = gateway;
@@ -625,8 +504,16 @@ rp_eth_configure(uint32_t ip, uint32_t mask, uint32_t gateway,
 	ia->ia_subnetmask = mask;
 	CK_LIST_INSERT_HEAD(INADDR_HASH(ia->ia_addr.sin_addr.s_addr), ia,
 	    ia_hash);
-	((struct sockaddr_in *)&rp_eth_nhop_gw.gw_sa)->sin_addr.s_addr =
-	    htonl(gateway);
+	error = rp_route_add_prefix(&rp_eth_if, &ia->ia_ifa,
+	    ip & mask, mask);
+	if (error != 0)
+		printf("rp2350: et0: prefix route add failed: %d\n", error);
+	if (gateway != 0) {
+		error = rp_route_add_gateway(&rp_eth_if, &ia->ia_ifa, gateway);
+		if (error != 0)
+			printf("rp2350: et0: default route add failed: %d\n",
+			    error);
+	}
 }
 
 int
@@ -653,6 +540,14 @@ struct ifnet *
 rp_eth_ifbyindex(u_int idx)
 {
 	return (idx == RP_ETH_ETH_INDEX ? &rp_eth_if : NULL);
+}
+
+if_t
+rp_eth_unit(const char *name)
+{
+	if (name != NULL && strcmp(name, "et0") == 0)
+		return (&rp_eth_if);
+	return (NULL);
 }
 
 struct ifaddr *
@@ -686,6 +581,11 @@ rp_eth_init(void *arg __unused)
 	struct sockaddr_in *mask = &rp_eth_ia.ia_sockmask;
 	struct sockaddr_in *bcast = &rp_eth_ia.ia_broadaddr;
 	extern void (*rp2350_net_poll)(void);
+extern int rp_route_add_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net, uint32_t mask);
+extern int rp_route_del_prefix(if_t ifp, uint32_t net, uint32_t mask);
+extern int rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw);
+extern int rp_route_del_gateway(if_t ifp, uint32_t gw);
+void rp_eth_poll(void);
 
 	if (rp_rb->magic != RB_MAGIC) {
 		printf("rp2350: et0: raw bridge missing (magic=%x)\n",
@@ -702,8 +602,6 @@ rp_eth_init(void *arg __unused)
 
 	bzero(&rp_eth_if, sizeof(rp_eth_if));
 	bzero(&rp_eth_ia, sizeof(rp_eth_ia));
-	bzero(&rp_eth_nhop_direct, sizeof(rp_eth_nhop_direct));
-	bzero(&rp_eth_nhop_gw, sizeof(rp_eth_nhop_gw));
 
 	strlcpy(rp_eth_if.if_xname, "et0",
 	    sizeof(rp_eth_if.if_xname));
@@ -712,16 +610,16 @@ rp_eth_init(void *arg __unused)
 	rp_eth_if.if_index = RP_ETH_ETH_INDEX;
 	rp_eth_if.if_type = IFT_ETHER;
 	rp_eth_if.if_addrlen = ETHER_ADDR_LEN;
-	rp_eth_if.if_hdrlen = ETHER_HDR_LEN;
-	rp_eth_if.if_mtu = 1500;
 	rp_eth_if.if_flags = IFF_UP | IFF_BROADCAST | IFF_MULTICAST;
+	rp_eth_if.if_drv_flags = IFF_DRV_RUNNING;
+	rp_eth_if.if_pcp = IFNET_PCP_NONE;
 	rp_eth_if.if_fib = 0;
-	rp_eth_if.if_output = rp_eth_output;
+	rp_eth_if.if_transmit = rp_eth_transmit;
 	rp_eth_if.if_get_counter = rp_eth_get_counter;
 	rp_eth_if.if_refcount = 1;
 	CK_STAILQ_INIT(&rp_eth_if.if_addrhead);
 	CK_STAILQ_INIT(&rp_eth_if.if_multiaddrs);
-	CK_STAILQ_INSERT_TAIL(&ifnet, &rp_eth_if, if_link);
+	ether_ifattach(&rp_eth_if, rp_eth_mac);
 
 	sin->sin_len = sizeof(*sin);
 	sin->sin_family = AF_INET;
@@ -755,30 +653,24 @@ rp_eth_init(void *arg __unused)
 	CK_LIST_INSERT_HEAD(INADDR_HASH(rp_eth_ia.ia_addr.sin_addr.s_addr),
 	    &rp_eth_ia, ia_hash);
 
-	rp_eth_nhop_direct.nh_ifp = &rp_eth_if;
-	rp_eth_nhop_direct.nh_aifp = &rp_eth_if;
-	rp_eth_nhop_direct.nh_ifa = &rp_eth_ia.ia_ifa;
-	rp_eth_nhop_direct.nh_mtu = 1500;
-	rp_eth_nhop_direct.nh_flags = 0;
-	rp_eth_nhop_direct.nh_pksent = counter_u64_alloc(M_WAITOK);
-
-	rp_eth_nhop_gw.nh_ifp = &rp_eth_if;
-	rp_eth_nhop_gw.nh_aifp = &rp_eth_if;
-	rp_eth_nhop_gw.nh_ifa = &rp_eth_ia.ia_ifa;
-	rp_eth_nhop_gw.nh_mtu = 1500;
-	rp_eth_nhop_gw.nh_flags = NHF_GATEWAY;
-	rp_eth_nhop_gw.gw_sa.sa_family = AF_INET;
-	rp_eth_nhop_gw.gw_sa.sa_len = sizeof(struct sockaddr_in);
-	((struct sockaddr_in *)&rp_eth_nhop_gw.gw_sa)->sin_addr.s_addr =
-	    htonl(rp_eth_gateway);
-	rp_eth_nhop_gw.nh_pksent = counter_u64_alloc(M_WAITOK);
-	if (rp_eth_nhop_direct.nh_pksent == NULL ||
-	    rp_eth_nhop_gw.nh_pksent == NULL ||
-	    rp_eth_ia.ia_ifa.ifa_ipackets == NULL ||
+	if (rp_eth_ia.ia_ifa.ifa_ipackets == NULL ||
 	    rp_eth_ia.ia_ifa.ifa_opackets == NULL ||
 	    rp_eth_ia.ia_ifa.ifa_ibytes == NULL ||
 	    rp_eth_ia.ia_ifa.ifa_obytes == NULL)
 		panic("ethernet: counter allocation failed");
+	{
+		int error;
+
+		error = rp_route_add_prefix(&rp_eth_if,
+		    &rp_eth_ia.ia_ifa, rp_eth_ip & rp_eth_mask,
+		    rp_eth_mask);
+		if (error != 0)
+			panic("ethernet: prefix route add failed: %d", error);
+		error = rp_route_add_gateway(&rp_eth_if,
+		    &rp_eth_ia.ia_ifa, rp_eth_gateway);
+		if (error != 0)
+			panic("ethernet: default route add failed: %d", error);
+	}
 
 	rp2350_net_poll = rp_eth_poll;
 	printf("rp2350: et0: raw Ethernet bridge up (CYW43439, bootstrap "
@@ -795,7 +687,7 @@ rp_eth_selftest_thread(void *arg __unused)
 	struct sockaddr_in dst;
 	struct socket *so = NULL;
 	uint8_t ntp[48], reply[48];
-	uint8_t gw_mac[ETHER_ADDR_LEN];
+	struct ether_header gw_eh;
 	struct uio uio;
 	struct iovec iov;
 	uint32_t gw_nbo;
@@ -829,18 +721,15 @@ rp_eth_selftest_thread(void *arg __unused)
 		}
 	}
 	gw_nbo = htonl(rp_eth_gateway);
-	rp_eth_send_arp_request(gw_nbo);
-	for (i = 0; i < 5000 && !rp_eth_arp_lookup(gw_nbo, gw_mac); i++) {
-		rp_eth_poll();
-		DELAY(100);
-	}
-	if (!rp_eth_arp_lookup(gw_nbo, gw_mac)) {
+	if (rp_eth_wait_arp(rp_eth_gateway, &gw_eh) != 0) {
 		printf("rp2350: et0: self-test failed: ARP timeout\n");
 		goto done;
 	}
 	printf("rp2350: et0: ARP 10.0.2.2 resolved to "
 	    "%02x:%02x:%02x:%02x:%02x:%02x\n",
-	    gw_mac[0], gw_mac[1], gw_mac[2], gw_mac[3], gw_mac[4], gw_mac[5]);
+	    gw_eh.ether_dhost[0], gw_eh.ether_dhost[1],
+	    gw_eh.ether_dhost[2], gw_eh.ether_dhost[3],
+	    gw_eh.ether_dhost[4], gw_eh.ether_dhost[5]);
 
 	error = socreate(PF_INET, &so, SOCK_DGRAM, IPPROTO_UDP,
 	    curthread->td_ucred, curthread);

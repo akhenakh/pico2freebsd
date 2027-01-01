@@ -42,6 +42,7 @@ DPCPU_DEFINE(sbintime_t, hardclocktime);
 u_int hc_source_mask;
 struct mtx devmtx;
 uintptr_t dpcpu_off[MAXCPU];
+struct pcpu *cpuid_to_pcpu[1];
 
 void
 random_harvest_queue_(const void *entropy __unused, u_int size __unused,
@@ -258,6 +259,8 @@ rp2350_pcpu_bootstrap(void)
 	pcpup->pc_domain = 0;
 	pcpup->pc_zpcpu_offset = 0;
 	pcpup->pc_curthread = &thread0;
+	pcpup->pc_rm_queue.rmq_next = &pcpup->pc_rm_queue;
+	pcpup->pc_rm_queue.rmq_prev = &pcpup->pc_rm_queue;
 }
 
 /* ---- CPU hooks required by the imported scheduler/locks ---- */
@@ -616,8 +619,6 @@ thread_stash(struct thread *td __unused)
 {
 }
 
-struct lock_class lock_class_rm;
-struct lock_class lock_class_rm_sleepable;
 struct lock_class lock_class_lockmgr;
 
 /* ---- kthread creation ---- */
@@ -788,6 +789,7 @@ rp2350_sched_early_init(void)
 	    (0x80u << 16) | (0x00u << 24);
 	__asm __volatile("dsb\n\tisb" : : : "memory");
 	pcpup = &__pcpu[0];
+	cpuid_to_pcpu[0] = pcpup;
 	bzero(pcpup, sizeof(*pcpup));
 	rp2350_pcpu_bootstrap();
 

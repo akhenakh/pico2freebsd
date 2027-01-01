@@ -51,16 +51,24 @@
 #include <netinet/udp_var.h>
 #include <netinet/ip_carp.h>
 #include <netinet/in_rss.h>
-
-MALLOC_DEFINE(M_LLTABLE, "lltable", "link level address tables");
+#include <net/bpf.h>
+#include <net/if_vlan_var.h>
+#include <sys/devctl.h>
+#include <sys/uuid.h>
+#include <sys/osd.h>
 
 /* Kernel globals expected by the imported sources. */
 long physmem = 128;
 int tick;
 struct taskqgroup *qgroup_softirq;
 struct sysctl_oid sysctl___net;
+struct sysctl_oid sysctl___net_link;
+struct sysctl_oid sysctl___net_route;
+MALLOC_DEFINE(M_RTABLE, "routetbl", "routing tables");
 struct sysctl_oid sysctl___kern_features;
+#ifndef RP2350_NET_ETHERNET
 counter_u64_t arpstat[sizeof(struct arpstat) / sizeof(uint64_t)];
+#endif
 counter_u64_t tcp_bad_csums;
 counter_u64_t tcp_comp_total;
 counter_u64_t tcp_extra_mbuf;
@@ -70,6 +78,11 @@ counter_u64_t tcp_inp_lro_locks_taken;
 counter_u64_t tcp_inp_lro_wokeup_queue;
 counter_u64_t tcp_uncomp_total;
 counter_u64_t tcp_would_have_but;
+
+/* Optional link-layer hook pointers: none installed in this port. */
+void (*vlan_input_p)(struct ifnet *, struct mbuf *);
+int (*carp_forus_p)(struct ifnet *, u_char *);
+int (*carp_output_p)(struct ifnet *, struct mbuf *, const struct sockaddr *);
 
 const cap_rights_t cap_recv_rights = {{ 0 }};
 const cap_rights_t cap_send_rights = {{ 0 }};
@@ -363,6 +376,79 @@ uiomove_fromphys(struct vm_page *ma[] __unused, vm_offset_t offset __unused,
 }
 
 void
+bpfattach(struct ifnet *ifp __unused, u_int dlt __unused, u_int hdrlen __unused)
+{
+}
+
+void
+bpfdetach(struct ifnet *ifp __unused)
+{
+}
+
+void
+bpf_mtap(struct bpf_if *bp __unused, struct mbuf *m __unused)
+{
+}
+
+void
+bpf_mtap2(struct bpf_if *bp __unused, void *data __unused,
+    u_int dlen __unused, struct mbuf *m __unused)
+{
+}
+
+int
+uuid_ether_add(const uint8_t *addr __unused)
+{
+	return (0);
+}
+
+int
+uuid_ether_del(const uint8_t *addr __unused)
+{
+	return (0);
+}
+
+void
+devctl_notify(const char *system __unused, const char *subsystem __unused,
+    const char *type __unused, const char *data __unused)
+{
+}
+
+void
+rt_missmsg_fib(int type __unused, struct rt_addrinfo *info __unused,
+    int flags __unused, int error __unused, int fibnum __unused)
+{
+}
+
+int
+rtsock_addrmsg(int cmd __unused, struct ifaddr *ifa __unused,
+    int fibnum __unused)
+{
+	return (0);
+}
+
+int
+rtsock_routemsg(int cmd __unused, struct rtentry *rt __unused,
+    struct nhop_object *nh __unused, int fibnum __unused)
+{
+	return (0);
+}
+
+int
+rtsock_routemsg_info(int cmd __unused, struct rt_addrinfo *info __unused,
+    int fibnum __unused)
+{
+	return (0);
+}
+
+int
+osd_register(u_int type __unused, osd_destructor_t destructor __unused,
+    const osd_method_t *methods __unused)
+{
+	return (0);
+}
+
+void
 eventhandler_prune_list(struct eventhandler_list *list __unused)
 {
 }
@@ -381,76 +467,6 @@ sf_buf_free(struct sf_buf *sf __unused)
 
 void
 sf_buf_ref(struct sf_buf *sf __unused)
-{
-}
-
-/* ---- link-layer resolution table (loopback never needs ARP) ---- */
-struct lltable *
-lltable_allocate_htbl(uint32_t hsize __unused)
-{
-	return (malloc(sizeof(struct lltable), M_LLTABLE, M_WAITOK | M_ZERO));
-}
-
-void
-lltable_free(struct lltable *llt)
-{
-	if (llt != NULL)
-		free(llt, M_LLTABLE);
-}
-
-void
-lltable_link(struct lltable *llt __unused)
-{
-}
-
-void
-lltable_prefix_free(int af __unused, struct sockaddr *src __unused,
-    struct sockaddr *dst __unused, u_int flags __unused)
-{
-}
-
-int
-lltable_calc_llheader(struct ifnet *ifp __unused, int family __unused,
-    char *lladdr __unused, char *buf __unused, size_t *bufsize __unused,
-    int *lladdr_off __unused)
-{
-	return (EOPNOTSUPP);
-}
-
-void
-lltable_set_entry_addr(struct ifnet *ifp __unused, struct llentry *lle __unused,
-    const char *linkhdr __unused, size_t linkhdrsize __unused,
-    int lladdr_off __unused)
-{
-}
-
-int
-lltable_delete_addr(struct lltable *llt __unused, u_int flags __unused,
-    const struct sockaddr *l3addr __unused)
-{
-	return (ENOENT);
-}
-
-int
-lltable_unlink_entry(struct lltable *llt __unused, struct llentry *lle __unused)
-{
-	return (0);
-}
-
-void
-lltable_fill_sa_entry(const struct llentry *lle __unused,
-    struct sockaddr *sa __unused)
-{
-}
-
-size_t
-llentry_free(struct llentry *lle __unused)
-{
-	return (0);
-}
-
-void
-llentry_mark_used(struct llentry *lle __unused)
 {
 }
 

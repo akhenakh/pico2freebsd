@@ -161,7 +161,7 @@ cc "$out/src/sys/kern/init_main.c" init_main
 for f in subr_prf subr_sbuf subr_msgbuf; do
 	cc "$SRC/sys/kern/$f.c" "$f"
 done
-for f in kern_malloc subr_pctrie subr_uio kern_mutex kern_rwlock kern_sx kern_condvar subr_sleepqueue subr_turnstile kern_timeout kern_context subr_lock kern_synch sched_ule kern_switch kern_idle; do
+for f in kern_malloc subr_pctrie subr_uio kern_mutex kern_rwlock kern_rmlock kern_sx kern_condvar subr_sleepqueue subr_turnstile kern_timeout kern_context subr_lock kern_synch sched_ule kern_switch kern_idle; do
 	cc "$SRC/sys/kern/$f.c" "$f"
 done
 cc "$out/src/sys/kern/sched_shim.c" sched_shim
@@ -179,13 +179,17 @@ cc "$here/sys/arm/rp2350/context.S" context
 cc "$out/obj/userland_blob.S" userland_blob
 cc "$here/sys/arm/rp2350/vfs.c" vfs
 cc "$here/sys/arm/rp2350/rp_flash.c" rp_flash
+cc "$here/sys/arm/rp2350/trng.c" trng
 cc "$here/sys/arm/rp2350/sched.c" sched
 if [ "${RP2350_NET_LOOPBACK:-0}" = 1 ] || [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; then
 	cc "$here/sys/arm/rp2350/net.c" net
 	cc "$here/sys/arm/rp2350/net_stubs.c" net_stubs
+	cc "$SRC/sys/net/if_llatbl.c" if_llatbl
 	if [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; then
 		cc "$here/sys/arm/rp2350/ethernet.c" ethernet
 		cc "$here/sys/arm/rp2350/dhcp.c" dhcp
+		cc "$SRC/sys/net/if_ethersubr.c" if_ethersubr
+		cc "$SRC/sys/netinet/if_ether.c" if_ether
 	fi
 	if [ "${RP2350_NET_SSH:-0}" = 1 ]; then
 		cc "$here/sys/arm/rp2350/sshd.c" sshd
@@ -206,7 +210,7 @@ if [ "${RP2350_NET_LOOPBACK:-0}" = 1 ] || [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; t
 		kern/uipc_domain.c kern/uipc_socket.c kern/kern_mbuf.c
 		kern/subr_epoch.c kern/subr_hash.c kern/subr_unit.c
 		libkern/jenkins_hash.c libkern/strcat.c libkern/strnlen.c
-		libkern/inet_ntoa.c libkern/strstr.c crypto/siphash/siphash.c
+		libkern/inet_ntoa.c libkern/inet_ntop.c libkern/strstr.c crypto/siphash/siphash.c
 		contrib/ck/src/ck_epoch.c
 		netinet/in.c netinet/in_proto.c netinet/in_pcb.c netinet/in_rmx.c
 		netinet/ip_input.c netinet/ip_output.c netinet/ip_icmp.c
@@ -220,6 +224,18 @@ if [ "${RP2350_NET_LOOPBACK:-0}" = 1 ] || [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; t
 	)
 	for f in "${net_files[@]}"; do
 		cc "$SRC/sys/$f" "net_$(echo "$f" | tr '/' '_')"
+	done
+	route_files=(
+		net/radix.c net/route.c
+		net/route/nhop.c net/route/nhop_ctl.c net/route/nhop_utils.c
+		net/route/route_ctl.c net/route/route_helpers.c
+		net/route/route_ifaddrs.c net/route/route_rtentry.c
+		net/route/route_subscription.c net/route/route_tables.c
+		net/route/route_temporal.c
+		netinet/in_fib.c
+	)
+	for f in "${route_files[@]}"; do
+		cc "$SRC/sys/$f" "rt_$(echo "$f" | tr '/' '_')"
 	done
 fi
 
