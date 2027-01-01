@@ -119,8 +119,11 @@ static void rp2350_putc(int c)
 		}
 		if (rp_usb_cdc_configured())
 			rp_usb_cdc_putc(c);
-		else if (spins < 100000)
-			RP2350_UART0[0] = (uint32_t)(c & 0xff);
+		else {
+			if (spins < 100000)
+				RP2350_UART0[0] = (uint32_t)(c & 0xff);
+			rp_usb_cdc_putc(c);
+		}
 	}
 	if (dmesg_depth == 0) {
 		dmesg_depth = 1;

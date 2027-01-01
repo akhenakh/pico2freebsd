@@ -69,7 +69,7 @@
 #define	USB_CDC_NOTIFY_EP		1
 #define	USB_CDC_DATA_EP			2
 
-#define	USB_TX_RING			4096
+#define	USB_TX_RING			8192
 
 static int usb_inited;
 static int usb_configured;
@@ -80,6 +80,7 @@ static uint8_t usb_tx_ring[USB_TX_RING];
 static uint32_t usb_tx_head;
 static uint32_t usb_tx_tail;
 static int usb_tx_active;
+static int usb_dtr;
 static uint8_t usb_ep2_in_pid;
 static uint8_t usb_ep2_out_pid;
 
@@ -432,7 +433,10 @@ usb_handle_setup(void)
 			break;
 		}
 	} else if (req_type == 0x21 && req == 0x22) {
-		/* SET_CONTROL_LINE_STATE: DTR/RTS accepted and ignored. */
+		/* SET_CONTROL_LINE_STATE: DTR is asserted when a host opens
+		 * the tty; until then keep buffering boot output in the TX
+		 * ring so an early subscriber can replay the full boot log. */
+		usb_dtr = (val & 1) != 0;
 	} else if (req_type == 0x01 && req == 11) {
 		/* SET_INTERFACE: accept alternate setting 0. */
 	}
@@ -536,7 +540,7 @@ usb_cdc_tx_next(void)
 	uint32_t count, off, chunk;
 	uint32_t ctrl;
 
-	if (!usb_configured || usb_tx_active)
+	if (!usb_configured || !usb_dtr || usb_tx_active)
 		return;
 	count = (usb_tx_tail + USB_TX_RING - usb_tx_head) % USB_TX_RING;
 	if (count == 0)
@@ -561,6 +565,7 @@ static void
 usb_cdc_reset_state(void)
 {
 	usb_configured = 0;
+	usb_dtr = 0;
 	usb_tx_active = 0;
 	usb_ctrl_state = USB_CTRL_IDLE;
 	usb_have_pending_addr = 0;
@@ -630,15 +635,15 @@ rp_usb_cdc_putc(int c)
 {
 	uint32_t next;
 
-	if (!usb_configured)
-		return;
 	next = (usb_tx_tail + 1) % USB_TX_RING;
 	if (next == usb_tx_head) {
+		/* Keep the most recent console text when no host has opened
+		 * the CDC port yet. */
+		usb_tx_head = (usb_tx_head + 1) % USB_TX_RING;
 		usb_tx_dropped++;
-	} else {
-		usb_tx_ring[usb_tx_tail] = (uint8_t)c;
-		usb_tx_tail = next;
 	}
+	usb_tx_ring[usb_tx_tail] = (uint8_t)c;
+	usb_tx_tail = next;
 }
 
 int
