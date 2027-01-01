@@ -205,6 +205,11 @@ extern void rp_m6b_net_poll(void);
 extern int rp_m6b_link_up(void);
 extern const char *rp_m6b_ssid(void);
 extern void rp_m6b_get_mac(uint8_t mac[6]);
+extern uint32_t rp_m6b_get_ip(void);
+extern uint32_t rp_m6b_get_mask(void);
+extern uint32_t rp_m6b_get_gateway(void);
+extern uint32_t rp_m6b_get_dns(void);
+extern int rp_m6b_dhcp_configured(void);
 extern int rp_m4_read_file(const char *path, char *out, size_t cap);
 extern int rp_m4_list_dir(const char *path, char *out, size_t cap);
 
@@ -1033,16 +1038,30 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 	} else if (strcmp(cmd, "ifconfig") == 0 ||
 	    strcmp(cmd, "ifconfig et0") == 0) {
 		uint8_t mac[6];
-		char line[256];
+		char line[320];
+		uint32_t ip, mask, gw, dns, bcast;
 		rp_m6b_get_mac(mac);
+		ip = rp_m6b_get_ip();
+		mask = rp_m6b_get_mask();
+		gw = rp_m6b_get_gateway();
+		dns = rp_m6b_get_dns();
+		bcast = (ip & mask) | (mask ^ 0xffffffffu);
 		snprintf(line, sizeof(line),
 		    "et0: flags=8843<UP,BROADCAST,RUNNING,MULTICAST> mtu 1500\n"
 		    "\tether %02x:%02x:%02x:%02x:%02x:%02x\n"
-		    "\tinet 10.0.2.15 netmask 0xffffff00 broadcast 10.0.2.255\n"
-		    "\tgw 10.0.2.2\n"
-		    "\tstatus: %s ssid \"%s\"\n",
+		    "\tinet %u.%u.%u.%u netmask 0x%08x broadcast %u.%u.%u.%u\n"
+		    "\tgw %u.%u.%u.%u dns %u.%u.%u.%u\n"
+		    "\tstatus: %s ssid \"%s\" dhcp %s\n",
 		    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-		    rp_m6b_link_up() ? "up" : "down", rp_m6b_ssid());
+		    (ip >> 24) & 0xff, (ip >> 16) & 0xff, (ip >> 8) & 0xff,
+		    ip & 0xff, (unsigned)mask,
+		    (bcast >> 24) & 0xff, (bcast >> 16) & 0xff,
+		    (bcast >> 8) & 0xff, bcast & 0xff,
+		    (gw >> 24) & 0xff, (gw >> 16) & 0xff, (gw >> 8) & 0xff,
+		    gw & 0xff, (dns >> 24) & 0xff, (dns >> 16) & 0xff,
+		    (dns >> 8) & 0xff, dns & 0xff,
+		    rp_m6b_link_up() ? "up" : "down", rp_m6b_ssid(),
+		    rp_m6b_dhcp_configured() ? "leased" : "pending");
 		ssh_out_append(out, cap, &len, line);
 	} else {
 		ssh_out_append(out, cap, &len, "sh: ");
@@ -1531,6 +1550,11 @@ rp_m6c_sshd_thread(void *arg __unused)
 		printf("rp2350: " RP_M6_LABEL " sshd FAILED: et0 link down\n");
 		goto done;
 	}
+	for (i = 0; i < 20000 && !rp_m6b_dhcp_configured(); i++) {
+		rp_m6b_net_poll();
+		kern_yield(PRI_USER);
+		DELAY(100);
+	}
 	if (!ssh_crypto_ready && ssh_crypto_setup() != 0) {
 		printf("rp2350: " RP_M6_LABEL " sshd FAILED: crypto init\n");
 		goto done;
@@ -1547,7 +1571,7 @@ rp_m6c_sshd_thread(void *arg __unused)
 	sin.sin_len = sizeof(sin);
 	sin.sin_family = AF_INET;
 	sin.sin_port = htons(22);
-	sin.sin_addr.s_addr = htonl(0x0a00020fu);
+	sin.sin_addr.s_addr = htonl(rp_m6b_get_ip());
 	error = sobind(lso, (struct sockaddr *)&sin, curthread);
 	if (error == 0)
 		error = solisten(lso, 2, curthread);

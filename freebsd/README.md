@@ -177,6 +177,17 @@ working board image remains available as a test oracle.
     M6c boot selftests still run M1–M6b; `./freebsd/test_m6c.sh` asserts them
     plus OpenSSH exec and interactive sessions over the simulator's
     `127.0.0.1:2222 -> 10.0.2.15:22` forward (`M6c OK`).
+- **M7a — DONE:** DHCPv4 client and dynamic IPv4 configuration on `et0`.
+  - `sys/arm/rp2350/m7_dhcp.c` opens a FreeBSD UDP socket bound to port 68,
+    sends DHCPDISCOVER/DHCPREQUEST via broadcast (with `SO_BROADCAST` and
+    Ethernet broadcast handling in `m6b_bridge.c`), parses OFFER/ACK options
+    (address, mask, router, DNS, lease, server id), and rewrites the et0
+    ifaddr, broadcast address, hash bucket and default-gateway nexthop via
+    `rp_m6b_configure()`.
+  - `ifconfig` on the kernel SSH shell now reports the DHCP-derived address,
+    mask, broadcast, gateway, DNS and lease state; the boot log prints
+    `rp2350: M7a DHCP lease 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2
+    dns 10.0.2.3 lease 86400s`.  M6b/m6c/m6d tests assert the lease.
 - **M6d — DONE:** final FreeBSD SSH image (FreeBSD-core primary target).
   - `M6D_NET=1 ./freebsd/build.sh` builds the final `M6d` variant from the
     same M6c kernel/SSH sources; `build_m6d.sh` merges it with the raw

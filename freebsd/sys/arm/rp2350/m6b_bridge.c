@@ -43,10 +43,6 @@
 
 #define	RP_M6B_ETH_INDEX	2
 #define	RP_M6B_ARP_CACHE	8
-#define	RP_M6B_IP		0x0a00020fu	/* 10.0.2.15 */
-#define	RP_M6B_MASK		0xffffff00u
-#define	RP_M6B_BCAST		0x0a0002ffu	/* 10.0.2.255 */
-#define	RP_M6B_GATEWAY		0x0a000202u	/* 10.0.2.2 */
 
 struct rp_m6b_arp_ent {
 	uint32_t ip_nbo;
@@ -62,6 +58,14 @@ static struct nhop_object rp_m6b_nhop_direct;
 static struct nhop_object rp_m6b_nhop_gw;
 static uint8_t rp_m6b_mac[ETHER_ADDR_LEN];
 static struct rp_m6b_arp_ent rp_m6b_arp[RP_M6B_ARP_CACHE];
+/* IPv4 configuration is rewritten from the DHCP lease (static defaults are
+ * only fallbacks until the M7a DHCP client completes). */
+static uint32_t rp_m6b_ip;
+static uint32_t rp_m6b_mask;
+static uint32_t rp_m6b_gateway;
+static uint32_t rp_m6b_dns;
+static uint32_t rp_m6b_lease;
+static int rp_m6b_dhcp_bound;
 
 extern struct ifnethead ifnet;
 extern void rp_m6_netisr_drain(void);
@@ -151,7 +155,7 @@ static void
 rp_m6b_send_arp_request(uint32_t target_nbo)
 {
 	uint8_t frame[ETHER_HDR_LEN + 28];
-	uint32_t local_nbo = htonl(RP_M6B_IP);
+	uint32_t local_nbo = htonl(rp_m6b_ip);
 
 	bzero(frame, sizeof(frame));
 	memset(frame, 0xff, ETHER_ADDR_LEN);
@@ -177,7 +181,7 @@ rp_m6b_send_arp_reply(const uint8_t dst_mac[ETHER_ADDR_LEN],
     uint32_t dst_ip_nbo)
 {
 	uint8_t frame[ETHER_HDR_LEN + 28];
-	uint32_t local_nbo = htonl(RP_M6B_IP);
+	uint32_t local_nbo = htonl(rp_m6b_ip);
 
 	bzero(frame, sizeof(frame));
 	memcpy(frame, dst_mac, ETHER_ADDR_LEN);
@@ -213,10 +217,18 @@ rp_m6b_eth_output(struct ifnet *ifp __unused, struct mbuf *m,
 		m_freem(m);
 		return (EAFNOSUPPORT);
 	}
-	if (!rp_m6b_arp_lookup(sin->sin_addr.s_addr, dst_mac)) {
-		rp_m6b_send_arp_request(sin->sin_addr.s_addr);
-		m_freem(m);
-		return (EHOSTUNREACH);
+	{
+		uint32_t h = ntohl(sin->sin_addr.s_addr);
+		uint32_t bcast = (rp_m6b_ip & rp_m6b_mask) |
+		    (rp_m6b_mask ^ 0xffffffffu);
+
+		if (h == 0xffffffffu || h == bcast) {
+			memset(dst_mac, 0xff, ETHER_ADDR_LEN);
+		} else if (!rp_m6b_arp_lookup(sin->sin_addr.s_addr, dst_mac)) {
+			rp_m6b_send_arp_request(sin->sin_addr.s_addr);
+			m_freem(m);
+			return (EHOSTUNREACH);
+		}
 	}
 	M_PREPEND(m, sizeof(struct ether_header), M_NOWAIT);
 	if (m == NULL)
@@ -262,7 +274,7 @@ rp_m6b_arp_input(struct mbuf *m)
 	uint8_t *frame = mtod(m, uint8_t *);
 	uint8_t *p = frame + ETHER_HDR_LEN;
 	uint32_t spa_nbo, tpa_nbo;
-	uint32_t local_nbo = htonl(RP_M6B_IP);
+	uint32_t local_nbo = htonl(rp_m6b_ip);
 	uint16_t op;
 
 	if (m->m_pkthdr.len < ETHER_HDR_LEN + 28)
@@ -344,14 +356,75 @@ rp_m6b_fib4_lookup(struct in_addr dst)
 {
 	uint32_t h = ntohl(dst.s_addr);
 
-	if ((h & RP_M6B_MASK) == RP_M6B_IP) {
-		/* On-link 10.0.2.0/24 -> direct nexthop. */
+	if (h == 0xffffffffu || h == 0 ||
+	    (rp_m6b_mask != 0 &&
+	    (h & rp_m6b_mask) == (rp_m6b_ip & rp_m6b_mask)) ||
+	    h == ((rp_m6b_ip & rp_m6b_mask) |
+	    (rp_m6b_mask ^ 0xffffffffu))) {
 		if (rp_m6b_nhop_direct.nh_ifp != NULL)
 			return (&rp_m6b_nhop_direct);
 	}
 	if (rp_m6b_nhop_gw.nh_ifp != NULL)
 		return (&rp_m6b_nhop_gw);
 	return (NULL);
+}
+
+uint32_t
+rp_m6b_get_ip(void)
+{
+	return (rp_m6b_ip);
+}
+
+uint32_t
+rp_m6b_get_mask(void)
+{
+	return (rp_m6b_mask);
+}
+
+uint32_t
+rp_m6b_get_gateway(void)
+{
+	return (rp_m6b_gateway);
+}
+
+uint32_t
+rp_m6b_get_dns(void)
+{
+	return (rp_m6b_dns);
+}
+
+int
+rp_m6b_dhcp_configured(void)
+{
+	return (rp_m6b_dhcp_bound);
+}
+
+void
+rp_m6b_configure(uint32_t ip, uint32_t mask, uint32_t gateway,
+    uint32_t dns, uint32_t lease)
+{
+	struct in_ifaddr *ia = &rp_m6b_ia;
+
+	if (mask == 0)
+		mask = 0xffffff00u;
+	rp_m6b_ip = ip;
+	rp_m6b_mask = mask;
+	rp_m6b_gateway = gateway;
+	rp_m6b_dns = dns;
+	rp_m6b_lease = lease;
+	rp_m6b_dhcp_bound = 1;
+
+	CK_LIST_REMOVE(ia, ia_hash);
+	ia->ia_addr.sin_addr.s_addr = htonl(ip);
+	ia->ia_sockmask.sin_addr.s_addr = htonl(mask);
+	ia->ia_broadaddr.sin_addr.s_addr = htonl((ip & mask) |
+	    (mask ^ 0xffffffffu));
+	ia->ia_subnet = ip & mask;
+	ia->ia_subnetmask = mask;
+	CK_LIST_INSERT_HEAD(INADDR_HASH(ia->ia_addr.sin_addr.s_addr), ia,
+	    ia_hash);
+	((struct sockaddr_in *)&rp_m6b_nhop_gw.gw_sa)->sin_addr.s_addr =
+	    htonl(gateway);
 }
 
 int
@@ -397,7 +470,9 @@ rp_m6b_ifa_ifwithnet(const struct sockaddr *addr)
 	const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
 
 	if (sin != NULL && sin->sin_family == AF_INET &&
-	    (ntohl(sin->sin_addr.s_addr) & RP_M6B_MASK) == RP_M6B_IP)
+	    rp_m6b_mask != 0 &&
+	    (ntohl(sin->sin_addr.s_addr) & rp_m6b_mask) ==
+	    (rp_m6b_ip & rp_m6b_mask))
 		return (&rp_m6b_ia.ia_ifa);
 	return (NULL);
 }
@@ -416,6 +491,12 @@ rp_m6b_init(void *arg __unused)
 		return;
 	}
 	memcpy(rp_m6b_mac, (const void *)rp_rb->mac, ETHER_ADDR_LEN);
+	/* Bootstrap address for the DHCP exchange; the M7a client rewrites
+	 * the interface, broadcast and gateway from the lease. */
+	rp_m6b_ip = 0x0a00020fu;
+	rp_m6b_mask = 0xffffff00u;
+	rp_m6b_gateway = 0x0a000202u;
+	rp_m6b_dns = 0x0a000202u;
 
 	bzero(&rp_m6b_eth_if, sizeof(rp_m6b_eth_if));
 	bzero(&rp_m6b_ia, sizeof(rp_m6b_ia));
@@ -442,18 +523,18 @@ rp_m6b_init(void *arg __unused)
 
 	sin->sin_len = sizeof(*sin);
 	sin->sin_family = AF_INET;
-	sin->sin_addr.s_addr = htonl(RP_M6B_IP);
+	sin->sin_addr.s_addr = htonl(rp_m6b_ip);
 	mask->sin_len = sizeof(*mask);
 	mask->sin_family = AF_INET;
-	mask->sin_addr.s_addr = htonl(RP_M6B_MASK);
+	mask->sin_addr.s_addr = htonl(rp_m6b_mask);
 	bcast->sin_len = sizeof(*bcast);
 	bcast->sin_family = AF_INET;
-	bcast->sin_addr.s_addr = htonl(RP_M6B_BCAST);
+	bcast->sin_addr.s_addr = htonl((rp_m6b_ip & rp_m6b_mask) | (rp_m6b_mask ^ 0xffffffffu));
 	rp_m6b_ia.ia_addr = *sin;
 	rp_m6b_ia.ia_sockmask = *mask;
 	rp_m6b_ia.ia_broadaddr = *bcast;
-	rp_m6b_ia.ia_subnet = ntohl(sin->sin_addr.s_addr) & RP_M6B_MASK;
-	rp_m6b_ia.ia_subnetmask = RP_M6B_MASK;
+	rp_m6b_ia.ia_subnet = ntohl(sin->sin_addr.s_addr) & rp_m6b_mask;
+	rp_m6b_ia.ia_subnetmask = rp_m6b_mask;
 	rp_m6b_ia.ia_ifp = &rp_m6b_eth_if;
 	rp_m6b_ia.ia_ifa.ifa_ifp = &rp_m6b_eth_if;
 	rp_m6b_ia.ia_ifa.ifa_addr = (struct sockaddr *)&rp_m6b_ia.ia_addr;
@@ -487,7 +568,7 @@ rp_m6b_init(void *arg __unused)
 	rp_m6b_nhop_gw.gw_sa.sa_family = AF_INET;
 	rp_m6b_nhop_gw.gw_sa.sa_len = sizeof(struct sockaddr_in);
 	((struct sockaddr_in *)&rp_m6b_nhop_gw.gw_sa)->sin_addr.s_addr =
-	    htonl(RP_M6B_GATEWAY);
+	    htonl(rp_m6b_gateway);
 	rp_m6b_nhop_gw.nh_pksent = counter_u64_alloc(M_WAITOK);
 	if (rp_m6b_nhop_direct.nh_pksent == NULL ||
 	    rp_m6b_nhop_gw.nh_pksent == NULL ||
@@ -498,8 +579,8 @@ rp_m6b_init(void *arg __unused)
 		panic("M6b: counter allocation failed");
 
 	rp2350_net_poll = rp_m6b_net_poll;
-	printf("rp2350: M6b raw Ethernet et0 up (CYW43439, 10.0.2.15/24, "
-	    "MAC %02x:%02x:%02x:%02x:%02x:%02x)\n",
+	printf("rp2350: M6b raw Ethernet et0 up (CYW43439, bootstrap "
+	    "10.0.2.15/24, MAC %02x:%02x:%02x:%02x:%02x:%02x)\n",
 	    rp_m6b_mac[0], rp_m6b_mac[1], rp_m6b_mac[2],
 	    rp_m6b_mac[3], rp_m6b_mac[4], rp_m6b_mac[5]);
 }
@@ -515,7 +596,7 @@ rp_m6b_selftest_thread(void *arg __unused)
 	uint8_t gw_mac[ETHER_ADDR_LEN];
 	struct uio uio;
 	struct iovec iov;
-	uint32_t gw_nbo = htonl(RP_M6B_GATEWAY);
+	uint32_t gw_nbo;
 	int error, i, got;
 	static const uint8_t marker[8] = {
 		0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88
@@ -538,6 +619,14 @@ rp_m6b_selftest_thread(void *arg __unused)
 		goto done;
 	}
 
+	{
+		extern int rp_m7_dhcp_run(void);
+		if (rp_m7_dhcp_run() != 0) {
+			printf("rp2350: M6b selftest FAILED: DHCP\n");
+			goto done;
+		}
+	}
+	gw_nbo = htonl(rp_m6b_gateway);
 	rp_m6b_send_arp_request(gw_nbo);
 	for (i = 0; i < 5000 && !rp_m6b_arp_lookup(gw_nbo, gw_mac); i++) {
 		rp_m6b_net_poll();

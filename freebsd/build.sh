@@ -183,6 +183,7 @@ if [ "${M6_NET:-0}" = 1 ] || [ "${M6B_NET:-0}" = 1 ]; then
 	cc "$here/sys/arm/rp2350/m6_stubs.c" m6_stubs
 	if [ "${M6B_NET:-0}" = 1 ]; then
 		cc "$here/sys/arm/rp2350/m6b_bridge.c" m6b_bridge
+		cc "$here/sys/arm/rp2350/m7_dhcp.c" m7_dhcp
 	fi
 	if [ "${M6C_NET:-0}" = 1 ]; then
 		cc "$here/sys/arm/rp2350/m6c_ssh.c" m6c_ssh

@@ -18,6 +18,7 @@ timeout 30 "$sim" -boards "$boards" -board pico2bsd \
 	-expect "rp2350: M6 lo0 up (127.0.0.1/8, FreeBSD mbuf/netinet/socket)" \
 	-expect "rp2350: M6 FreeBSD mbuf/socket/netinet loopback selftest OK" \
 	-expect "rp2350: M6b raw Ethernet et0 up" \
+	-expect "rp2350: M7a DHCP lease 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2" \
 	-expect "rp2350: M6b ARP 10.0.2.2 resolved" \
 	-expect "rp2350: M6b raw Ethernet UDP/NTP selftest OK" \
 	-expect "rp2350: M3 kthread/mutex/sx/sleepq/callout selftest OK" \

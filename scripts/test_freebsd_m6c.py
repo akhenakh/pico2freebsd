@@ -133,7 +133,8 @@ def main():
                 ("core0/core1 split line", f"core0=FreeBSD kernel+SSH core1=CYW43439 raw bridge ({label})" in out, out),
                 ("cat /hello.txt via FreeBSD VFS", "hello from FreeBSD ramfs" in out, out),
                 ("ls ramfs", "hello.txt" in out and "created.txt" in out, out),
-                ("ifconfig et0", "et0:" in out and "10.0.2.15" in out, out),
+                ("ifconfig et0", "et0:" in out and "10.0.2.15" in out and
+                 "dhcp leased" in out, out),
                 ("core1 Wi-Fi SSID", "Test Network" in out, out),
                 ("ssh interactive shell", rc_i == 0 and "interactive-ok" in out_i,
                  f"rc={rc_i} out={out_i[-300:]!r} err={err_i[-300:]!r}"),
@@ -147,6 +148,8 @@ def main():
         for needle in [
             "rp2350: M4 VFS/ramfs/syscall/userland selftest OK",
             "rp2350: M6 FreeBSD mbuf/socket/netinet loopback selftest OK",
+            "rp2350: M7a DHCP lease 10.0.2.15 mask 255.255.255.0 "
+            "gw 10.0.2.2",
             "rp2350: M6b raw Ethernet UDP/NTP selftest OK",
             "rp2350: M3 kthread/mutex/sx/sleepq/callout selftest OK",
             f"rp2350: {label} sshd listening on 10.0.2.15:22",
