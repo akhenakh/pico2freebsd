@@ -15,7 +15,8 @@ a raw CYW43439 Ethernet bridge on core 1:
 
 - **Core 0:** FreeBSD `init_main`/SYSINIT boot, no-MMU `vm_page`/UMA/malloc,
   FreeBSD mutex/sx/rwlock/sleepqueue/callout and ULE scheduler, FreeBSD
-  vnode/VOP ramfs + flat Thumb userland, real FreeBSD `mbuf`/socket/`netinet`
+  vnode/VOP ramfs + unprivileged PSP/MPU Thumb userland with copyin checks,
+  real FreeBSD `mbuf`/socket/`netinet`
   TCP/UDP/IPv4 stack over `et0`, DHCPv4 client, `et0`/ARP/IPv4 edge, and an
   SSH-2 server inside the kernel (password and RSA public-key auth, exec and
   interactive shell, ramfs file commands).
@@ -135,6 +136,11 @@ tree together with Cortex-M33 port glue:
 - **M7c:** Cortex-M33 SysTick 100 Hz hardware timer + PendSV hook, and SSH RSA
   public-key authentication (`rsa-sha2-256`/`rsa-sha2-512`/`ssh-rsa`) with
   `/etc/authorized_keys` seeded from `freebsd/include/m7c_authorized_key.h`.
+- **M9 kernel/user boundary and fidelity:** userland runs unprivileged on
+  PSP stack regions with Cortex-M33 MPU restrictions, kernel/user copyin
+  validation (`EFAULT`), PSP save/restore across context switches, fixed
+  microsecond `bintime` conversion, basic `kill`/signal termination state,
+  `fstatat`, and real `net.inet` counters in `netstat`.
 - **M8 teaching/fidelity pass:** FreeBSD `struct sysent`/`sysentvec` syscall
   dispatch, ELF32 exec loader with `argv`/`envp`, `fork`/`wait4` with copied
   user stacks and per-process fd tables, `lseek`/`fstat`, a VFS name cache,

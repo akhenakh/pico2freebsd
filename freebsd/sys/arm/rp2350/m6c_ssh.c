@@ -286,8 +286,8 @@ ssh_now_ms(void)
 	struct bintime bt;
 
 	binuptime(&bt);
-	return ((uint32_t)(bt.sec * 1000 +
-	    (((uint64_t)bt.frac * 1000) >> 32)));
+	return ((uint32_t)((uint64_t)bt.sec * 1000 +
+	    (((uint64_t)(bt.frac >> 32) * 1000) >> 32)));
 }
 
 static int
@@ -1127,6 +1127,8 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		    "kern.preempts=%u\n"
 		    "kern.preempt_pending=%u\n"
 		    "kern.bootverbose=%d\n"
+		    "kern.unprivileged_userland=1\n"
+		    "hw.mpu=on\n"
 		    "net.inet.ip.forwarding=0\n",
 		    hz, (unsigned)rp_vm_total_pages(),
 		    (unsigned)rp_vm_free_pages(),
@@ -1153,6 +1155,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		    "  labs -> uname/ps/sysctl/vmstat/ifconfig/route/arp/netstat/ntp\n"
 		    "  dmesg/trace/verbose -> boot log, syscall trace, SYSINIT verbose switch\n"
 		    "  cat, ls, mkdir, rm, echo > -> FreeBSD VFS syscalls\n"
+		    "  userland: unprivileged PSP + MPU + copyin checks\n"
 		    "  source map: freebsd/TEACHING.md\n");
 		len = strlen(out);
 	} else if (strcmp(cmd, "pwd") == 0) {

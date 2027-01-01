@@ -37,6 +37,8 @@
 #include <netinet/in_pcb.h>
 #include <netinet/ip.h>
 #include <netinet/ip_var.h>
+#include <netinet/tcp_var.h>
+#include <netinet/udp_var.h>
 
 #include "rawbridge_abi.h"
 #include "m6b_raw_addrs.h"
@@ -549,13 +551,33 @@ int
 rp_m6b_stats_dump(char *out, size_t cap)
 {
 	uint32_t ip = rp_m6b_ip, gw = rp_m6b_gateway, dns = rp_m6b_dns;
+	uint64_t ips = 0, tcps = 0, udps = 0;
+	counter_u64_t *ipsp = NULL, *tcpsp = NULL, *udpsp = NULL;
 	int n;
 
 	if (cap == 0)
 		return (0);
+#ifndef RP2350_M5_NET
+	{
+		extern counter_u64_t ipstat[], tcpstat[], udpstat[];
+		ipsp = &ipstat[offsetof(struct ipstat, ips_total) /
+		    sizeof(uint64_t)];
+		tcpsp = &tcpstat[offsetof(struct tcpstat, tcps_connattempt) /
+		    sizeof(uint64_t)];
+		udpsp = &udpstat[offsetof(struct udpstat, udps_ipackets) /
+		    sizeof(uint64_t)];
+		if (*ipsp != 0)
+			ips = counter_u64_fetch(*ipsp);
+		if (*tcpsp != 0)
+			tcps = counter_u64_fetch(*tcpsp);
+		if (*udpsp != 0)
+			udps = counter_u64_fetch(*udpsp);
+	}
+#endif
 	n = snprintf(out, cap,
 	    "et0: in=%u out=%u tx_drop=%u rx_drop=%u link=%s\n"
-	    "ip %u.%u.%u.%u/24 gw %u.%u.%u.%u dns %u.%u.%u.%u dhcp=%s\n",
+	    "ip %u.%u.%u.%u/24 gw %u.%u.%u.%u dns %u.%u.%u.%u dhcp=%s\n"
+	    "inet: ip=%llu tcp_conn=%llu udp_in=%llu (FreeBSD counters)\n",
 	    (unsigned)rp_rb->rx_frames, (unsigned)rp_rb->tx_frames,
 	    (unsigned)rp_rb->tx_dropped, (unsigned)rp_rb->rx_dropped,
 	    rp_rb->link_up ? "up" : "down",
@@ -565,7 +587,9 @@ rp_m6b_stats_dump(char *out, size_t cap)
 	    (gw >> 8) & 0xff, gw & 0xff,
 	    (dns >> 24) & 0xff, (dns >> 16) & 0xff,
 	    (dns >> 8) & 0xff, dns & 0xff,
-	    rp_m6b_dhcp_bound ? "bound" : "pending");
+	    rp_m6b_dhcp_bound ? "bound" : "pending",
+	    (unsigned long long)ips, (unsigned long long)tcps,
+	    (unsigned long long)udps);
 	if (n < 0)
 		n = 0;
 	if ((size_t)n >= cap)

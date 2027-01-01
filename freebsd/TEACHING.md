@@ -40,7 +40,9 @@ source; the external 15.2-RELEASE tree itself is never edited.
   small VFS name cache, `/dev/{null,zero,console}` character vnodes, SVC
   syscall dispatcher driven by a `struct sysent`/`struct sysentvec` table,
   ELF32 loader for `/bin/*` with `argv`/`envp`, `fork`/`wait4` stack/context
-  copy, per-process fd tables, and the flat userland harness.
+  copy, per-process fd tables, PMSAv8 MPU user-region setup, user pointer
+  validation (`copyin`-style `EFAULT`), and the unprivileged PSP userland
+  harness. M5 keeps its legacy privileged flat path.
 - `m5_net.c`: legacy dual-core mailbox glue.
 - `m6_net.c`, `m6_stubs.c`: loopback `ifnet`/FIB4/netisr/checksum/tunable glue
   around the imported `netinet` stack.
@@ -114,14 +116,20 @@ Useful boot markers to follow in the console/WASM log:
 7. **Porting discipline:** pick a file in the source map and inspect only its
    `freebsd/patches/` diff (if any); document what had to change for
    Cortex-M33/no-MMU.
+8. **User/kernel boundary:** inspect the MPU regions and PSP/user stack layout
+   in `m4_vfs.c`, `start_m3.S`; try `sysctl` (`hw.mpu`,
+   `kern.unprivileged_userland`) and `trace` to see a rejected kernel-pointer
+   syscall (`EFAULT`) from userland.
 
 ## Current teaching boundary
 
-The port stays honest about areas still under construction: userland remains
-privileged with no MMU/MPU isolation and shares the kernel address space;
-`fork` copies the active flat user stack and there is no `vfork`/signal layer
-or per-process address space; kernel scheduling preemption is recorded at
-syscall safe points rather than switching from the timer ISR; ramfs is
-in-memory; and the Ethernet/ARP/route edge is a focused port layer rather than
-full `sys/net/if_ethersubr` + LLTABLE/route. See `freebsd/README.md` "Current
-limitations" for the up-to-date list.
+The port stays honest about areas still under construction: userland now runs
+unprivileged under MPU/PSP with kernel-pointer validation, but there is still
+no MMU/per-process address space (user stacks are shared regions, `fork`
+copies the flat image stack, no `vfork`/full signal handlers); kernel
+preemption is still cooperative/safe-point rather than an ISR context switch;
+ramfs is in-memory; and the Ethernet/ARP/route edge is a focused port layer
+rather than full `sys/net/if_ethersubr` + LLTABLE/route, though `netstat`
+reads real FreeBSD `ipstat`/`tcpstat`/`udpstat` counters. USB CDC console and
+flash-backed persistent keys remain future work. See `freebsd/README.md`
+"Current limitations" for the up-to-date list.

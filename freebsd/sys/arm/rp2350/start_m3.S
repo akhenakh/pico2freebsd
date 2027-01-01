@@ -70,20 +70,93 @@ rp2350_fork_resume:
 	.ltorg
 	.size rp2350_fork_resume, .-rp2350_fork_resume
 
+/* Resume a forked unprivileged user thread on its PSP stack.  The handler
+ * builds a PSP exception frame and returns via EXC_RETURN 0xfffffffd. */
+	.global rp2350_fork_resume_psp
+	.type rp2350_fork_resume_psp, %function
+	.thumb_func
+rp2350_fork_resume_psp:
+	mov	r12, r4
+	ldr	r0, [r12, #0]		/* translated user SP */
+	bic	r0, r0, #7
+	subs	r0, r0, #32
+	msr	psp, r0
+	mov	r2, r0
+	ldr	r3, [r12, #32]
+	str	r3, [r2, #28]
+	ldr	r3, [r12, #28]		/* PC */
+	str	r3, [r2, #24]
+	ldr	r3, [r12, #24]		/* user LR */
+	str	r3, [r2, #20]
+	ldr	r3, [r12, #20]		/* r12 */
+	str	r3, [r2, #16]
+	ldr	r3, [r12, #16]		/* r3 */
+	str	r3, [r2, #12]
+	ldr	r3, [r12, #12]		/* r2 */
+	str	r3, [r2, #8]
+	ldr	r3, [r12, #8]		/* r1 */
+	str	r3, [r2, #4]
+	movs	r3, #0			/* fork returns 0 in child */
+	str	r3, [r2, #0]
+	ldr	r5, [r12, #40]
+	ldr	r6, [r12, #44]
+	ldr	r7, [r12, #48]
+	ldr	r8, [r12, #52]
+	ldr	r9, [r12, #56]
+	ldr	r10, [r12, #60]
+	ldr	r11, [r12, #64]
+	ldr	r4, [r12, #36]
+	cpsie	i
+	ldr	lr, =0xfffffffd		/* EXC_RETURN: Thread mode, PSP */
+	bx	lr
+	.ltorg
+	.size rp2350_fork_resume_psp, .-rp2350_fork_resume_psp
+
+/* Enter unprivileged userland on a dedicated PSP stack.  r0=entry, r1=top.
+ * This tiny trampoline lives in a dedicated 32-byte MPU region so the
+ * instruction fetch after dropping privilege is still mapped. */
+	.section .mpu_tramp, "ax"
+	.balign 32
+	.global rp_user_enter
+	.type rp_user_enter, %function
+	.thumb_func
+rp_user_enter:
+	msr	psp, r1
+	isb
+	cpsie	i
+	movs	r2, #3			/* CONTROL.nPRIV | SPSEL */
+	msr	control, r2
+	isb
+	bx	r0
+	.size rp_user_enter, .-rp_user_enter
+	.space	32 - (. - rp_user_enter)
+	.text
+
 /* Cortex-M33 SVCall: save r4-r11, pass a pointer to the saved register
  * frame to the C syscall dispatcher, then exception-return. */
 	.global SVC_Handler
 	.type SVC_Handler, %function
 	.thumb_func
 SVC_Handler:
+#ifdef RP2350_M5_NET
 	push	{r4-r11, lr}
 	sub	sp, sp, #4
 	add	r0, sp, #4
+	add	r1, r0, #36		/* hw frame follows saved regs on MSP */
 	bl	rp_svc_dispatch
 	add	sp, sp, #4
 	pop	{r4-r11, lr}
 	cpsie	i
 	bx	lr
+#else
+	push	{r4-r11, lr}		/* kernel stack (MSP) */
+	mov	r0, sp			/* saved r4-r11, lr */
+	mrs	r1, psp			/* user hardware frame */
+	bl	rp_svc_dispatch
+	pop	{r4-r11, lr}
+	cpsie	i
+	bx	lr
+#endif
 	.size SVC_Handler, .-SVC_Handler
 
 /* M7c: Cortex-M33 SysTick hardware tick and PendSV reschedule hook. */

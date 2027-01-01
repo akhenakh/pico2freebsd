@@ -60,6 +60,9 @@ strrchr(const char *s, int c)
 extern int rp_kthread_fork_prepare(struct thread *child, struct thread *parent,
     uintptr_t parent_user_sp, void *resume_data, uintptr_t *child_user_sp);
 extern void rp_kthread_schedule(struct thread *td);
+#ifndef RP2350_M5_NET
+extern int rp_kthread_fork_prepare_psp(struct thread *child, void *resume_data);
+#endif
 
 extern char rp_user_blob_start[], rp_user_blob_end[];
 extern char rp_hello_blob_start[], rp_hello_blob_end[];
@@ -94,7 +97,7 @@ struct rp_inode {
 
 static struct rp_inode rp_inodes[RP_RAMFS_INODES];
 static struct rp_inode *rp_root;
-#define	RP_NCACHE	16
+#define	RP_NCACHE	8
 struct rp_ncache_ent {
 	int valid;
 	struct rp_inode *dir;
@@ -141,6 +144,7 @@ static int rp_exit_pending;
 static void rp_m4_user_exit_stub(void);
 static struct proc *rp_user_proc;
 static uint32_t *rp_svc_saved;
+static uint32_t *rp_svc_hw;
 #define	RP_EXEC_AREA_OFF	0x2000u
 #define	RP_EXEC_AREA_SIZE	0x1000u
 #define	RP_EXEC_MAXARG		8
@@ -176,6 +180,118 @@ enum rp_proc_state {
 #else
 #define	RP_MAXPROC	4
 #endif
+#ifndef RP2350_M5_NET
+#define	RP_USER_STACK_SIZE	2048
+static uint8_t rp_user_stacks[RP_MAXPROC - 1][RP_USER_STACK_SIZE]
+    __attribute__((aligned(RP_USER_STACK_SIZE)));
+#define	RP_COPY_BASE	0xE000ED94u
+#define	MPU_CTRL	(*(volatile uint32_t *)(RP_COPY_BASE + 0x00))
+#define	MPU_RNR		(*(volatile uint32_t *)(RP_COPY_BASE + 0x04))
+#define	MPU_RBAR	(*(volatile uint32_t *)(RP_COPY_BASE + 0x08))
+#define	MPU_RLAR	(*(volatile uint32_t *)(RP_COPY_BASE + 0x0c))
+#define	MPU_MAIR0	(*(volatile uint32_t *)(RP_COPY_BASE + 0x2c))
+static inline void rp_dsb_isb(void)
+{
+	__asm __volatile("dsb\n\tisb" : : : "memory");
+}
+static void
+rp_mpu_disable(void)
+{
+	MPU_CTRL = 0;
+	rp_dsb_isb();
+}
+static void
+rp_mpu_region(int region, uintptr_t base, uint32_t size, uint32_t ap, int xn)
+{
+	uint32_t rbar = ((uint32_t)base & 0xffffffe0u) | ((ap & 3u) << 1) |
+	    (xn ? 1u : 0u);
+	uint32_t rlar = (((uint32_t)(base + size - 1u)) & 0xffffffe0u) | 1u;
+
+	MPU_RNR = (uint32_t)region;
+	__asm __volatile("dsb" : : : "memory");
+	MPU_RBAR = rbar;
+	MPU_RLAR = rlar;
+	__asm __volatile("dsb" : : : "memory");
+}
+static void
+rp_mpu_enable(void)
+{
+	int i;
+
+	rp_mpu_disable();
+	MPU_MAIR0 = 0x000000ffu;	/* attr0: normal memory */
+	rp_mpu_region(0, RP_USER_ADDR, 0x2000, 3, 0);	/* RO, executable */
+	rp_mpu_region(1, RP_USER_ADDR + 0x2000, 0x1000, 1, 1); /* RW, XN */
+	for (i = 0; i < RP_MAXPROC - 1; i++)
+		rp_mpu_region(2 + i, (uintptr_t)rp_user_stacks[i],
+		    RP_USER_STACK_SIZE, 1, 1);
+	{
+		extern uint8_t __mpu_tramp_start[];
+		rp_mpu_region(6, (uintptr_t)__mpu_tramp_start, 32, 3, 0);
+	}
+	MPU_CTRL = 5;		/* ENABLE | PRIVDEFENA */
+	rp_dsb_isb();
+}
+static bool
+rp_user_range_ok(uintptr_t addr, size_t len)
+{
+	uintptr_t end = addr + len;
+	int i;
+
+	if (len == 0)
+		return (true);
+	if (end < addr)
+		return (false);
+	if (addr >= RP_USER_ADDR && end <= RP_USER_ADDR + 0x3000u)
+		return (true);
+	for (i = 0; i < RP_MAXPROC - 1; i++) {
+		uintptr_t base = (uintptr_t)rp_user_stacks[i];
+		if (addr >= base && end <= base + RP_USER_STACK_SIZE)
+			return (true);
+	}
+	return (false);
+}
+static bool
+rp_user_writable_ok(uintptr_t addr, size_t len)
+{
+	uintptr_t end = addr + len;
+	int i;
+
+	if (len == 0)
+		return (true);
+	if (end < addr)
+		return (false);
+	if (addr >= RP_USER_ADDR + 0x2000u &&
+	    end <= RP_USER_ADDR + 0x3000u)
+		return (true);
+	for (i = 0; i < RP_MAXPROC - 1; i++) {
+		uintptr_t base = (uintptr_t)rp_user_stacks[i];
+		if (addr >= base && end <= base + RP_USER_STACK_SIZE)
+			return (true);
+	}
+	return (false);
+}
+static bool
+rp_user_str_ok(const char *s)
+{
+	uintptr_t addr = (uintptr_t)s;
+	size_t i;
+
+	for (i = 0; i < 256; i++) {
+		if (!rp_user_range_ok(addr + i, 1))
+			return (false);
+		if (s[i] == '\0')
+			return (true);
+	}
+	return (false);
+}
+#else
+static inline bool rp_user_range_ok(uintptr_t addr __unused, size_t len __unused) { return (true); }
+static inline bool rp_user_writable_ok(uintptr_t addr __unused, size_t len __unused) { return (true); }
+static inline bool rp_user_str_ok(const char *s __unused) { return (true); }
+static inline void rp_mpu_disable(void) {}
+static inline void rp_mpu_enable(void) {}
+#endif
 
 struct rp_proc {
 	int used;
@@ -183,8 +299,13 @@ struct rp_proc {
 	pid_t ppid;
 	int state;
 	int exit_status;
+	volatile int pending_sig;
 	struct rp_file files[RP_MAXFD];
 	struct rp_fork_resume resume;
+#ifndef RP2350_M5_NET
+	uint8_t *ustack;
+	size_t ustack_size;
+#endif
 };
 static struct rp_proc rp_procs[RP_MAXPROC];
 static struct rp_proc *rp_main_proc;
@@ -212,6 +333,12 @@ rp_proc_of_thread(struct thread *td)
 					rp_procs[i].ppid = 0;
 					rp_procs[i].state =
 					    RP_PS_RUNNING;
+#ifndef RP2350_M5_NET
+					rp_procs[i].ustack =
+					    rp_user_stacks[i - 1];
+					rp_procs[i].ustack_size =
+					    RP_USER_STACK_SIZE;
+#endif
 					rp_main_proc = &rp_procs[i];
 					return (&rp_procs[i]);
 				}
@@ -225,6 +352,28 @@ static struct rp_file *
 rp_files_current(void)
 {
 	return (rp_proc_of_thread(curthread)->files);
+}
+
+static bool
+rp_user_argv_ok(char *const *v)
+{
+	int i;
+
+	if (v == NULL)
+		return (true);
+	for (i = 0; i < RP_EXEC_MAXARG; i++) {
+		uintptr_t ep = (uintptr_t)&v[i];
+		char *p;
+
+		if (!rp_user_range_ok(ep, sizeof(*v)))
+			return (false);
+		p = v[i];
+		if (p == NULL)
+			return (true);
+		if (!rp_user_str_ok(p))
+			return (false);
+	}
+	return (true);
 }
 
 static struct vop_vector *
@@ -887,20 +1036,14 @@ rp_sys_lseek(int fd, off_t off, int whence)
 }
 
 static int
-rp_sys_fstat(int fd, struct stat *sb)
+rp_fill_stat(struct vnode *vp, struct stat *sb)
 {
-	struct rp_file *files = rp_files_current();
-	struct rp_file *f;
 	struct vattr vap;
-	struct rp_inode *ino;
+	struct rp_inode *ino = vp->v_data;
 	int error;
 
-	if (fd < 0 || fd >= RP_MAXFD || !files[fd].used)
-		return (-EBADF);
-	f = &files[fd];
-	ino = f->vp->v_data;
 	bzero(&vap, sizeof(vap));
-	error = VOP_GETATTR(f->vp, &vap, NULL);
+	error = VOP_GETATTR(vp, &vap, NULL);
 	if (error != 0)
 		return (-error);
 	bzero(sb, sizeof(*sb));
@@ -918,6 +1061,32 @@ rp_sys_fstat(int fd, struct stat *sb)
 	sb->st_blksize = 512;
 	sb->st_blocks = howmany(vap.va_size, 512);
 	return (0);
+}
+
+static int
+rp_sys_fstat(int fd, struct stat *sb)
+{
+	struct rp_file *files = rp_files_current();
+
+	if (fd < 0 || fd >= RP_MAXFD || !files[fd].used)
+		return (-EBADF);
+	return (rp_fill_stat(files[fd].vp, sb));
+}
+
+static int
+rp_sys_fstatat(int dirfd, const char *path, struct stat *sb, int flags __unused)
+{
+	struct vnode *vp;
+	int error;
+
+	if (path == NULL || path[0] == '\0')
+		return (-ENOENT);
+	if (path[0] != '/' && dirfd != -2)	/* only AT_FDCWD absolute */
+		return (-EINVAL);
+	error = rp_path_lookup(path, 0, 0, 0, &vp, NULL);
+	if (error != 0)
+		return (-error);
+	return (rp_fill_stat(vp, sb));
 }
 
 static int
@@ -1132,6 +1301,7 @@ rp_execve_flat(const char *path, char *const *argv, char *const *envp)
 			rp_exec_envc++;
 		}
 	}
+	rp_mpu_disable();
 	memset((void *)RP_USER_ADDR, 0, 0x3000);
 	if (len >= 4 && ino->data[0] == 0x7f && ino->data[1] == 'E' &&
 	    ino->data[2] == 'L' && ino->data[3] == 'F') {
@@ -1156,6 +1326,7 @@ rp_execve_flat(const char *path, char *const *argv, char *const *envp)
 	}
 	((uint32_t *)(uintptr_t)rp_exec_envp)[rp_exec_envc] = 0;
 	__asm __volatile("dsb\n\tisb" : : : "memory");
+	rp_mpu_enable();
 	rp_exec_pending = entry | 1u;
 	return (0);
 }
@@ -1267,6 +1438,65 @@ static int rp_getppid_sys(struct thread *td, void *uap __unused)
 	return (0);
 }
 
+static void
+rp_proc_terminate(struct thread *td, int sig)
+{
+	struct rp_proc *p = rp_proc_of_thread(td);
+
+	if (p != &rp_procs[0]) {
+		p->state = RP_PS_EXITED;
+		p->exit_status = sig & 0x7f;
+		p->pending_sig = 0;
+		wakeup(&rp_wait_chan);
+	}
+	if (p == rp_main_proc) {
+		rp_user_done = 1;
+		rp_user_exit_code = 128 + (sig & 0x7f);
+		printf("rp2350: M4 userland killed by signal %d\n", sig);
+	} else {
+		printf("rp2350: M4 child pid=%d killed by signal %d\n",
+		    td->td_proc != NULL ? td->td_proc->p_pid : -1, sig);
+	}
+	for (;;)
+		tsleep(&rp_wait_chan, PNOLOCK, "uexit", 0);
+}
+
+static int
+rp_kill_sys(struct thread *td, void *uap)
+{
+	struct rp_sys_args *a = uap;
+	struct rp_proc *cur = rp_proc_of_thread(td);
+	struct rp_proc *target = NULL;
+	pid_t pid = (pid_t)a->a[0];
+	int sig = (int)a->a[1];
+	int i;
+
+	if (sig < 0 || sig > 32)
+		return (EINVAL);
+	if (pid == 0)
+		target = cur;
+	else {
+		for (i = 1; i < RP_MAXPROC; i++) {
+			if (rp_procs[i].used &&
+			    rp_procs[i].state == RP_PS_RUNNING &&
+			    rp_procs[i].pid == pid) {
+				target = &rp_procs[i];
+				break;
+			}
+		}
+	}
+	if (target == NULL || target == &rp_procs[0])
+		return (ESRCH);
+	if (sig == 0)
+		return (0);
+	target->pending_sig = sig;
+	if (target == cur)
+		return (0);
+	wakeup(&rp_wait_chan);
+	td->td_retval[0] = 0;
+	return (0);
+}
+
 static int
 rp_exit_sys(struct thread *td, void *uap)
 {
@@ -1285,16 +1515,17 @@ rp_exit_sys(struct thread *td, void *uap)
 		printf("rp2350: M4 userland exit(%d)\n", code);
 		if (code == 0)
 			printf("rp2350: M4 VFS/ramfs/syscall/userland selftest OK\n");
+#ifdef RP2350_M5_NET
 		rp_exit_pending = 1;
+		return (0);
+#else
+		/* Unprivileged userland cannot return to a kernel exit stub. */
+		for (;;)
+			tsleep(&rp_wait_chan, PNOLOCK, "uexit", 0);
+#endif
 	} else {
 		printf("rp2350: M4 child pid=%d exit(%d)\n",
 		    td->td_proc != NULL ? td->td_proc->p_pid : -1, code);
-		/*
-		 * Park the exited child inside the SVC handler (Handler mode).
-		 * A normal kernel thread exit would exception-return to Thread
-		 * mode first; switching back to the waiting parent from Thread
-		 * mode would resume a context saved inside SVC Handler mode.
-		 */
 		for (;;)
 			tsleep(&rp_wait_chan, PNOLOCK, "uexit", 0);
 	}
@@ -1317,7 +1548,8 @@ rp_fork_sys(struct thread *td, void *uap __unused)
 	struct proc *newp = NULL;
 	struct thread *newtd = NULL;
 	uint32_t *hw, *saved = rp_svc_saved;
-	uintptr_t parent_user_sp, child_user_sp;
+	uintptr_t parent_user_sp, child_user_sp, parent_top;
+	size_t used;
 	int error, i;
 
 	for (i = 1; i < RP_MAXPROC; i++) {
@@ -1330,6 +1562,13 @@ rp_fork_sys(struct thread *td, void *uap __unused)
 		return (EAGAIN);
 	if (saved == NULL)
 		return (EINVAL);
+#ifndef RP2350_M5_NET
+	if (rp_svc_hw == NULL)
+		return (EINVAL);
+	hw = rp_svc_hw;
+#else
+	hw = saved + 9;
+#endif
 	error = kproc_kthread_add(rp_m4_fork_placeholder, NULL, &newp,
 	    &newtd, RFSTOPPED, 0, "fork", "m4fork");
 	if (error != 0)
@@ -1342,7 +1581,6 @@ rp_fork_sys(struct thread *td, void *uap __unused)
 	cp->ppid = td->td_proc != NULL ? td->td_proc->p_pid : 0;
 	cp->state = RP_PS_RUNNING;
 	memcpy(cp->files, pp->files, sizeof(cp->files));
-	hw = saved + 9;
 	bzero(&cp->resume, sizeof(cp->resume));
 	cp->resume.r0 = 0;
 	cp->resume.r1 = hw[1];
@@ -1360,14 +1598,40 @@ rp_fork_sys(struct thread *td, void *uap __unused)
 	cp->resume.r9 = saved[5];
 	cp->resume.r10 = saved[6];
 	cp->resume.r11 = saved[7];
-	parent_user_sp = (uintptr_t)(saved + 17) +
+#ifndef RP2350_M5_NET
+	cp->ustack = rp_user_stacks[i - 1];
+	cp->ustack_size = RP_USER_STACK_SIZE;
+	parent_user_sp = (uintptr_t)hw + 32 +
 	    ((hw[7] & 0x200) != 0 ? 4 : 0);	/* stacked xPSR STKALIGN */
+	if (pp->ustack == NULL || pp->ustack_size == 0 ||
+	    parent_user_sp < (uintptr_t)pp->ustack ||
+	    parent_user_sp > (uintptr_t)pp->ustack + pp->ustack_size) {
+		cp->used = 0;
+		return (EFAULT);
+	}
+	parent_top = (uintptr_t)pp->ustack + pp->ustack_size;
+	used = (size_t)(parent_top - parent_user_sp);
+	if (used + 64 > cp->ustack_size) {
+		cp->used = 0;
+		return (ENOMEM);
+	}
+	child_user_sp = (uintptr_t)cp->ustack + cp->ustack_size - used;
+	memcpy((void *)child_user_sp, (const void *)parent_user_sp, used);
+	cp->resume.sp = (uint32_t)child_user_sp;
+	if (rp_kthread_fork_prepare_psp(newtd, &cp->resume) != 0) {
+		cp->used = 0;
+		return (ENOMEM);
+	}
+#else
+	parent_user_sp = (uintptr_t)(saved + 17) +
+	    ((hw[7] & 0x200) != 0 ? 4 : 0);
 	if (rp_kthread_fork_prepare(newtd, td, parent_user_sp,
 	    &cp->resume, &child_user_sp) != 0) {
 		cp->used = 0;
 		return (ENOMEM);
 	}
 	cp->resume.sp = (uint32_t)child_user_sp;
+#endif
 	rp_kthread_schedule(newtd);
 	td->td_retval[0] = cp->pid;
 	return (0);
@@ -1386,7 +1650,12 @@ rp_wait4_sys(struct thread *td, void *uap)
 
 	if (cur == &rp_procs[0])
 		return (ECHILD);
+	if (statusp != NULL &&
+	    !rp_user_writable_ok((uintptr_t)statusp, sizeof(*statusp)))
+		return (EFAULT);
 	for (;;) {
+		if (cur->pending_sig != 0)
+			rp_proc_terminate(td, cur->pending_sig);
 		found = NULL;
 		for (i = 1; i < RP_MAXPROC; i++) {
 			if (!rp_procs[i].used ||
@@ -1419,6 +1688,9 @@ static int
 rp_read_sys(struct thread *td __unused, void *uap)
 {
 	struct rp_sys_args *a = uap;
+
+	if (!rp_user_writable_ok((uintptr_t)a->a[1], (size_t)a->a[2]))
+		return (EFAULT);
 	return (rp_sys_ret(rp_sys_read((int)a->a[0],
 	    (void *)(uintptr_t)a->a[1], (size_t)a->a[2])));
 }
@@ -1427,6 +1699,9 @@ static int
 rp_write_sys(struct thread *td __unused, void *uap)
 {
 	struct rp_sys_args *a = uap;
+
+	if (!rp_user_range_ok((uintptr_t)a->a[1], (size_t)a->a[2]))
+		return (EFAULT);
 	return (rp_sys_ret(rp_sys_write((int)a->a[0],
 	    (const void *)(uintptr_t)a->a[1], (size_t)a->a[2])));
 }
@@ -1435,6 +1710,9 @@ static int
 rp_open_sys(struct thread *td __unused, void *uap)
 {
 	struct rp_sys_args *a = uap;
+
+	if (!rp_user_str_ok((const char *)(uintptr_t)a->a[0]))
+		return (EFAULT);
 	return (rp_sys_ret(rp_sys_open((const char *)(uintptr_t)a->a[0],
 	    (int)a->a[1], (int)a->a[2])));
 }
@@ -1450,6 +1728,12 @@ static int
 rp_getdirentries_sys(struct thread *td __unused, void *uap)
 {
 	struct rp_sys_args *a = uap;
+
+	if (!rp_user_writable_ok((uintptr_t)a->a[1], (size_t)a->a[2]))
+		return (EFAULT);
+	if (a->a[3] != 0 &&
+	    !rp_user_writable_ok((uintptr_t)a->a[3], sizeof(int64_t)))
+		return (EFAULT);
 	return (rp_sys_ret(rp_sys_getdirentries((int)a->a[0],
 	    (void *)(uintptr_t)a->a[1], (size_t)a->a[2],
 	    (int64_t *)(uintptr_t)a->a[3])));
@@ -1467,14 +1751,39 @@ static int
 rp_fstat_sys(struct thread *td __unused, void *uap)
 {
 	struct rp_sys_args *a = uap;
+
+	if (!rp_user_writable_ok((uintptr_t)a->a[1], sizeof(struct stat)))
+		return (EFAULT);
 	return (rp_sys_ret(rp_sys_fstat((int)a->a[0],
 	    (struct stat *)(uintptr_t)a->a[1])));
+}
+
+static int
+rp_fstatat_sys(struct thread *td __unused, void *uap)
+{
+	struct rp_sys_args *a = uap;
+
+	if (!rp_user_str_ok((const char *)(uintptr_t)a->a[1]) ||
+	    !rp_user_writable_ok((uintptr_t)a->a[2], sizeof(struct stat)))
+		return (EFAULT);
+	return (rp_sys_ret(rp_sys_fstatat((int)a->a[0],
+	    (const char *)(uintptr_t)a->a[1],
+	    (struct stat *)(uintptr_t)a->a[2], (int)a->a[3])));
+}
+
+static int
+rp_kill_call_sys(struct thread *td, void *uap)
+{
+	return (rp_kill_sys(td, uap));
 }
 
 static int
 rp_mkdir_sys(struct thread *td __unused, void *uap)
 {
 	struct rp_sys_args *a = uap;
+
+	if (!rp_user_str_ok((const char *)(uintptr_t)a->a[0]))
+		return (EFAULT);
 	return (rp_sys_ret(rp_sys_mkdir((const char *)(uintptr_t)a->a[0])));
 }
 
@@ -1482,6 +1791,9 @@ static int
 rp_unlink_sys(struct thread *td __unused, void *uap)
 {
 	struct rp_sys_args *a = uap;
+
+	if (!rp_user_str_ok((const char *)(uintptr_t)a->a[0]))
+		return (EFAULT);
 	return (rp_sys_ret(rp_sys_unlink(
 	    (const char *)(uintptr_t)a->a[0], 0)));
 }
@@ -1492,6 +1804,10 @@ rp_execve_sys(struct thread *td __unused, void *uap)
 	struct rp_sys_args *a = uap;
 	int error;
 
+	if (!rp_user_str_ok((const char *)(uintptr_t)a->a[0]) ||
+	    !rp_user_argv_ok((char *const *)(uintptr_t)a->a[1]) ||
+	    !rp_user_argv_ok((char *const *)(uintptr_t)a->a[2]))
+		return (EFAULT);
 	error = rp_execve_flat((const char *)(uintptr_t)a->a[0],
 	    (char *const *)(uintptr_t)a->a[1],
 	    (char *const *)(uintptr_t)a->a[2]);
@@ -1521,6 +1837,8 @@ static struct sysent rp_sysent[SYS_MAXSYSCALL] = {
 	RP_SYSENT(SYS_mkdir, rp_mkdir_sys, 1),
 	RP_SYSENT(SYS_lseek, rp_lseek_sys, 3),
 	RP_SYSENT(SYS_fstat, rp_fstat_sys, 2),
+	RP_SYSENT(SYS_fstatat, rp_fstatat_sys, 4),
+	RP_SYSENT(SYS_kill, rp_kill_call_sys, 2),
 	RP_SYSENT(SYS_getdirentries, rp_getdirentries_sys, 4),
 };
 #undef RP_SYSENT
@@ -1565,6 +1883,8 @@ rp_syscall_name(uint32_t nr)
 	case SYS_mkdir: return ("mkdir");
 	case SYS_lseek: return ("lseek");
 	case SYS_fstat: return ("fstat");
+	case SYS_fstatat: return ("fstatat");
+	case SYS_kill: return ("kill");
 	case SYS_getdirentries: return ("getdirentries");
 	default: return ("syscall");
 	}
@@ -1604,10 +1924,9 @@ rp_m4_trace_dump(char *out, size_t cap)
 }
 
 void
-rp_svc_dispatch(uint32_t *saved)
+rp_svc_dispatch(uint32_t *saved, uint32_t *hw)
 {
 	extern void rp2350_preempt_point(void);
-	uint32_t *hw = saved + 9;	/* r0,r1,r2,r3,r12,lr,pc,xpsr */
 	uint32_t nr = saved[3];		/* user r7 */
 	struct sysent *se;
 	struct rp_sys_args args;
@@ -1616,6 +1935,12 @@ rp_svc_dispatch(uint32_t *saved)
 	rp2350_preempt_point();
 	curthread->td_retval[0] = 0;
 	rp_svc_saved = saved;
+	rp_svc_hw = hw;
+	{
+		struct rp_proc *dp = rp_proc_of_thread(curthread);
+		if (dp != &rp_procs[0] && dp->pending_sig != 0)
+			rp_proc_terminate(curthread, dp->pending_sig);
+	}
 	bzero(&args, sizeof(args));
 	args.a[0] = hw[0];
 	args.a[1] = hw[1];
@@ -1628,7 +1953,13 @@ rp_svc_dispatch(uint32_t *saved)
 		se = &rp_sysentvec.sv_table[nr];
 		error = se->sy_call(curthread, &args);
 	}
+	{
+		struct rp_proc *dp = rp_proc_of_thread(curthread);
+		if (dp != &rp_procs[0] && dp->pending_sig != 0)
+			rp_proc_terminate(curthread, dp->pending_sig);
+	}
 	rp_svc_saved = NULL;
+	rp_svc_hw = NULL;
 	rp_trace_record(nr, error, error != 0 ? 0 :
 	    (int)curthread->td_retval[0]);
 	if (rp_exec_pending != 0) {
@@ -1673,7 +2004,21 @@ rp_m4_user_thread(void *arg __unused)
 	void (*entry)(void) = (void (*)(void))(RP_USER_ADDR | 1u);
 
 	printf("rp2350: M4 entering flat userland at 0x%x\n", RP_USER_ADDR);
+#ifndef RP2350_M5_NET
+	{
+		extern void rp_user_enter(uint32_t entry, uint32_t stack_top);
+		struct rp_proc *p = rp_proc_of_thread(curthread);
+		uintptr_t top;
+
+		if (p->ustack == NULL)
+			panic("M4: main user stack missing");
+		top = (uintptr_t)p->ustack + p->ustack_size;
+		rp_mpu_enable();
+		rp_user_enter((uint32_t)(uintptr_t)entry, (uint32_t)top);
+	}
+#else
 	entry();
+#endif
 	if (!rp_user_done)
 		printf("rp2350: M4 userland returned without exit\n");
 	else if (rp_user_exit_code != 0)

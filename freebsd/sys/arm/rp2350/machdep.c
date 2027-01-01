@@ -76,7 +76,11 @@ rp2350_console_init(void)
 	RP2350_UART0[0x30 / 4] |= (1u << 0) | (1u << 8) | (1u << 9);
 }
 
-#define RP_DMESG_RING 4096
+#ifdef RP2350_M5_NET
+#define RP_DMESG_RING 1024
+#else
+#define RP_DMESG_RING 2048
+#endif
 static char rp_dmesg_ring[RP_DMESG_RING];
 static size_t rp_dmesg_len;
 

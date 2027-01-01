@@ -23,6 +23,8 @@ extern long user_syscall(long num, long a1, long a2, long a3, long a4);
 #define SYS_geteuid		25
 #define SYS_getppid		39
 #define SYS_execve		59
+#define SYS_kill		37
+#define SYS_fstatat		552
 #define SYS_lseek		478
 #define SYS_fstat		551
 #define SYS_unlink		10
@@ -88,6 +90,18 @@ static long
 sys_unlink(const char *path)
 {
 	return (user_syscall(SYS_unlink, (long)path, 0, 0, 0));
+}
+
+static long
+sys_fstatat(long dirfd, const char *path, void *buf)
+{
+	return (user_syscall(SYS_fstatat, dirfd, (long)path, (long)buf, 0));
+}
+
+static long
+sys_kill(long pid, int sig)
+{
+	return (user_syscall(SYS_kill, pid, sig, 0, 0));
 }
 
 static long
@@ -185,11 +199,12 @@ user_main(void)
 		if (sys_lseek(fd, 6, 0) != 6 ||
 		    sys_read(fd, sbuf, sizeof(sbuf)) != 5 ||
 		    sbuf[0] != 'f' || sbuf[4] != ' ' ||
-		    sys_fstat(fd, dbuf) != 0) {
+		    sys_fstat(fd, dbuf) != 0 ||
+		    sys_fstatat(-2, "/hello.txt", dbuf) != 0) {
 			puts("userland: lseek/fstat failed\n");
 			return (25);
 		}
-		puts("userland: lseek/fstat vnode ok\n");
+		puts("userland: lseek/fstat/fstatat vnode ok\n");
 	}
 	sys_close(fd);
 
@@ -335,6 +350,12 @@ user_main(void)
 		puts("userland: /dev/zero, /dev/null and /dev/console vnodes ok\n");
 	}
 #ifndef RP_M5_SMALL
+	if (sys_open((const char *)0x20000000, O_RDONLY, 0) != -14) {
+		puts("userland: copyin EFAULT check failed\n");
+		return (26);
+	}
+#endif
+#ifndef RP_M5_SMALL
 	{
 		long pid = sys_fork();
 		int st = 0;
@@ -345,6 +366,11 @@ user_main(void)
 		}
 		if (pid == 0) {
 			puts("userland: fork child running\n");
+			if (sys_kill(sys_getpid(), 0) != 0 ||
+			    sys_kill(999, 0) != -3) {
+				puts("userland: kill probe failed\n");
+				sys_exit(8);
+			}
 			sys_exit(7);
 			for (;;)
 				;

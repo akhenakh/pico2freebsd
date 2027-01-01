@@ -12,6 +12,11 @@ SECTIONS {
 		*(.text .text.*)
 		*(.rodata .rodata.*)
 		KEEP(*(.userland))
+		. = ALIGN(32);
+		__mpu_tramp_start = .;
+		KEEP(*(.mpu_tramp))
+		. = ALIGN(32);
+		__mpu_tramp_end = .;
 		. = ALIGN(4);
 		__start_set_sysinit_set = .;
 		KEEP(*(set_sysinit_set))

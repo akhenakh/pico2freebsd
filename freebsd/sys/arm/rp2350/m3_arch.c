@@ -102,7 +102,11 @@ binuptime(struct bintime *bt)
 	uint64_t us = rp2350_usec();
 
 	bt->sec = us / 1000000;
-	bt->frac = ((us % 1000000) << 32) / 1000000;
+	{
+		uint64_t frac32 = (((uint64_t)(us % 1000000)) << 32) /
+		    1000000;
+		bt->frac = frac32 << 32;
+	}
 }
 
 uint64_t
@@ -245,7 +249,20 @@ rp2350_pcpu_bootstrap(void)
 /* ---- CPU hooks required by the imported scheduler/locks ---- */
 struct rp_pcb {
 	uint32_t *sp;
+	uint32_t psp;
 };
+static inline uint32_t
+rp_get_psp(void)
+{
+	uint32_t v;
+	__asm __volatile("mrs %0, psp" : "=r" (v));
+	return (v);
+}
+static inline void
+rp_set_psp(uint32_t v)
+{
+	__asm __volatile("msr psp, %0" : : "r" (v) : "memory");
+}
 
 static struct cpuset rp_cpuset0;
 
@@ -267,7 +284,7 @@ struct rp_kthread {
 #ifdef RP2350_M5_NET
 #define	RP_KTHREAD_MAX	6
 #else
-#define	RP_KTHREAD_MAX	10
+#define	RP_KTHREAD_MAX	9
 #endif
 static struct rp_kthread rp_kthreads[RP_KTHREAD_MAX] __attribute__((aligned(32)));
 #ifdef RP2350_M5_NET
@@ -338,6 +355,37 @@ rp_kthread_fork_prepare(struct thread *child, struct thread *parent,
 	return (0);
 }
 
+#ifndef RP2350_M5_NET
+/* Prepare a forked unprivileged child: its user stack was already copied by
+ * m4_vfs into the child's PSP stack region; only the kernel switch context
+ * is needed here. */
+int
+rp_kthread_fork_prepare_psp(struct thread *child, void *resume_data)
+{
+	extern void rp2350_fork_resume_psp(void);
+	struct rp_kthread *ckt;
+	uint32_t *sp;
+	int i;
+
+	ckt = rp_kthread_of(child);
+	if (ckt == NULL)
+		return (-1);
+	sp = (uint32_t *)(ckt->stack + sizeof(ckt->stack)) - 9;
+	for (i = 0; i < 8; i++)
+		sp[i] = 0;
+	sp[0] = (uint32_t)(uintptr_t)resume_data;
+	sp[8] = ((uint32_t)(uintptr_t)rp2350_fork_resume_psp) | 1u;
+	ckt->pcb.sp = sp;
+	ckt->func = NULL;
+	child->td_critnest = 0;
+	child->td_md.md_spinlock_count = 0;
+	child->td_md.md_saved_cspr = 0;
+	child->td_oncpu = 0;
+	child->td_lastcpu = 0;
+	return (0);
+}
+#endif
+
 void
 rp_kthread_schedule(struct thread *td)
 {
@@ -373,6 +421,8 @@ cpu_switch(struct thread *old, struct thread *new, struct mtx *mtx)
 	struct rp_pcb *np = (struct rp_pcb *)new->td_pcb;
 
 	old->td_lock = mtx;
+	op->psp = rp_get_psp();
+	rp_set_psp(np->psp);
 	rp2350_curthread = new;
 	pcpup->pc_curthread = new;
 	rp2350_switch(&op->sp, np->sp);
@@ -385,6 +435,7 @@ cpu_throw(struct thread *old __unused, struct thread *new)
 {
 	struct rp_pcb *np = (struct rp_pcb *)new->td_pcb;
 
+	rp_set_psp(np->psp);
 	rp2350_curthread = new;
 	pcpup->pc_curthread = new;
 	rp2350_throw(np->sp);
@@ -721,6 +772,13 @@ rp2350_m3_early_init(void)
 		*(volatile uint32_t *)(0xe000e280 + 4 * i) = 0xffffffffu;
 	}
 	*(volatile uint32_t *)0xe000ed08 = (uint32_t)(uintptr_t)__vector_table;
+	/* Let SysTick preempt SVC Handler mode (e.g. while idle is reached from
+	 * a parked syscall); SVC/PendSV use lower configurable priority. */
+	*(volatile uint32_t *)0xe000ed1c =
+	    (*(volatile uint32_t *)0xe000ed1c & 0x00ffffffu) | (0x80u << 24);
+	*(volatile uint32_t *)0xe000ed20 =
+	    (*(volatile uint32_t *)0xe000ed20 & 0x0000ffffu) |
+	    (0x80u << 16) | (0x00u << 24);
 	__asm __volatile("dsb\n\tisb" : : : "memory");
 	pcpup = &__pcpu[0];
 	bzero(pcpup, sizeof(*pcpup));

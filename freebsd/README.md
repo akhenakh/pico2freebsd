@@ -264,6 +264,31 @@ working board image remains available as a test oracle.
     (`task uf2`) wraps the final merged ELF as an RP2350 UF2 via `picotool`.
     The source map and lab exercises are in `freebsd/TEACHING.md`.
 
+- **M9 — DONE (kernel/user boundary and fidelity):**
+  - Non-M5 builds now run userland unprivileged (`CONTROL.nPRIV=1`) on a
+    dedicated PSP stack; each user process has a 2 KiB PSP stack region and
+    the SVC handler reads the hardware frame from PSP while keeping kernel
+    frames on MSP.
+  - Cortex-M33 PMSAv8 MPU regions restrict unprivileged access to the user
+    code page (RO/X), argument/data page (RW/XN), user stack regions
+    (RW/XN) and the 32-byte user-entry trampoline; kernel SRAM/PPB are not
+    mapped for userland. `PRIVDEFENA` keeps privileged kernel code working.
+  - Syscall pointer arguments (`path`, read/write buffers, `stat`, `argv`,
+    `envp`, `wait4` status, etc.) are validated against the user address
+    ranges and return `EFAULT` for kernel addresses; userland tests this.
+  - `cpu_switch`/`cpu_throw` save and restore PSP per thread so blocking
+    syscalls and fork/wait resume the correct user frame. Fixed `bintime()`
+    to build a real 64-bit fractional bintime (fixes callout/SSH timeouts),
+    and gave SysTick higher priority than SVC so ticks keep firing while
+    idle is entered from a parked syscall.
+  - Added basic `kill(pid, sig)` with `SIGKILL`/termination status encoding
+    (`wait4` low 7 bits), `fstatat` for path metadata, and real FreeBSD
+    `ipstat`/`tcpstat`/`udpstat` counters in the shell `netstat` output.
+  - The legacy M5 build keeps its old privileged flat path and tight
+    `0x20048000` memory split. Still no MMU/per-process page tables,
+    interrupt-context preemption, full signal handlers, USB CDC console or
+    flash-backed persistence.
+
 ## Current limitations
 
 - No MMU/MPU: flat userland runs privileged and shares the kernel address
