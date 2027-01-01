@@ -1,16 +1,17 @@
 #!/bin/sh
-# Boot FreeBSD/RP2350 on rp2350sim and stop at the shell prompt.
+# Boot the final FreeBSD/RP2350 image on rp2350sim until sshd is listening.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 sim=${SIM:-"$here/../rp2350sim/rp2350sim"}
 board_yaml=${BOARDS:-"$here/boards/pico2bsd.yaml"}
 fw=${FW:-"$here/build/pico2bsd.elf"}
-virtual_seconds=${VIRTUAL_SECONDS:-30}
-wall_timeout=${WALL_TIMEOUT:-30s}
+virtual_seconds=${VIRTUAL_SECONDS:-120}
+wall_timeout=${WALL_TIMEOUT:-120s}
 
 exec "$sim" \
   -boards "$board_yaml" -board pico2bsd \
   -fw "$fw" \
   -seconds "$virtual_seconds" -wall-timeout "$wall_timeout" \
-  -log-format text -expect "pico2bsd# " -stop-on-expect "$@"
+  -log-format text -expect "M6d sshd listening on 10.0.2.15:22" \
+  -stop-on-expect "$@"

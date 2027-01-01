@@ -29,7 +29,7 @@ tasks:
       - task: build
 
   build:
-    desc: Build build/pico2bsd.elf and build/pico2bsd.uf2 (env WIFI_SSID/WIFI_PASS override defaults)
+    desc: Build final FreeBSD image build/pico2bsd.elf (alias of build/freebsd.elf)
     cmds:
       - ./build.sh
 
@@ -45,13 +45,13 @@ tasks:
       - task: build
 
   run:
-    desc: Boot on rp2350sim and stop at the pico2bsd shell prompt
+    desc: Boot final FreeBSD image on rp2350sim until sshd is listening
     deps: [build]
     cmds:
       - ./run.sh {{.CLI_ARGS}}
 
   console:
-    desc: Boot with an interactive USB CDC console on stdin/stdout
+    desc: Boot final FreeBSD image with an interactive simulator console
     deps: [build]
     cmds:
       - >-
@@ -60,10 +60,37 @@ tasks:
         -wall-timeout 10m -stdin -log-format text
 
   test:
-    desc: Run the end-to-end boot, Wi-Fi, DHCP, DNS, ping and HTTP checks
+    desc: Run the final FreeBSD DHCP/SSH/VFS/et0 end-to-end test
     deps: [build]
     cmds:
-      - python3 scripts/test_net.py --sim {{.SIM}} --fw {{.FW}}
+      - ./freebsd/test_m6d.sh
+
+  legacy:build:
+    desc: Build the archived legacy core-1 lwIP/SSH prototype (build/legacy/)
+    cmds:
+      - ./build_legacy.sh
+
+  legacy:run:
+    desc: Boot archived legacy prototype to the pico2bsd shell prompt
+    deps: [legacy:build]
+    cmds:
+      - ./run_legacy.sh {{.CLI_ARGS}}
+
+  legacy:test:
+    desc: Run legacy prototype boot, Wi-Fi, DHCP, DNS, ping and HTTP checks
+    deps: [legacy:build]
+    cmds:
+      - python3 scripts/test_net.py --sim {{.SIM}} --fw {{.ROOT_DIR}}/build/legacy/pico2bsd.elf
+
+  legacy:ui:
+    desc: Run archived legacy prototype in rp2350sim-ui
+    deps: [legacy:build]
+    env:
+      RP2350SIM_BOARDS: '{{.BOARDS}}'
+    cmds:
+      - >-
+        {{.UI}} --board {{.BOARD}} --tab console --watch
+        {{.UI_FLAGS}} {{.ROOT_DIR}}/build/legacy/pico2bsd.elf
 
   boards:check:
     desc: Validate boards/pico2bsd.yaml with rp2350sim

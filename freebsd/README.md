@@ -219,39 +219,43 @@ working board image remains available as a test oracle.
     mask, broadcast, gateway, DNS and lease state; the boot log prints
     `rp2350: M7a DHCP lease 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2
     dns 10.0.2.3 lease 86400s`.  M6b/m6c/m6d tests assert the lease.
-- **M6d — DONE:** final FreeBSD SSH image (FreeBSD-core primary target).
+- **M6d / cleanup — DONE:** final FreeBSD SSH image and top-level default.
   - `M6D_NET=1 ./freebsd/build.sh` builds the final `M6d` variant from the
-    same M6c kernel/SSH sources; `build_m6d.sh` merges it with the raw
+    same M6c/M7 kernel/SSH sources; `build_m6d.sh` merges it with the raw
     CYW43439 core-1 bridge into `build/freebsd.elf` (`build/freebsd-m6d.elf`
     is an identical copy).  The M6d boot/SSH log tag is `M6d`.
+  - Top-level `./build.sh` now builds this final image and aliases it as
+    `build/pico2bsd.elf`; `./run.sh` boots it to sshd-ready and
+    `task build/run/test/ui` target it.  The original Pico2BSD core-1
+    lwIP/SSH prototype is archived behind `task legacy:build/run/test/ui`
+    (`build_legacy.sh`, `run_legacy.sh`, `scripts/test_net.py`).
   - The M5 lwIP/SSH core-1 image remains buildable and regression-tested as
     the legacy target (`build_m5.sh`, `run_m5.sh`, `test_m5.sh`,
-    `freebsd:m5:*`), but the FreeBSD-core M6d image is the primary
-    network/SSH deliverable and the recommended target.  `./freebsd/test_m6d.sh`
-    asserts M1–M6b selftests plus OpenSSH exec and interactive sessions and
-    prints `M6d OK`.
+    `freebsd:m5:*`), but the FreeBSD-core M6d/M7 image is the primary
+    network/SSH deliverable.
 
 ## Current limitations
 
 - No MMU/MPU: flat userland runs privileged and shares the kernel address
   space; syscall pointers are trusted.  SysTick/PendSV provide hardware ticks
-  and a reschedule hook, but kernel threads still switch cooperatively.
-- No full `vfs_subr.c`/`namei`/namecache, no vnode reference counting,
-  no `vfork`/`execve` loader yet; the flat userland blob is loaded at boot.
-- RAM filesystem is static/in-memory (8 inodes, 512 bytes per file).
-- Kernel execution is cooperative on core 0: no hardware timer/PendSV
-  preemption, callouts are polled from `cpu_idle()`; core 1 runs the existing
-  Pico SDK polled network stack.
-- M5 SSH shell supports a focused command set on core 0 plus forwarded
-  network commands on core 1; it is not a full FreeBSD userland shell.
-- Combined-image layout is a fixed SRAM/flash split; real-hardware picobin
-  wrapping and flash programming are not done yet.
-- M6b/M6c's FreeBSD network stack is a real mbuf/socket/netinet stack over a
-  minimal port Ethernet/ARP edge, not full FreeBSD `sys/net/if.c`,
+  and a deferred reschedule hook, but kernel threads still switch
+  cooperatively at safe points; preemptive kernel switching and unprivileged
+  MPU userland isolation remain future work.
+- No full `vfs_subr.c`/`namei`/namecache, no `vfork`/`execve` loader yet; the
+  flat userland blob is loaded at boot.  Ramfs is static/in-memory (10
+  inodes, 1 KiB per file) with no flash-backed persistence.
+- The SSH host key is still the demo RSA key in `src/ssh_host_key.h`; public
+  key auth is verified against the demo fixture `scripts/m7c_ssh_test_key`
+  and `/etc/authorized_keys` is seeded from `m7c_authorized_key.h`.  Persisted
+  per-device host keys and user-provisioned authorized keys remain future work.
+- M6b/M7's FreeBSD network stack is a real mbuf/socket/netinet stack over a
+  minimal port Ethernet/ARP/route edge, not full FreeBSD `sys/net/if.c`,
   `if_ethersubr`, `netinet/if_ether`, LLTABLE or route code.  IPv4 is
-  statically configured (10.0.2.15/24, gateway 10.0.2.2); there is no DHCP
-  client yet.  SSH now runs on the FreeBSD core in the final M6d image; the
-  M5 lwIP/core-1 image is kept as the legacy compatibility target.
+  configured by the M7a DHCP client (bootstrap address is rewritten from the
+  lease); on-link and default-gateway nexthops remain minimal port glue.
+- Real-hardware picobin/UF2 packaging and USB CDC console on the FreeBSD core
+  are not implemented; the simulator loads the ELF directly.  The legacy
+  prototype still produces `build/legacy/pico2bsd.uf2`.
 
 ## Build and run
 
@@ -282,10 +286,14 @@ M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack -> build/freebsd
 ./freebsd/run_m6c.sh         # boot M6c with CYW43439 board (SSH on 10.0.2.15:22)
 ./freebsd/test_m6c.sh        # build + assert M6c SSH/VFS/et0 end-to-end
 
-./freebsd/build_m6d.sh       # final M6d image -> build/freebsd.elf (+ freebsd-m6d.elf)
-./freebsd/run_m6d.sh         # boot final M6d image with CYW43439 board
-./freebsd/test_m6d.sh        # build + assert final SSH/VFS/et0 end-to-end (M6d OK)
+./freebsd/build_m6d.sh       # final M6d/M7 image -> build/freebsd.elf (+ freebsd-m6d.elf)
+./freebsd/run_m6d.sh         # boot final image with CYW43439 board
+./freebsd/test_m6d.sh        # build + assert final SSH/VFS/DHCP/key-auth/et0 test
 ```
+
+Top-level `./build.sh`, `./run.sh`, and `task build/run/test/ui` now use this
+final image; the old core-1 lwIP/SSH prototype is built with `task legacy:build`
+into `build/legacy/`.
 
 Expected M1 output on UART0:
 

@@ -29,7 +29,7 @@ HERE = Path(__file__).resolve().parent.parent
 DEFAULT_SIM = HERE.parent / "rp2350sim" / "rp2350sim"
 BOARDS = HERE / "boards" / "pico2bsd.yaml"
 BOARD = "pico2bsd"
-FW = HERE / "build" / "pico2bsd.elf"
+FW = HERE / "build" / "legacy" / "pico2bsd.elf"
 LOG = HERE / "build" / "test_net.log"
 ERRLOG = HERE / "build" / "test_net.stderr.log"
 PAYLOAD = b"hello-from-pico2bsd-0123456789\n" * 40
@@ -155,7 +155,7 @@ def main():
     args = ap.parse_args()
 
     if not args.fw.exists():
-        raise SystemExit(f"missing firmware: {args.fw} (run ./build.sh)")
+        raise SystemExit(f"missing firmware: {args.fw} (run ./build_legacy.sh)")
 
     srvdir = Path("/tmp/opencode/pico2bsd-srv")
     srvdir.mkdir(parents=True, exist_ok=True)
