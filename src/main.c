@@ -1,7 +1,7 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * M6b combined boot: Pico SDK core 0 brings up the runtime, launches a raw
+ * Combined image boot: Pico SDK core 0 brings up the runtime, launches a raw
  * CYW43439 Ethernet bridge on core 1 (no lwIP, SSH or mbedTLS), then hands
  * core 0 over to the FreeBSD 15.2 kernel linked at 0x10100000.  Core 1 and
  * core 0 exchange raw Ethernet frames through src/rawbridge.c.

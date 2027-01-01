@@ -79,7 +79,7 @@ extern struct pcpu *pcpup;
 
 #define get_pcpu() (pcpup)
 
-/* RP2350 Cortex-M33 has no CP15 thread pointer; single-core M1 uses globals. */
+/* RP2350 Cortex-M33 has no CP15 thread pointer; single-core boot uses globals. */
 extern struct thread *rp2350_curthread;
 extern void *rp2350_tls;
 

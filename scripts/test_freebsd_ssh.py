@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Boot the M6c/M6d combined image on rp2350sim and verify SSH runs in the
-FreeBSD kernel on core 0 over the real FreeBSD TCP stack and the raw CYW43439
-Ethernet bridge on core 1."""
+"""Boot a kernel SSH image on rp2350sim and verify SSH runs in the FreeBSD
+kernel on core 0 over the real FreeBSD TCP stack and the raw CYW43439 Ethernet
+bridge on core 1."""
 import argparse
 import os
 import shutil
@@ -13,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 DEFAULT_SIM = HERE.parent / "rp2350sim" / "rp2350sim"
-DEFAULT_FW = HERE / "build" / "freebsd-m6c.elf"
+DEFAULT_FW = HERE / "build" / "freebsd-ssh.elf"
 BOARDS = HERE / "boards" / "pico2bsd.yaml"
 
 
@@ -93,7 +93,7 @@ def main():
     ap.add_argument("--fw", type=Path, default=None)
     ap.add_argument("--boards", type=Path, default=BOARDS)
     ap.add_argument("--board", default="pico2bsd")
-    ap.add_argument("--label", default="M6c")
+    ap.add_argument("--label", default="SSH")
     args = ap.parse_args()
     label = args.label
     tag = label.lower()
@@ -102,7 +102,7 @@ def main():
     log = HERE / "build" / f"test_freebsd_{tag}.log"
     errlog = HERE / "build" / f"test_freebsd_{tag}.stderr.log"
     if not args.fw.exists():
-        raise SystemExit(f"missing firmware {args.fw} (run ./freebsd/build_{tag}.sh or ./freebsd/build_m6d.sh)")
+        raise SystemExit(f"missing firmware {args.fw} (run ./freebsd/build_ssh.sh or ./freebsd/build_final.sh)")
     if shutil.which("ssh") is None or shutil.which("setsid") is None:
         raise SystemExit("OpenSSH client and setsid are required")
 
@@ -143,7 +143,7 @@ def main():
             time.sleep(0.2)
             rc, out, err = run_ssh(port,
                 "uname -a; cat /hello.txt; ls; ifconfig; "
-                "echo m7b-file > /etc/motd; cat /etc/motd; "
+                "echo test-file > /etc/motd; cat /etc/motd; "
                 "mkdir /tmp; echo ok > /tmp/f; cat /tmp/f; "
                 "rm /tmp/f; cat /tmp/f", askpass)
             rc_i, out_i, err_i = run_ssh_interactive(
@@ -151,8 +151,8 @@ def main():
                 "echo interactive-ok\n"
                 "ps\nvmstat\nsysctl\narp\nroute\nnetstat\n"
                 "ntp\nverbose\ndmesg\ntrace\nlabs\nexit\n", askpass)
-            key_src = HERE / "scripts" / "m7c_ssh_test_key"
-            key_tmp = Path("/tmp/opencode/m7c_ssh_test_key")
+            key_src = HERE / "scripts" / "ssh_test_key"
+            key_tmp = Path("/tmp/opencode/ssh_test_key")
             if key_src.exists():
                 key_tmp.write_bytes(key_src.read_bytes())
                 key_tmp.chmod(0o600)
@@ -169,7 +169,7 @@ def main():
                 ("ifconfig et0", "et0:" in out and "10.0.2.15" in out and
                  "dhcp leased" in out, out),
                 ("core1 Wi-Fi SSID", "Test Network" in out, out),
-                ("shell ramfs write/read", "m7b-file" in out, out),
+                ("shell ramfs write/read", "test-file" in out, out),
                 ("shell mkdir/rm", "ok" in out and "cat: /tmp/f" in out, out),
                 ("ssh interactive shell", rc_i == 0 and "interactive-ok" in out_i,
                  f"rc={rc_i} out={out_i[-300:]!r} err={err_i[-300:]!r}"),

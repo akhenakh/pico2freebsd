@@ -1,7 +1,7 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * Milestone M6a: minimal stubs for optional kernel subsystems referenced by
+ * Minimal stubs for optional kernel subsystems referenced by
  * the imported FreeBSD mbuf/socket/netinet code but not needed for the
  * loopback data path (kqueue/select wakeups, AIO/sendfile, jail/khelp,
  * link-layer tables, taskqueues, sysctl handlers and wall-clock time).
@@ -147,19 +147,19 @@ getenv_quad(const char *name __unused, quad_t *data __unused)
 }
 
 /* ---- deterministic PRNG for ISN/tcp offsets/arc4random users ---- */
-static uint64_t rp_m6_rand_state;
+static uint64_t rp_rand_state;
 
 static uint64_t
-rp_m6_rand_next(void)
+rp_rand_next(void)
 {
-	uint64_t x = rp_m6_rand_state;
+	uint64_t x = rp_rand_state;
 
 	if (x == 0)
 		x = 0x9e3779b97f4a7c15ULL;
 	x ^= x << 13;
 	x ^= x >> 7;
 	x ^= x << 17;
-	rp_m6_rand_state = x;
+	rp_rand_state = x;
 	return (x);
 }
 
@@ -168,15 +168,15 @@ arc4rand(void *ptr, u_int len, int reseed __unused)
 {
 	uint8_t *p = ptr;
 
-	if (rp_m6_rand_state == 0) {
+	if (rp_rand_state == 0) {
 		struct bintime bt;
 
 		binuptime(&bt);
-		rp_m6_rand_state = ((uint64_t)bt.sec << 32) ^ bt.frac ^
+		rp_rand_state = ((uint64_t)bt.sec << 32) ^ bt.frac ^
 		    0x9e3779b97f4a7c15ULL;
 	}
 	while (len > 0) {
-		uint64_t v = rp_m6_rand_next();
+		uint64_t v = rp_rand_next();
 
 		while (len > 0 && v != 0) {
 			*p++ = (uint8_t)v;
@@ -189,7 +189,7 @@ arc4rand(void *ptr, u_int len, int reseed __unused)
 uint32_t
 arc4random(void)
 {
-	return ((uint32_t)rp_m6_rand_next());
+	return ((uint32_t)rp_rand_next());
 }
 
 void

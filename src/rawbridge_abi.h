@@ -13,7 +13,7 @@
 
 #define RB_FRAME_MAX	1536
 #define RB_RING_SLOTS	4
-#define RB_MAGIC	0x4d364252u	/* "M6BR" */
+#define RB_MAGIC	0x50324252u	/* "P2BR" */
 
 struct rb_slot {
 	volatile uint32_t len;

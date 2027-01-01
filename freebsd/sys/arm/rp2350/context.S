@@ -30,7 +30,7 @@ rp2350_throw:
  * a Thread-mode exception frame and performing an EXC_RETURN.  This is
  * required because fork is invoked from the SVC handler (Handler mode);
  * jumping straight to userland would leave the CPU with IPSR=SVC active.
- * r4 points to struct rp_fork_resume (see m4_vfs.c). */
+ * r4 points to struct rp_fork_resume (see vfs.c). */
 	.global rp2350_fork_resume
 	.type rp2350_fork_resume, %function
 	.thumb_func
@@ -147,7 +147,7 @@ SVC_Handler:
 	bx	lr
 	.size SVC_Handler, .-SVC_Handler
 
-/* M7c: Cortex-M33 SysTick hardware tick and PendSV reschedule hook. */
+/* Cortex-M33 SysTick hardware tick and PendSV reschedule hook. */
 	.global systick_handler
 	.type systick_handler, %function
 	.thumb_func

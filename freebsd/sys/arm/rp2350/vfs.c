@@ -1,7 +1,7 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * Milestone M4: FreeBSD vnode/VOP ramfs, a small FreeBSD-ABI syscall
+ * FreeBSD vnode/VOP ramfs, a small FreeBSD-ABI syscall
  * layer, and execution of a flat Thumb userland image loaded in SRAM.
  *
  * The vnode operations use the genuine FreeBSD VFS types and the
@@ -138,7 +138,7 @@ static int rp_user_done;
 static int rp_user_exit_code;
 static uintptr_t rp_exec_pending;
 static int rp_exit_pending;
-static void rp_m4_user_exit_stub(void);
+static void rp_vfs_user_exit_stub(void);
 static struct proc *rp_user_proc;
 static uint32_t *rp_svc_saved;
 static uint32_t *rp_svc_hw;
@@ -1354,7 +1354,7 @@ rp_execve_flat(const char *path, char *const *argv, char *const *envp)
 }
 
 int
-rp_m4_write_file(const char *path, const char *data, size_t len)
+rp_vfs_write_file(const char *path, const char *data, size_t len)
 {
 	int fd, n;
 
@@ -1371,19 +1371,19 @@ rp_m4_write_file(const char *path, const char *data, size_t len)
 }
 
 int
-rp_m4_mkdir(const char *path)
+rp_vfs_mkdir(const char *path)
 {
 	return (rp_sys_mkdir(path));
 }
 
 int
-rp_m4_unlink(const char *path)
+rp_vfs_unlink(const char *path)
 {
 	return (rp_sys_unlink(path, 0));
 }
 
 int
-rp_m4_read_file(const char *path, char *out, size_t cap)
+rp_vfs_read_file(const char *path, char *out, size_t cap)
 {
 	struct vnode *vp;
 	struct rp_inode *ino;
@@ -1404,7 +1404,7 @@ rp_m4_read_file(const char *path, char *out, size_t cap)
 }
 
 int
-rp_m4_list_dir(const char *path, char *out, size_t cap)
+rp_vfs_list_dir(const char *path, char *out, size_t cap)
 {
 	struct vnode *vp;
 	struct rp_inode *dino;
@@ -1778,7 +1778,7 @@ rp_exit_sys(struct thread *td, void *uap)
 }
 
 static void
-rp_m4_fork_placeholder(void *arg __unused)
+rp_vfs_fork_placeholder(void *arg __unused)
 {
 	for (;;)
 		tsleep(&rp_wait_chan, PNOLOCK, "fork", 0);
@@ -1809,8 +1809,8 @@ rp_fork_do(struct thread *td, int is_vfork)
 	if (rp_svc_hw == NULL)
 		return (EINVAL);
 	hw = rp_svc_hw;
-	error = kproc_kthread_add(rp_m4_fork_placeholder, NULL, &newp,
-	    &newtd, RFSTOPPED, 0, "fork", "m4fork");
+	error = kproc_kthread_add(rp_vfs_fork_placeholder, NULL, &newp,
+	    &newtd, RFSTOPPED, 0, "fork", "fork");
 	if (error != 0)
 		return (error);
 	if (td->td_proc != NULL)
@@ -2164,7 +2164,7 @@ rp_trace_record(uint32_t nr, int error, int ret)
 }
 
 int
-rp_m4_trace_dump(char *out, size_t cap)
+rp_vfs_trace_dump(char *out, size_t cap)
 {
 	size_t used = 0;
 	uint32_t total = rp_trace_next;
@@ -2242,7 +2242,7 @@ rp_svc_dispatch(uint32_t *saved, uint32_t *hw)
 		return;
 	}
 	if (rp_exit_pending) {
-		hw[6] = (uint32_t)(uintptr_t)rp_m4_user_exit_stub | 1u;
+		hw[6] = (uint32_t)(uintptr_t)rp_vfs_user_exit_stub | 1u;
 		hw[0] = (uint32_t)rp_user_exit_code;
 		hw[1] = 0;
 		hw[7] &= ~0x20000000u;
@@ -2262,14 +2262,14 @@ rp_svc_dispatch(uint32_t *saved, uint32_t *hw)
 }
 
 static void
-rp_m4_user_exit_stub(void)
+rp_vfs_user_exit_stub(void)
 {
 	for (;;)
 		tsleep(&rp_user_done, PNOLOCK, "uexit", 0);
 }
 
 static void
-rp_m4_user_thread(void *arg __unused)
+rp_vfs_user_thread(void *arg __unused)
 {
 	void (*entry)(void) = (void (*)(void))(RP_USER_ADDR | 1u);
 
@@ -2280,7 +2280,7 @@ rp_m4_user_thread(void *arg __unused)
 		uintptr_t top;
 
 		if (p->ustack == NULL)
-			panic("M4: main user stack missing");
+			panic("userland: main user stack missing");
 		top = (uintptr_t)p->ustack + p->ustack_size;
 		rp_mpu_enable();
 		rp_mpu_set_user_stack((uintptr_t)p->ustack);
@@ -2296,13 +2296,13 @@ rp_m4_user_thread(void *arg __unused)
 }
 
 static void
-rp_m4_init(void *dummy __unused)
+rp_vfs_init(void *dummy __unused)
 {
 	size_t len = (size_t)(rp_user_blob_end - rp_user_blob_start);
 
 	rp_ramfs_init();
 	if (len > 0x3000)
-		panic("M4: userland blob too large: %lu", (u_long)len);
+		panic("userland: userland blob too large: %lu", (u_long)len);
 	memset((void *)RP_USER_ADDR, 0, 0x3000);
 	memcpy((void *)RP_USER_ADDR, rp_user_blob_start, len);
 	memcpy((void *)RP_SIG_RESTORER_ADDR, rp_sig_restorer,
@@ -2310,16 +2310,16 @@ rp_m4_init(void *dummy __unused)
 	__asm __volatile("dsb\n\tisb" : : : "memory");
 	printf("rp2350: loaded %lu-byte userland image\n", (u_long)len);
 }
-SYSINIT(rp2350_m4_init, SI_SUB_VFS, SI_ORDER_FIRST, rp_m4_init, NULL);
+SYSINIT(rp2350_vfs_init, SI_SUB_VFS, SI_ORDER_FIRST, rp_vfs_init, NULL);
 
 static void
-rp_m4_start(void *dummy __unused)
+rp_vfs_start(void *dummy __unused)
 {
-	if (kproc_kthread_add(rp_m4_user_thread, NULL, &rp_user_proc, NULL, 0,
-	    0, "init", "m4user") != 0)
-		panic("M4: kproc_kthread_add failed");
+	if (kproc_kthread_add(rp_vfs_user_thread, NULL, &rp_user_proc, NULL, 0,
+	    0, "init", "userland") != 0)
+		panic("userland: kproc_kthread_add failed");
 }
-SYSINIT(rp2350_m4_start, SI_SUB_LAST, SI_ORDER_THIRD, rp_m4_start, NULL);
+SYSINIT(rp2350_vfs_start, SI_SUB_LAST, SI_ORDER_THIRD, rp_vfs_start, NULL);
 
 void
 rp_fault_report(uint32_t *frame)

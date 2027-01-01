@@ -1,14 +1,14 @@
 #!/bin/sh
-# Build and verify M6a: real FreeBSD mbuf/socket/netinet/TCP/UDP over lo0
-# on standalone core 0.
+# Build and verify the real FreeBSD mbuf/socket/netinet/TCP/UDP stack over
+# lo0 on standalone core 0.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/.." && pwd)
 sim=${SIM:-"$root/../rp2350sim/rp2350sim"}
-M6_NET=1 "$here/build.sh"
-log=$(mktemp /tmp/opencode/freebsd-m6.XXXXXX.log)
+RP2350_NET_LOOPBACK=1 "$here/build.sh"
+log=$(mktemp /tmp/opencode/freebsd-loopback.XXXXXX.log)
 trap 'rm -f "$log"' EXIT
-timeout 15 "$sim" -fw "$root/build/freebsd-rp2350-m6.elf" \
+timeout 15 "$sim" -fw "$root/build/freebsd-rp2350-loopback.elf" \
 	-seconds 1 -wall-timeout 12s -log-format text \
 	-expect "FreeBSD 15.2-RELEASE-p0 RP2350 (Cortex-M33) arm" \
 	-expect "rp2350: ULE scheduler and locks initialized" \

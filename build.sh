@@ -6,7 +6,7 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 board=${PICO_BOARD:-pico2_w}
 ROOT_PASSWORD=${ROOT_PASSWORD-freebsd} PICO_BOARD="$board" \
-	"$here/freebsd/build_m6d.sh"
+	"$here/freebsd/build_final.sh"
 if [ "$board" = "pico2_w" ]; then
 	cp "$here/build/freebsd.elf" "$here/build/pico2bsd.elf"
 	ls -l "$here/build/pico2bsd.elf" "$here/build/freebsd.elf"

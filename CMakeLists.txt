@@ -23,7 +23,7 @@ set(PICO2BSD_ROOT_PASSWORD "freebsd" CACHE STRING "SSH root password")
 # Core-1 firmware: raw CYW43439 Ethernet bridge + Pico SDK runtime. Core 0 then
 # jumps to the FreeBSD kernel linked at 0x10100000.
 add_executable(pico2bsd_netraw
-    src/main_m6.c
+    src/main.c
     src/heap.c
     src/rawbridge.c)
 target_include_directories(pico2bsd_netraw PRIVATE

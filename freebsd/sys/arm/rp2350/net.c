@@ -1,7 +1,7 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * Milestone M6a: minimal FreeBSD ifnet/loopback/RX dispatch glue and a
+ * Minimal FreeBSD ifnet/loopback/RX dispatch glue and a
  * loopback networking self-test for the real imported FreeBSD
  * mbuf/socket/netinet/TCP/UDP stack on the Cortex-M33.
  *
@@ -95,25 +95,25 @@ struct prison prison0 = {
 	.pr_allow = PR_ALLOW_PRISON0,
 };
 
-static struct ucred rp_m6_cred;
+static struct ucred rp_net_cred;
 
 void
-rp_m6_cred_init(void)
+rp_net_cred_init(void)
 {
-	bzero(&rp_m6_cred, sizeof(rp_m6_cred));
-	rp_m6_cred.cr_ref = 1;
-	rp_m6_cred.cr_users = 1;
-	rp_m6_cred.cr_uid = 0;
-	rp_m6_cred.cr_ruid = 0;
-	rp_m6_cred.cr_svuid = 0;
-	rp_m6_cred.cr_gid = 0;
-	rp_m6_cred.cr_rgid = 0;
-	rp_m6_cred.cr_svgid = 0;
-	rp_m6_cred.cr_ngroups = 1;
-	rp_m6_cred.cr_agroups = CRED_SMALLGROUPS_NB;
-	rp_m6_cred.cr_groups = rp_m6_cred.cr_smallgroups;
-	rp_m6_cred.cr_smallgroups[0] = 0;
-	rp_m6_cred.cr_prison = &prison0;
+	bzero(&rp_net_cred, sizeof(rp_net_cred));
+	rp_net_cred.cr_ref = 1;
+	rp_net_cred.cr_users = 1;
+	rp_net_cred.cr_uid = 0;
+	rp_net_cred.cr_ruid = 0;
+	rp_net_cred.cr_svuid = 0;
+	rp_net_cred.cr_gid = 0;
+	rp_net_cred.cr_rgid = 0;
+	rp_net_cred.cr_svgid = 0;
+	rp_net_cred.cr_ngroups = 1;
+	rp_net_cred.cr_agroups = CRED_SMALLGROUPS_NB;
+	rp_net_cred.cr_groups = rp_net_cred.cr_smallgroups;
+	rp_net_cred.cr_smallgroups[0] = 0;
+	rp_net_cred.cr_prison = &prison0;
 }
 
 struct ucred *
@@ -305,52 +305,52 @@ rss_proto_software_hash_v4(struct in_addr s, struct in_addr d, u_short sp,
  * real FreeBSD also defers this work to netisr.  A small ring queue is
  * drained from the selftest poll loop and from cpu_idle().
  */
-#define	RP_M6_RXQ_SIZE	64
-struct rp_m6_rxent {
+#define	RP_NET_RXQ_SIZE	64
+struct rp_net_rxent {
 	u_int proto;
 	struct mbuf *m;
 };
-static struct rp_m6_rxent rp_m6_rxq[RP_M6_RXQ_SIZE];
-static u_int rp_m6_rxq_head, rp_m6_rxq_tail;
-static volatile int rp_m6_rxq_draining;
+static struct rp_net_rxent rp_net_rxq[RP_NET_RXQ_SIZE];
+static u_int rp_net_rxq_head, rp_net_rxq_tail;
+static volatile int rp_net_rxq_draining;
 
 static void
-rp_m6_rxq_enqueue(u_int proto, struct mbuf *m)
+rp_net_rxq_enqueue(u_int proto, struct mbuf *m)
 {
-	u_int next = (rp_m6_rxq_tail + 1) % RP_M6_RXQ_SIZE;
+	u_int next = (rp_net_rxq_tail + 1) % RP_NET_RXQ_SIZE;
 
-	if (next == rp_m6_rxq_head) {
+	if (next == rp_net_rxq_head) {
 		m_freem(m);
 		return;
 	}
-	rp_m6_rxq[rp_m6_rxq_tail].proto = proto;
-	rp_m6_rxq[rp_m6_rxq_tail].m = m;
-	rp_m6_rxq_tail = next;
+	rp_net_rxq[rp_net_rxq_tail].proto = proto;
+	rp_net_rxq[rp_net_rxq_tail].m = m;
+	rp_net_rxq_tail = next;
 }
 
 void
-rp_m6_netisr_drain(void)
+rp_netisr_drain(void)
 {
-	struct rp_m6_rxent e;
+	struct rp_net_rxent e;
 
-	if (rp_m6_rxq_draining)
+	if (rp_net_rxq_draining)
 		return;
-	rp_m6_rxq_draining = 1;
-	while (rp_m6_rxq_head != rp_m6_rxq_tail) {
-		e = rp_m6_rxq[rp_m6_rxq_head];
-		rp_m6_rxq_head = (rp_m6_rxq_head + 1) % RP_M6_RXQ_SIZE;
+	rp_net_rxq_draining = 1;
+	while (rp_net_rxq_head != rp_net_rxq_tail) {
+		e = rp_net_rxq[rp_net_rxq_head];
+		rp_net_rxq_head = (rp_net_rxq_head + 1) % RP_NET_RXQ_SIZE;
 		if (e.proto == NETISR_IP || e.proto == NETISR_IP_DIRECT)
 			ip_input(e.m);
 		else
 			m_freem(e.m);
 	}
-	rp_m6_rxq_draining = 0;
+	rp_net_rxq_draining = 0;
 }
 
 int
 netisr_queue(u_int proto, struct mbuf *m)
 {
-	rp_m6_rxq_enqueue(proto, m);
+	rp_net_rxq_enqueue(proto, m);
 	return (0);
 }
 
@@ -445,10 +445,10 @@ if_simloop(if_t ifp, struct mbuf *m, int af, int hlen __unused)
 if_t
 ifnet_byindex(u_int idx)
 {
-#ifdef RP2350_M6B_NET
-	extern if_t rp_m6b_ifbyindex(u_int idx);
+#ifdef RP2350_NET_ETHERNET
+	extern if_t rp_eth_ifbyindex(u_int idx);
 	if (idx == 2)
-		return (rp_m6b_ifbyindex(idx));
+		return (rp_eth_ifbyindex(idx));
 #endif
 	return (idx == 1 ? loif : NULL);
 }
@@ -574,11 +574,11 @@ ifa_ifwithaddr_fib(const struct sockaddr *addr, int fibnum __unused)
 		return (NULL);
 	if (rp_sin_equal(addr, &rp_lo_ia.ia_addr))
 		return (&rp_lo_ia.ia_ifa);
-#ifdef RP2350_M6B_NET
+#ifdef RP2350_NET_ETHERNET
 	{
-		extern struct ifaddr *rp_m6b_ifa_ifwithaddr(
+		extern struct ifaddr *rp_eth_ifa_ifwithaddr(
 		    const struct sockaddr *addr);
-		struct ifaddr *ifa = rp_m6b_ifa_ifwithaddr(addr);
+		struct ifaddr *ifa = rp_eth_ifa_ifwithaddr(addr);
 		if (ifa != NULL)
 			return (ifa);
 	}
@@ -613,11 +613,11 @@ ifa_ifwithnet(const struct sockaddr *addr, int ignore __unused, int fibnum __unu
 		return (NULL);
 	if ((ntohl(sin->sin_addr.s_addr) & 0xff000000u) == 0x7f000000u)
 		return (&rp_lo_ia.ia_ifa);
-#ifdef RP2350_M6B_NET
+#ifdef RP2350_NET_ETHERNET
 	{
-		extern struct ifaddr *rp_m6b_ifa_ifwithnet(
+		extern struct ifaddr *rp_eth_ifa_ifwithnet(
 		    const struct sockaddr *addr);
-		struct ifaddr *ifa = rp_m6b_ifa_ifwithnet(addr);
+		struct ifaddr *ifa = rp_eth_ifa_ifwithnet(addr);
 		if (ifa != NULL)
 			return (ifa);
 	}
@@ -750,11 +750,11 @@ fib4_lookup(uint32_t fibnum __unused, struct in_addr dst, uint32_t scope __unuse
 {
 	if ((ntohl(dst.s_addr) & 0xff000000u) == 0x7f000000u)
 		return (&rp_lo_nhop);
-#ifdef RP2350_M6B_NET
+#ifdef RP2350_NET_ETHERNET
 	{
-		extern struct nhop_object *rp_m6b_fib4_lookup(
+		extern struct nhop_object *rp_eth_fib4_lookup(
 		    struct in_addr dst);
-		return (rp_m6b_fib4_lookup(dst));
+		return (rp_eth_fib4_lookup(dst));
 	}
 #else
 	return (NULL);
@@ -887,20 +887,20 @@ in_cksum(struct mbuf *m, int len)
 	return ((u_int)in_cksum_skip(m, len, 0));
 }
 
-/* ---- M6a loopback bring-up ---- */
+/* ---- Loopback bring-up ---- */
 static void
-rp_m6_net_init(void *arg __unused)
+rp_net_init(void *arg __unused)
 {
 	struct sockaddr_in *sin = &rp_lo_ia.ia_addr;
 	struct sockaddr_in *mask = &rp_lo_ia.ia_sockmask;
 
 	extern void (*rp2350_net_poll)(void);
-	extern void rp_m6_netisr_drain(void);
-	rp_m6_cred_init();
-	rp2350_net_poll = rp_m6_netisr_drain;
-	thread0.td_ucred = &rp_m6_cred;
-	thread0.td_realucred = &rp_m6_cred;
-	proc0.p_ucred = &rp_m6_cred;
+	extern void rp_netisr_drain(void);
+	rp_net_cred_init();
+	rp2350_net_poll = rp_netisr_drain;
+	thread0.td_ucred = &rp_net_cred;
+	thread0.td_realucred = &rp_net_cred;
+	proc0.p_ucred = &rp_net_cred;
 
 	bzero(&rp_loif, sizeof(rp_loif));
 	bzero(&rp_lo_ia, sizeof(rp_lo_ia));
@@ -950,7 +950,7 @@ rp_m6_net_init(void *arg __unused)
 	    rp_lo_ia.ia_ifa.ifa_opackets == NULL ||
 	    rp_lo_ia.ia_ifa.ifa_ibytes == NULL ||
 	    rp_lo_ia.ia_ifa.ifa_obytes == NULL)
-		panic("M6: counter allocation failed");
+		panic("net: counter allocation failed");
 	CK_STAILQ_INSERT_TAIL(&loif->if_addrhead, &rp_lo_ia.ia_ifa, ifa_link);
 	CK_STAILQ_INSERT_TAIL(&V_in_ifaddrhead, &rp_lo_ia, ia_link);
 	CK_LIST_INSERT_HEAD(INADDR_HASH(rp_lo_ia.ia_addr.sin_addr.s_addr),
@@ -966,23 +966,23 @@ rp_m6_net_init(void *arg __unused)
 
 	printf("rp2350: lo0: up, loopback 127.0.0.1/8 (FreeBSD mbuf/socket/netinet)\n");
 }
-SYSINIT(rp2350_m6_net, SI_SUB_PROTO_DOMAIN, SI_ORDER_FIFTH,
-    rp_m6_net_init, NULL);
+SYSINIT(rp2350_net_init, SI_SUB_PROTO_DOMAIN, SI_ORDER_FIFTH,
+    rp_net_init, NULL);
 
 static void
-rp_m6_epoch_init(void *arg __unused)
+rp_net_epoch_init(void *arg __unused)
 {
 	net_epoch_preempt = epoch_alloc("Net preemptible", EPOCH_PREEMPT);
 }
-SYSINIT(rp2350_m6_epoch, SI_SUB_EPOCH, SI_ORDER_ANY, rp_m6_epoch_init, NULL);
+SYSINIT(rp2350_net_epoch, SI_SUB_EPOCH, SI_ORDER_ANY, rp_net_epoch_init, NULL);
 
-/* ---- M6a TCP and UDP loopback self-test ---- */
-static const char rp_m6_tcp_msg[] = "FreeBSD mbuf/netinet loopback TCP ok";
-static const char rp_m6_tcp_reply[] = "accepted over lo0";
-static const char rp_m6_udp_msg[] = "FreeBSD mbuf/netinet loopback UDP ok";
+/* ---- TCP and UDP loopback self-test ---- */
+static const char rp_net_tcp_msg[] = "FreeBSD mbuf/netinet loopback TCP ok";
+static const char rp_net_tcp_reply[] = "accepted over lo0";
+static const char rp_net_udp_msg[] = "FreeBSD mbuf/netinet loopback UDP ok";
 
 static void
-rp_m6_uio_init(struct uio *uio, struct iovec *iov, void *buf, size_t n,
+rp_net_uio_init(struct uio *uio, struct iovec *iov, void *buf, size_t n,
     int rw)
 {
 	bzero(uio, sizeof(*uio));
@@ -998,28 +998,28 @@ rp_m6_uio_init(struct uio *uio, struct iovec *iov, void *buf, size_t n,
 }
 
 static int
-rp_m6_send(struct socket *so, const char *buf, size_t len,
+rp_net_send(struct socket *so, const char *buf, size_t len,
     struct sockaddr *addr, int flags)
 {
 	struct uio uio;
 	struct iovec iov;
 
-	rp_m6_uio_init(&uio, &iov, (void *)(uintptr_t)buf, len, UIO_WRITE);
+	rp_net_uio_init(&uio, &iov, (void *)(uintptr_t)buf, len, UIO_WRITE);
 	return (sosend(so, addr, &uio, NULL, NULL, flags, curthread));
 }
 
 static int
-rp_m6_recv(struct socket *so, char *buf, size_t len, int flags)
+rp_net_recv(struct socket *so, char *buf, size_t len, int flags)
 {
 	struct uio uio;
 	struct iovec iov;
 
-	rp_m6_uio_init(&uio, &iov, buf, len, UIO_READ);
+	rp_net_uio_init(&uio, &iov, buf, len, UIO_READ);
 	return (soreceive(so, NULL, &uio, NULL, NULL, &flags));
 }
 
 static int
-rp_m6_tcp_test(void)
+rp_net_tcp_test(void)
 {
 	struct sockaddr_in sin, peer;
 	struct socket *lso = NULL, *cso = NULL, *aso = NULL;
@@ -1029,7 +1029,7 @@ rp_m6_tcp_test(void)
 
 	printf("rp2350: TCP loopback self-test starting\n");
 	error = socreate(PF_INET, &lso, SOCK_STREAM, IPPROTO_TCP,
-	    &rp_m6_cred, curthread);
+	    &rp_net_cred, curthread);
 	if (error != 0) {
 		printf("rp2350: TCP socreate(listen) failed: %d\n", error);
 		return (error);
@@ -1048,7 +1048,7 @@ rp_m6_tcp_test(void)
 	}
 
 	error = socreate(PF_INET, &cso, SOCK_STREAM, IPPROTO_TCP,
-	    &rp_m6_cred, curthread);
+	    &rp_net_cred, curthread);
 	if (error != 0) {
 		printf("rp2350: TCP socreate(client) failed: %d\n", error);
 		return (error);
@@ -1058,9 +1058,9 @@ rp_m6_tcp_test(void)
 		printf("rp2350: TCP connect failed: %d\n", error);
 		goto done;
 	}
-	rp_m6_netisr_drain();
+	rp_netisr_drain();
 	for (i = 0; i < 1000; i++) {
-		rp_m6_netisr_drain();
+		rp_netisr_drain();
 		SOCK_LOCK(lso);
 		if (!TAILQ_EMPTY(&lso->sol_comp)) {
 			error = solisten_dequeue(lso, &aso, 0);
@@ -1080,38 +1080,38 @@ rp_m6_tcp_test(void)
 	}
 
 	cport = sotoinpcb(cso)->inp_lport;
-	error = rp_m6_send(cso, rp_m6_tcp_msg, sizeof(rp_m6_tcp_msg),
+	error = rp_net_send(cso, rp_net_tcp_msg, sizeof(rp_net_tcp_msg),
 	    NULL, MSG_DONTWAIT);
 	if (error != 0) {
 		printf("rp2350: TCP send failed: %d\n", error);
 		goto done;
 	}
-	rp_m6_netisr_drain();
+	rp_netisr_drain();
 	bzero(rbuf, sizeof(rbuf));
-	error = rp_m6_recv(aso, rbuf, sizeof(rbuf), MSG_DONTWAIT);
+	error = rp_net_recv(aso, rbuf, sizeof(rbuf), MSG_DONTWAIT);
 	if (error != 0) {
 		printf("rp2350: TCP server recv failed: %d\n", error);
 		goto done;
 	}
-	if (strcmp(rbuf, rp_m6_tcp_msg) != 0) {
+	if (strcmp(rbuf, rp_net_tcp_msg) != 0) {
 		printf("rp2350: TCP data mismatch: '%s'\n", rbuf);
 		error = EIO;
 		goto done;
 	}
-	error = rp_m6_send(aso, rp_m6_tcp_reply, sizeof(rp_m6_tcp_reply),
+	error = rp_net_send(aso, rp_net_tcp_reply, sizeof(rp_net_tcp_reply),
 	    NULL, MSG_DONTWAIT);
 	if (error != 0) {
 		printf("rp2350: TCP reply send failed: %d\n", error);
 		goto done;
 	}
-	rp_m6_netisr_drain();
+	rp_netisr_drain();
 	bzero(rbuf, sizeof(rbuf));
-	error = rp_m6_recv(cso, rbuf, sizeof(rbuf), MSG_DONTWAIT);
+	error = rp_net_recv(cso, rbuf, sizeof(rbuf), MSG_DONTWAIT);
 	if (error != 0) {
 		printf("rp2350: TCP client recv failed: %d\n", error);
 		goto done;
 	}
-	if (strcmp(rbuf, rp_m6_tcp_reply) != 0) {
+	if (strcmp(rbuf, rp_net_tcp_reply) != 0) {
 		printf("rp2350: TCP reply mismatch: '%s'\n", rbuf);
 		error = EIO;
 		goto done;
@@ -1129,7 +1129,7 @@ rp_m6_tcp_test(void)
 		goto done;
 	}
 	printf("rp2350: TCP loopback self-test passed (%u bytes)\n",
-	    (unsigned)sizeof(rp_m6_tcp_msg));
+	    (unsigned)sizeof(rp_net_tcp_msg));
 	error = 0;
 done:
 	if (lso != NULL)
@@ -1142,7 +1142,7 @@ done:
 }
 
 static int
-rp_m6_udp_test(void)
+rp_net_udp_test(void)
 {
 	struct sockaddr_in sin;
 	struct socket *sso = NULL, *cso = NULL;
@@ -1151,7 +1151,7 @@ rp_m6_udp_test(void)
 
 	printf("rp2350: UDP loopback self-test starting\n");
 	error = socreate(PF_INET, &sso, SOCK_DGRAM, IPPROTO_UDP,
-	    &rp_m6_cred, curthread);
+	    &rp_net_cred, curthread);
 	if (error != 0) {
 		printf("rp2350: UDP socreate(server) failed: %d\n", error);
 		return (error);
@@ -1167,39 +1167,39 @@ rp_m6_udp_test(void)
 		goto done;
 	}
 	error = socreate(PF_INET, &cso, SOCK_DGRAM, IPPROTO_UDP,
-	    &rp_m6_cred, curthread);
+	    &rp_net_cred, curthread);
 	if (error != 0) {
 		printf("rp2350: UDP socreate(client) failed: %d\n", error);
 		return (error);
 	}
 
-	error = rp_m6_send(cso, rp_m6_udp_msg, sizeof(rp_m6_udp_msg),
+	error = rp_net_send(cso, rp_net_udp_msg, sizeof(rp_net_udp_msg),
 	    (struct sockaddr *)&sin, MSG_DONTWAIT);
 	if (error != 0) {
 		printf("rp2350: UDP send failed: %d\n", error);
 		goto done;
 	}
-	rp_m6_netisr_drain();
+	rp_netisr_drain();
 	bzero(rbuf, sizeof(rbuf));
 	{
 		struct uio uio;
 		struct iovec iov;
 		int flags = MSG_DONTWAIT;
 
-		rp_m6_uio_init(&uio, &iov, rbuf, sizeof(rbuf), UIO_READ);
+		rp_net_uio_init(&uio, &iov, rbuf, sizeof(rbuf), UIO_READ);
 		error = soreceive(sso, NULL, &uio, NULL, NULL, &flags);
 	}
 	if (error != 0) {
 		printf("rp2350: UDP recv failed: %d\n", error);
 		goto done;
 	}
-	if (strcmp(rbuf, rp_m6_udp_msg) != 0) {
+	if (strcmp(rbuf, rp_net_udp_msg) != 0) {
 		printf("rp2350: UDP data mismatch: '%s'\n", rbuf);
 		error = EIO;
 		goto done;
 	}
 	printf("rp2350: UDP loopback self-test passed (%u bytes)\n",
-	    (unsigned)sizeof(rp_m6_udp_msg));
+	    (unsigned)sizeof(rp_net_udp_msg));
 	error = 0;
 done:
 	if (sso != NULL)
@@ -1210,17 +1210,17 @@ done:
 }
 
 static void
-rp_m6_test_thread(void *arg __unused)
+rp_net_test_thread(void *arg __unused)
 {
 	int tcp_error, udp_error;
 
 	/* Kernel threads do not inherit a credential from thread0. */
-	curthread->td_ucred = &rp_m6_cred;
-	curthread->td_realucred = &rp_m6_cred;
+	curthread->td_ucred = &rp_net_cred;
+	curthread->td_realucred = &rp_net_cred;
 
 	DELAY(20000);
-	tcp_error = rp_m6_tcp_test();
-	udp_error = rp_m6_udp_test();
+	tcp_error = rp_net_tcp_test();
+	udp_error = rp_net_udp_test();
 	if (tcp_error == 0 && udp_error == 0) {
 		printf("rp2350: mbuf/socket/netinet loopback self-test passed\n");
 	} else {
@@ -1228,14 +1228,14 @@ rp_m6_test_thread(void *arg __unused)
 		    tcp_error, udp_error);
 	}
 	for (;;)
-		tsleep(&rp_m6_cred, PNOLOCK, "m6done", 0);
+		tsleep(&rp_net_cred, PNOLOCK, "netdone", 0);
 }
 
 static void
-rp_m6_start(void *dummy __unused)
+rp_net_start(void *dummy __unused)
 {
-	if (kthread_add(rp_m6_test_thread, NULL, NULL, NULL, 0, 0,
-	    "m6net") != 0)
-		panic("M6: kthread_add failed");
+	if (kthread_add(rp_net_test_thread, NULL, NULL, NULL, 0, 0,
+	    "netinit") != 0)
+		panic("net: kthread_add failed");
 }
-SYSINIT(rp2350_m6_start, SI_SUB_LAST, SI_ORDER_FIFTH, rp_m6_start, NULL);
+SYSINIT(rp2350_net_start, SI_SUB_LAST, SI_ORDER_FIFTH, rp_net_start, NULL);

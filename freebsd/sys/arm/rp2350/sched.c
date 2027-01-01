@@ -130,7 +130,7 @@ cpu_idle_wakeup(int cpu __unused)
 
 void (*rp2350_net_poll)(void);
 
-/* M7c hardware timer: SysTick at hz (100 Hz) increments these from the
+/* Hardware timer: SysTick at hz (100 Hz) increments these from the
  * exception handler; PendSV is pended as a deferred reschedule hook.  Work
  * is still consumed at cooperative scheduler/callout polling points. */
 volatile uint32_t rp2350_systick_ticks;
@@ -363,7 +363,7 @@ rp_kthread_fork_prepare(struct thread *child, struct thread *parent,
 }
 
 /* Prepare a forked unprivileged child: its user stack was already copied by
- * m4_vfs into the child's PSP stack region; only the kernel switch context
+ * vfs.c into the child's PSP stack region; only the kernel switch context
  * is needed here. */
 int
 rp_kthread_fork_prepare_psp(struct thread *child, void *resume_data)
@@ -765,7 +765,7 @@ rp2350_kthread_entry(void)
 extern char __vector_table[];
 
 void
-rp2350_m3_early_init(void)
+rp2350_sched_early_init(void)
 {
 	struct thread *td = &thread0;
 	struct proc *p = &proc0;
@@ -835,37 +835,37 @@ rp2350_m3_early_init(void)
 	printf("rp2350: ULE scheduler and locks initialized\n");
 }
 
-/* ---- M3 self-test threads and completion probe ---- */
-static volatile int rp_m3_stage;
-static int rp_m3_shared;
-static int rp_m3_done;
-static struct mtx rp_m3_mtx;
-static struct sx rp_m3_sx;
+/* ---- Scheduler self-test threads and completion probe ---- */
+static volatile int rp_sched_stage;
+static int rp_sched_shared;
+static int rp_sched_done;
+static struct mtx rp_sched_mtx;
+static struct sx rp_sched_sx;
 
 static void
-rp_m3_worker(void *arg)
+rp_sched_worker(void *arg)
 {
 	int id = (int)(intptr_t)arg;
 	int err;
 
 	if (id == 0) {
-		sx_xlock(&rp_m3_sx);
+		sx_xlock(&rp_sched_sx);
 		printf("rp2350: kthread 0 holds sx, sleeping for timeout\n");
-		err = tsleep(&rp_m3_stage, PPAUSE, "m3sleep", 3);
+		err = tsleep(&rp_sched_stage, PPAUSE, "schedslp", 3);
 		printf("rp2350: kthread 0 woke from timeout (err=%d)\n", err);
-		mtx_lock(&rp_m3_mtx);
-		rp_m3_shared++;
-		mtx_unlock(&rp_m3_mtx);
-		sx_xunlock(&rp_m3_sx);
-		rp_m3_done++;
+		mtx_lock(&rp_sched_mtx);
+		rp_sched_shared++;
+		mtx_unlock(&rp_sched_mtx);
+		sx_xunlock(&rp_sched_sx);
+		rp_sched_done++;
 	} else {
 		printf("rp2350: kthread 1 contending on sx\n");
-		sx_xlock(&rp_m3_sx);
+		sx_xlock(&rp_sched_sx);
 		printf("rp2350: kthread 1 acquired sx after contention\n");
-		sx_xunlock(&rp_m3_sx);
-		rp_m3_done++;
+		sx_xunlock(&rp_sched_sx);
+		rp_sched_done++;
 	}
-	if (rp_m3_done == 2) {
+	if (rp_sched_done == 2) {
 		printf("rp2350: locking/sleepqueue/callout self-test passed\n");
 		printf("rp2350: SysTick/PendSV ticks=%u pendsv=%u preempts=%u\n",
 		    (unsigned)rp2350_systick_ticks,
@@ -873,12 +873,12 @@ rp_m3_worker(void *arg)
 		    (unsigned)rp2350_preempts);
 	}
 	for (;;)
-		tsleep(&rp_m3_done, PNOLOCK, "worker", 0);
+		tsleep(&rp_sched_done, PNOLOCK, "worker", 0);
 }
 
 
 int
-rp_m3_list_threads(char *buf, size_t cap)
+rp_sched_list_threads(char *buf, size_t cap)
 {
 	size_t used = 0;
 	int i;
@@ -903,15 +903,15 @@ rp_m3_list_threads(char *buf, size_t cap)
 }
 
 static void
-rp_m3_start(void *dummy __unused)
+rp_sched_start(void *dummy __unused)
 {
-	mtx_init(&rp_m3_mtx, "m3test", NULL, MTX_DEF);
-	sx_init(&rp_m3_sx, "m3testsx");
-	if (kthread_add(rp_m3_worker, (void *)(intptr_t)0, NULL, NULL, 0, 0,
-	    "m3w0") != 0 ||
-	    kthread_add(rp_m3_worker, (void *)(intptr_t)1, NULL, NULL, 0, 0,
-	    "m3w1") != 0)
-		panic("M3: kthread_add failed");
+	mtx_init(&rp_sched_mtx, "schedtest", NULL, MTX_DEF);
+	sx_init(&rp_sched_sx, "schedsx");
+	if (kthread_add(rp_sched_worker, (void *)(intptr_t)0, NULL, NULL, 0, 0,
+	    "schedw0") != 0 ||
+	    kthread_add(rp_sched_worker, (void *)(intptr_t)1, NULL, NULL, 0, 0,
+	    "schedw1") != 0)
+		panic("scheduler: kthread_add failed");
 	printf("rp2350: spawned 2 FreeBSD kthreads\n");
 }
-SYSINIT(rp2350_m3_start, SI_SUB_LAST, SI_ORDER_SECOND, rp_m3_start, NULL);
+SYSINIT(rp2350_sched_start, SI_SUB_LAST, SI_ORDER_SECOND, rp_sched_start, NULL);

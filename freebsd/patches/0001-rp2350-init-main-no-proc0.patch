@@ -4,7 +4,7 @@
  	.sv_regset_end  = NULL,
  };
  
-+#ifndef RP2350_M1_NO_PROC0
++#ifndef RP2350_INIT_NO_PROC0
  /*
   * The two following SYSINIT's are proc0 specific glue code.  I am not
   * convinced that they can not be safely combined, but their order of
@@ -12,7 +12,7 @@
  	sched_add(td, SRQ_BORING);
  }
  SYSINIT(kickinit, SI_SUB_KTHREAD_INIT, SI_ORDER_MIDDLE, kick_init, NULL);
-+#endif /* RP2350_M1_NO_PROC0 */
++#endif /* RP2350_INIT_NO_PROC0 */
  
  /*
   * DDB(4).

@@ -1,7 +1,7 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * FreeBSD/RP2350 (Cortex-M33) machine-dependent layer, milestone M1:
+ * FreeBSD/RP2350 (Cortex-M33) machine-dependent layer:
  * early console, identity, panic and minimal critical sections.
  */
 #include <sys/param.h>
@@ -152,12 +152,12 @@ void panic(const char *fmt, ...)
 }
 
 static void
-rp2350_m1_init(void *dummy __unused)
+rp2350_machdep_init(void *dummy __unused)
 {
 	printf("rp2350: Cortex-M33 machine dependent initialization complete\n");
 	printf("rp2350: SysTick 100 Hz kernel clock enabled\n");
 }
-SYSINIT(rp2350_m1, SI_SUB_LAST, SI_ORDER_ANY, rp2350_m1_init, NULL);
+SYSINIT(rp2350_machdep, SI_SUB_LAST, SI_ORDER_ANY, rp2350_machdep_init, NULL);
 
 int priv_check(struct thread *td, int priv)
 {

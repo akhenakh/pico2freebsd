@@ -1,25 +1,20 @@
 #!/bin/bash
-# Build the FreeBSD 15.2-derived RP2350 kernel (milestone target).
+# Build the FreeBSD 15.2-derived RP2350 kernel.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$here/.." && pwd)
 out=${BUILD_DIR:-"$root/build/freebsd-rp2350"}
-if [ "${M6D_NET:-0}" = 1 ]; then
-	M6C_NET=1
-fi
-if [ "${M6C_NET:-0}" = 1 ]; then
-	M6B_NET=1
+if [ "${RP2350_NET_SSH:-0}" = 1 ]; then
+	RP2350_NET_ETHERNET=1
 fi
 suffix=${RP_BOARD_SUFFIX:-}
-if [ "${M6_NET:-0}" = 1 ]; then
-	elf="$root/build/freebsd-rp2350-m6$suffix.elf"
-elif [ "${M6D_NET:-0}" = 1 ]; then
-	elf="$root/build/freebsd-rp2350-m6d$suffix.elf"
-elif [ "${M6C_NET:-0}" = 1 ]; then
-	elf="$root/build/freebsd-rp2350-m6c$suffix.elf"
-elif [ "${M6B_NET:-0}" = 1 ]; then
-	elf="$root/build/freebsd-rp2350-m6b$suffix.elf"
+if [ "${RP2350_NET_LOOPBACK:-0}" = 1 ]; then
+	elf="$root/build/freebsd-rp2350-loopback$suffix.elf"
+elif [ "${RP2350_NET_SSH:-0}" = 1 ]; then
+	elf="$root/build/freebsd-rp2350-ssh$suffix.elf"
+elif [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; then
+	elf="$root/build/freebsd-rp2350-ethernet$suffix.elf"
 else
 	elf="$root/build/freebsd-rp2350$suffix.elf"
 fi
@@ -80,9 +75,10 @@ done
 # Build the flat FreeBSD-ABI Thumb userland image loaded at 0x20078000.
 ul_flags=(--target=armv8m.main-none-eabi -mcpu=cortex-m33 -mthumb -mfloat-abi=soft
 	-ffreestanding -fno-builtin -nostdlib -O2 -fno-pic -fno-stack-protector)
-if [ "${M6_NET:-0}" = 0 ] && [ "${M6B_NET:-0}" = 0 ] && \
-    [ "${M6C_NET:-0}" = 0 ]; then
-	# Standalone M4 image has spare kthread slots: exercise vfork too.
+if [ "${RP2350_NET_LOOPBACK:-0}" = 0 ] && \
+    [ "${RP2350_NET_ETHERNET:-0}" = 0 ] && \
+    [ "${RP2350_NET_SSH:-0}" = 0 ]; then
+	# The standalone base kernel has spare kthread slots: exercise vfork too.
 	ul_flags+=(-DRP_TEST_VFORK)
 fi
 mkdir -p "$out/userland"
@@ -113,23 +109,23 @@ EOF
 CFLAGS=(
 	--target=armv8m.main-none-eabi -mcpu=cortex-m33 -mthumb -mfloat-abi=soft
 	-ffreestanding -fno-builtin -std=gnu11 -O2 -g -ffunction-sections -fdata-sections
-	-D_KERNEL -D__arm__ -DRP2350_M1_NO_PROC0
+	-D_KERNEL -D__arm__ -DRP2350_INIT_NO_PROC0
 	-Wno-everything
 	-I"$out/inc" -I"$here/include" -I"$here/include/opt"
 	-I"$out/obj"
 	-I"$SRC/sys" -I"$SRC/sys/arm/include" -I"$SRC/sys/contrib/ck/include"
 )
-if [ "${M6_NET:-0}" = 1 ]; then
+if [ "${RP2350_NET_LOOPBACK:-0}" = 1 ]; then
 	# CK's ARM backend selects CP15 barriers for pre-ARMv7 targets; on
 	# Cortex-M33 use GCC/clang C11 atomics so CK emits dmb/ldrex instead.
-	CFLAGS+=(-DRP2350_M6_NET -DCK_USE_CC_BUILTINS=1)
+	CFLAGS+=(-DRP2350_NET_LOOPBACK -DCK_USE_CC_BUILTINS=1)
 fi
-if [ "${M6B_NET:-0}" = 1 ]; then
+if [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; then
 	# RP2350 has few threads; shrink the imported sleep-queue hash table
 	# (default 256 cache-line-aligned chains = 16 KiB).
-	CFLAGS+=(-DRP2350_M6B_NET -DCK_USE_CC_BUILTINS=1 -DSC_TABLESIZE=32 -I"$root/src" -I"$root/build/generated")
+	CFLAGS+=(-DRP2350_NET_ETHERNET -DCK_USE_CC_BUILTINS=1 -DSC_TABLESIZE=32 -I"$root/src" -I"$root/build/generated")
 fi
-if [ "${M6C_NET:-0}" = 1 ]; then
+if [ "${RP2350_NET_SSH:-0}" = 1 ]; then
 	sdk=${PICO_SDK_PATH:-/usr/share/pico-sdk}
 	mbedtls="$sdk/lib/mbedtls"
 	if [ ! -d "$mbedtls/library" ]; then
@@ -137,12 +133,9 @@ if [ "${M6C_NET:-0}" = 1 ]; then
 		exit 1
 	fi
 	CFLAGS=(-I"$here/include/mbedtls-compat" "${CFLAGS[@]}"
-		-DRP2350_M6C_NET -DMBEDTLS_CONFIG_FILE=\"rp2350_mbedtls_config.h\"
+		-DRP2350_NET_SSH -DMBEDTLS_CONFIG_FILE=\"rp2350_mbedtls_config.h\"
 		-DPICO2BSD_ROOT_PASSWORD=\"${ROOT_PASSWORD:-freebsd}\"
 		-I"$mbedtls/include" -I"$mbedtls/library")
-	if [ "${M6D_NET:-0}" = 1 ]; then
-		CFLAGS+=(-DRP2350_M6D_NET)
-	fi
 fi
 
 # Generate offset.inc (thread field offsets used by critical_enter/exit).
@@ -180,23 +173,23 @@ for f in bcd strlen strlcpy strncpy strncmp strdup strsep strcmp memcmp memchr m
 	cc "$SRC/sys/libkern/$f.c" "libkern_$f"
 done
 cc "$here/sys/arm/rp2350/machdep.c" machdep
-cc "$here/sys/arm/rp2350/m1_stubs.c" m1_stubs
-cc "$here/sys/arm/rp2350/m2_stubs.c" m2_stubs
-cc "$here/sys/arm/rp2350/start_m3.S" m3_switch
+cc "$here/sys/arm/rp2350/kernel_stubs.c" kernel_stubs
+cc "$here/sys/arm/rp2350/vm_stubs.c" vm_stubs
+cc "$here/sys/arm/rp2350/context.S" context
 cc "$out/obj/userland_blob.S" userland_blob
-cc "$here/sys/arm/rp2350/m4_vfs.c" m4_vfs
+cc "$here/sys/arm/rp2350/vfs.c" vfs
 cc "$here/sys/arm/rp2350/rp_flash.c" rp_flash
-cc "$here/sys/arm/rp2350/m3_arch.c" m3_arch
-if [ "${M6_NET:-0}" = 1 ] || [ "${M6B_NET:-0}" = 1 ]; then
-	cc "$here/sys/arm/rp2350/m6_net.c" m6_net
-	cc "$here/sys/arm/rp2350/m6_stubs.c" m6_stubs
-	if [ "${M6B_NET:-0}" = 1 ]; then
-		cc "$here/sys/arm/rp2350/m6b_bridge.c" m6b_bridge
-		cc "$here/sys/arm/rp2350/m7_dhcp.c" m7_dhcp
+cc "$here/sys/arm/rp2350/sched.c" sched
+if [ "${RP2350_NET_LOOPBACK:-0}" = 1 ] || [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; then
+	cc "$here/sys/arm/rp2350/net.c" net
+	cc "$here/sys/arm/rp2350/net_stubs.c" net_stubs
+	if [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; then
+		cc "$here/sys/arm/rp2350/ethernet.c" ethernet
+		cc "$here/sys/arm/rp2350/dhcp.c" dhcp
 	fi
-	if [ "${M6C_NET:-0}" = 1 ]; then
-		cc "$here/sys/arm/rp2350/m6c_ssh.c" m6c_ssh
-		cc "$here/sys/arm/rp2350/m7c_auth.c" m7c_auth
+	if [ "${RP2350_NET_SSH:-0}" = 1 ]; then
+		cc "$here/sys/arm/rp2350/sshd.c" sshd
+		cc "$here/sys/arm/rp2350/ssh_auth.c" ssh_auth
 		mbedtls_files=(
 			aes.c asn1parse.c asn1write.c base64.c bignum.c bignum_core.c
 			constant_time.c ctr_drbg.c ecdh.c ecdsa.c ecp.c
@@ -208,7 +201,7 @@ if [ "${M6_NET:-0}" = 1 ] || [ "${M6B_NET:-0}" = 1 ]; then
 			cc "$mbedtls/library/$f" "mbedtls_$(basename "$f" .c)"
 		done
 	fi
-	m6_net_files=(
+	net_files=(
 		kern/uipc_mbuf.c kern/uipc_mbuf2.c kern/uipc_sockbuf.c
 		kern/uipc_domain.c kern/uipc_socket.c kern/kern_mbuf.c
 		kern/subr_epoch.c kern/subr_hash.c kern/subr_unit.c
@@ -225,26 +218,26 @@ if [ "${M6_NET:-0}" = 1 ] || [ "${M6B_NET:-0}" = 1 ]; then
 		netinet/udp_usrreq.c netinet/in_mcast.c netinet/igmp.c
 		netinet/cc/cc.c netinet/cc/cc_newreno.c
 	)
-	for f in "${m6_net_files[@]}"; do
-		cc "$SRC/sys/$f" "m6_$(echo "$f" | tr '/' '_')"
+	for f in "${net_files[@]}"; do
+		cc "$SRC/sys/$f" "net_$(echo "$f" | tr '/' '_')"
 	done
 fi
 
 linker="$here/sys/arm/rp2350/linker.ld"
-if [ "${M6_NET:-0}" = 1 ]; then
-	# Standalone core-0 image: reuse the full SRAM below userland/stack.
+if [ "${RP2350_NET_LOOPBACK:-0}" = 1 ]; then
+	# Standalone loopback image: reuse the full SRAM below userland/stack.
 	sed -e 's/ORIGIN = 0x20048000/ORIGIN = 0x20000000/' \
 	    -e 's/LENGTH = 0x37000/LENGTH = 0x7f000/' \
-	    "$linker" > "$out/linker-m6.ld"
-	linker="$out/linker-m6.ld"
+	    "$linker" > "$out/linker-loopback.ld"
+	linker="$out/linker-loopback.ld"
 fi
-if [ "${M6B_NET:-0}" = 1 ]; then
+if [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; then
 	# Combined core-1 raw bridge + FreeBSD core 0: core 1 SRAM/heap is
-	# reserved below 0x20020000, FreeBSD kernel starts there.
+	# reserved below 0x20008000, FreeBSD kernel starts there.
 	sed -e 's/ORIGIN = 0x10000000/ORIGIN = 0x10100000/' \
 	    -e 's/ORIGIN = 0x20000000, LENGTH = 0x7f000/ORIGIN = 0x20008000, LENGTH = 0x77000/' \
-	    "$linker" > "$out/linker-m6b.ld"
-	linker="$out/linker-m6b.ld"
+	    "$linker" > "$out/linker-ethernet.ld"
+	linker="$out/linker-ethernet.ld"
 fi
 ld.lld -T "$linker" --gc-sections \
 	-o "$elf" "${objs[@]}" \

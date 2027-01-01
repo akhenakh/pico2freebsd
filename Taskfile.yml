@@ -69,7 +69,7 @@ tasks:
     desc: Run the final FreeBSD DHCP/SSH/VFS/et0 end-to-end test
     deps: [build]
     cmds:
-      - ./freebsd/test_m6d.sh
+      - ./freebsd/test_final.sh
 
   dist:build:
     desc: Build final firmware and browser WASM rp2350sim UI into dist/
@@ -117,7 +117,7 @@ tasks:
         -p 2222 root@127.0.0.1 {{.CLI_ARGS}}
 
   freebsd:build:
-    desc: Build the standalone real FreeBSD 15.2-derived RP2350 kernel (M1-M4)
+    desc: Build the standalone FreeBSD 15.2-derived RP2350 kernel
     cmds:
       - ./freebsd/build.sh
 
@@ -128,73 +128,73 @@ tasks:
       - ./freebsd/run.sh {{.CLI_ARGS}}
 
   freebsd:test:
-    desc: Build and assert the M1-M4 FreeBSD selftests on rp2350sim
+    desc: Build and assert the standalone FreeBSD selftests on rp2350sim
     cmds:
       - ./freebsd/test.sh
 
-  freebsd:m6:build:
-    desc: Build the standalone M6a image with FreeBSD mbuf/socket/netinet lo0 stack
+  freebsd:loopback:build:
+    desc: Build the standalone image with FreeBSD mbuf/socket/netinet lo0 stack
     cmds:
-      - M6_NET=1 ./freebsd/build.sh
+      - RP2350_NET_LOOPBACK=1 ./freebsd/build.sh
 
-  freebsd:m6:run:
-    desc: Boot the M6a FreeBSD loopback network stack image on rp2350sim
-    deps: [freebsd:m6:build]
+  freebsd:loopback:run:
+    desc: Boot the FreeBSD loopback network stack image on rp2350sim
+    deps: [freebsd:loopback:build]
     cmds:
-      - ./freebsd/run_m6.sh {{.CLI_ARGS}}
+      - ./freebsd/run_loopback.sh {{.CLI_ARGS}}
 
-  freebsd:m6:test:
-    desc: Build and assert M6a TCP/UDP loopback selftest over real FreeBSD netinet
+  freebsd:loopback:test:
+    desc: Build and assert TCP/UDP loopback selftest over real FreeBSD netinet
     cmds:
-      - ./freebsd/test_m6.sh
+      - ./freebsd/test_loopback.sh
 
-  freebsd:m6b:build:
-    desc: Build M6b raw CYW43439 core 1 + FreeBSD core 0 combined image
+  freebsd:ethernet:build:
+    desc: Build raw CYW43439 core 1 + FreeBSD core 0 Ethernet bridge image
     cmds:
-      - ./freebsd/build_m6b.sh
+      - ./freebsd/build_ethernet.sh
 
-  freebsd:m6b:run:
-    desc: Boot M6b combined image on rp2350sim with CYW43439 board
-    deps: [freebsd:m6b:build]
+  freebsd:ethernet:run:
+    desc: Boot the Ethernet bridge image on rp2350sim with CYW43439 board
+    deps: [freebsd:ethernet:build]
     cmds:
-      - ./freebsd/run_m6b.sh {{.CLI_ARGS}}
+      - ./freebsd/run_ethernet.sh {{.CLI_ARGS}}
 
-  freebsd:m6b:test:
-    desc: Build and assert M6b raw-Ethernet ARP + UDP/NTP selftest
+  freebsd:ethernet:test:
+    desc: Build and assert raw-Ethernet DHCP + ARP + UDP/NTP selftest
     cmds:
-      - ./freebsd/test_m6b.sh
+      - ./freebsd/test_ethernet.sh
 
-  freebsd:m6c:build:
-    desc: Build M6c combined image (FreeBSD kernel SSH + raw CYW43439 core 1)
+  freebsd:ssh:build:
+    desc: Build SSH image (FreeBSD kernel SSH + raw CYW43439 core 1)
     cmds:
-      - ./freebsd/build_m6c.sh
+      - ./freebsd/build_ssh.sh
 
-  freebsd:m6c:run:
-    desc: Boot M6c combined image on rp2350sim with CYW43439 board
-    deps: [freebsd:m6c:build]
+  freebsd:ssh:run:
+    desc: Boot the SSH image on rp2350sim with CYW43439 board
+    deps: [freebsd:ssh:build]
     cmds:
-      - ./freebsd/run_m6c.sh {{.CLI_ARGS}}
+      - ./freebsd/run_ssh.sh {{.CLI_ARGS}}
 
-  freebsd:m6c:test:
-    desc: Build and run M6c kernel SSH/VFS/et0 end-to-end test
+  freebsd:ssh:test:
+    desc: Build and run kernel SSH/VFS/et0 end-to-end test
     cmds:
-      - ./freebsd/test_m6c.sh
+      - ./freebsd/test_ssh.sh
 
-  freebsd:m6d:build:
-    desc: Build final M6d FreeBSD SSH image (build/freebsd.elf)
+  freebsd:final:build:
+    desc: Build final FreeBSD SSH image (build/freebsd.elf)
     cmds:
-      - ./freebsd/build_m6d.sh
+      - ./freebsd/build_final.sh
 
-  freebsd:m6d:run:
-    desc: Boot final M6d FreeBSD SSH image on rp2350sim
-    deps: [freebsd:m6d:build]
+  freebsd:final:run:
+    desc: Boot final FreeBSD SSH image on rp2350sim
+    deps: [freebsd:final:build]
     cmds:
-      - ./freebsd/run_m6d.sh {{.CLI_ARGS}}
+      - ./freebsd/run_final.sh {{.CLI_ARGS}}
 
-  freebsd:m6d:test:
-    desc: Build and run final M6d kernel SSH/VFS/et0 end-to-end test
+  freebsd:final:test:
+    desc: Build and run final kernel SSH/VFS/et0 end-to-end test
     cmds:
-      - ./freebsd/test_m6d.sh
+      - ./freebsd/test_final.sh
 
   ui:
     desc: Run FreeBSD/RP2350 in rp2350sim-ui on the console tab (live reload)

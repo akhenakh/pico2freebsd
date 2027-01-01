@@ -1,7 +1,7 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * Milestone M2 glue: no-MMU pmap and the small set of kernel services that
+ * No-MMU pmap and the small set of kernel services that
  * the real FreeBSD VM (vm_phys/vm_page), UMA and malloc need but which are
  * not yet imported (locking/sysctl/SMR/taskqueue).
  */
@@ -454,7 +454,7 @@ rp_vm_free_pages(void)
 }
 
 static void
-rp2350_m2_selftest(void *dummy __unused)
+rp2350_vm_selftest(void *dummy __unused)
 {
 	u_char *a, *b;
 	int i;
@@ -462,21 +462,21 @@ rp2350_m2_selftest(void *dummy __unused)
 	a = malloc(256, M_TEMP, M_WAITOK | M_ZERO);
 	b = malloc(64, M_TEMP, M_WAITOK);
 	if (a == NULL || b == NULL)
-		panic("M2: malloc failed");
+		panic("VM: malloc failed");
 	for (i = 0; i < 256; i++) {
 		if (a[i] != 0)
-			panic("M2: M_ZERO not honoured at %d", i);
+			panic("VM: M_ZERO not honoured at %d", i);
 		a[i] = (u_char)(i ^ 0x5a);
 	}
 	for (i = 0; i < 64; i++)
 		b[i] = (u_char)i;
 	for (i = 0; i < 256; i++) {
 		if (a[i] != (u_char)(i ^ 0x5a))
-			panic("M2: malloc buffer corrupted at %d", i);
+			panic("VM: malloc buffer corrupted at %d", i);
 	}
 	free(a, M_TEMP);
 	free(b, M_TEMP);
 	printf("rp2350: UMA malloc/free self-test passed\n");
 }
-SYSINIT(rp2350_m2_selftest, SI_SUB_VM_CONF, SI_ORDER_ANY,
-    rp2350_m2_selftest, NULL);
+SYSINIT(rp2350_vm_selftest, SI_SUB_VM_CONF, SI_ORDER_ANY,
+    rp2350_vm_selftest, NULL);

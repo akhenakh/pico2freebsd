@@ -14,8 +14,8 @@ This port was developed and verified with
 [**rp2350sim**](https://github.com/akhenakh/rp2350sim), the open-source RP2350 /
 CYW43439 simulator. rp2350sim was essential to bringing up the port: its
 cycle-level RP2350 core, CYW43439 gSPI model, virtual Wi-Fi AP and
-`rp2350sim-ui` gave us a reproducible testbench for every milestone from M1 to
-M7 before running on real hardware.
+`rp2350sim-ui` gave us a reproducible testbench for each subsystem before
+running on real hardware.
 
 The primary image now runs the real FreeBSD-derived kernel on core 0 and only
 a raw CYW43439 Ethernet bridge on core 1:
@@ -44,7 +44,7 @@ Requirements: `arm-none-eabi-gcc`, CMake, Ninja, Pico SDK 2.x, Python 3 and
 ```sh
 ./build.sh                    # final FreeBSD image -> build/pico2bsd.elf (alias of build/freebsd.elf)
 ./run.sh                      # run on rp2350sim; keep terminal open, SSH from another
-./freebsd/test_m6d.sh         # build + end-to-end final image test (M6d OK)
+./freebsd/test_final.sh       # build + end-to-end final image test (Final OK)
 
 # or through the Taskfile:
 task build                    # final FreeBSD image
@@ -137,59 +137,44 @@ is a matter of rebuilding with `./build.sh` and running `task dist:build`.
 
 ## Real FreeBSD kernel port (`freebsd/`)
 
-**The port is functional and experimental.** Development was organized in
-milestones (M1–M9); those names are development history only and no longer
-appear in the boot console. Boot output uses descriptive FreeBSD-style
-messages (VM/UMA, ramfs mount, `lo0`/`et0`, DHCP, `sshd`). The staged port
-lives under `freebsd/` and builds unmodified FreeBSD 15.2-RELEASE sources from
-an external source tree together with Cortex-M33 port glue:
+**The port is functional and experimental.** Boot output uses descriptive
+FreeBSD-style messages (VM/UMA, ramfs mount, `lo0`/`et0`, DHCP, `sshd`). The
+port lives under `freebsd/` and builds unmodified FreeBSD 15.2-RELEASE sources
+from an external source tree together with Cortex-M33 port glue:
 
-- **M1–M4:** real SYSINIT boot; no-MMU VM/UMA/malloc; locks, sleepqueue,
-  callouts and ULE scheduler; VFS ramfs (18 inodes, 1 KiB files), FreeBSD
-  `sysent` syscall table and ELF32 loader for `/bin/hello`, `/dev` character
-  vnodes (`null`, `zero`, `console`), and flat Thumb userland.
-- **M6a:** standalone FreeBSD `mbuf`/socket/`netinet` loopback TCP/UDP
-  selftest.
-- **M6b:** raw CYW43439 Ethernet core 1 + FreeBSD `et0`/ARP/IPv4/UDP stack.
-- **M6c/M6d:** SSH-2 inside the FreeBSD kernel on core 0 over the real FreeBSD
-  TCP socket stack and raw Ethernet bridge; M6d is the final FreeBSD image
-  (`build/freebsd.elf`, `build/freebsd-m6d.elf`, top-level `build/pico2bsd.elf`).
-- **M7a:** DHCPv4 client; parses OFFER/ACK options and rewrites the `et0`
-  ifaddr, broadcast, hash bucket and gateway nexthop; `ifconfig` reports
-  address/mask/gateway/DNS/DHCP state.
-- **M7b:** expanded ramfs (18 inodes, 1 KiB files), corrected syscall errno returns,
-  larger userland file/mkdir/unlink test, and shell file commands (`echo >`,
-  `mkdir`, `rm`, `ls PATH`).
-- **M7c:** Cortex-M33 SysTick 100 Hz hardware timer + PendSV hook, and SSH RSA
-  public-key authentication (`rsa-sha2-256`/`rsa-sha2-512`/`ssh-rsa`) with
-  `/etc/authorized_keys` seeded from `freebsd/include/m7c_authorized_key.h`.
-- **M9 kernel/user boundary and fidelity:** userland runs unprivileged on PSP
-  with Cortex-M33 MPU restrictions and only the current process's stack region
-  mapped; kernel/user copyin validation (`EFAULT`); PSP save/restore across
-  context switches; SysTick -> PendSV timer preemption of userland threads;
-  fixed microsecond `bintime` conversion; `sigaction`/`sigprocmask`/`sigreturn`
-  user signal handlers with `kill` delivery and `wait4` `EINTR` interruption;
-  `vfork` parent blocking until child exit/exec; `fstatat`; and real
-  `net.inet` counters in `netstat`.
-- **M8 teaching/fidelity pass:** FreeBSD `struct sysent`/`sysentvec` syscall
-  dispatch, ELF32 exec loader with `argv`/`envp`, `fork`/`wait4` with copied
-  user stacks and per-process fd tables, `lseek`/`fstat`, a VFS name cache,
-  `/dev` character vnodes, kernel clock/preemption counters, and shell
-  observability commands (`ps`, `vmstat`, `sysctl`, `route`, `arp`, `netstat`,
-  `ntp`, `verbose`, `dmesg`, `trace`, `labs`). `task uf2` packages the final
-  merged ELF as an RP2350 UF2 with `picotool`. Source map and labs are in
-  `freebsd/TEACHING.md`.
+- **Boot and kernel core:** real SYSINIT boot; no-MMU VM/UMA/malloc; locks,
+  sleepqueue, callouts and ULE scheduler; SysTick/PendSV hardware tick and
+  userland preemption.
+- **VFS and userland:** VFS ramfs (18 inodes, 1 KiB files), FreeBSD `sysent`
+  syscall table, ELF32 loader for `/bin/hello`, `/dev` character vnodes
+  (`null`, `zero`, `console`), unprivileged PSP/MPU Thumb userland with
+  per-process stack isolation, copyin validation (`EFAULT`), `fork`/`wait4`,
+  `vfork`, `execve` and user signal handlers.
+- **Loopback networking:** standalone FreeBSD `mbuf`/socket/`netinet` loopback
+  TCP/UDP selftest.
+- **Ethernet and DHCP:** raw CYW43439 Ethernet core 1 + FreeBSD `et0`/ARP/IPv4/
+  UDP stack, and a DHCPv4 client that rewrites the `et0` ifaddr, broadcast,
+  hash bucket and gateway nexthop; `ifconfig` reports address/mask/gateway/
+  DNS/DHCP state.
+- **Kernel SSH-2:** SSH-2 server inside the FreeBSD kernel on core 0 over the
+  real FreeBSD TCP socket stack and raw Ethernet bridge (password and RSA
+  public-key auth, exec and interactive shell, ramfs/observability commands).
+  `/etc/authorized_keys` and the host key persist in reserved flash sectors.
+- **Observability:** shell commands `ps`, `vmstat`, `sysctl`, `route`, `arp`,
+  `netstat`, `ntp`, `verbose`, `dmesg`, `trace`, `labs`; `task uf2` packages
+  the final merged ELF as an RP2350 UF2 with `picotool`. Source map and labs
+  are in `freebsd/TEACHING.md`.
 
 ### FreeBSD port commands
 
 ```sh
-./freebsd/build.sh      # standalone M1-M4 kernel -> build/freebsd-rp2350.elf
-./freebsd/run.sh        # rp2350sim UART0 console
-./freebsd/test.sh       # build + assert M1-M4 selftests
-./freebsd/test_m6.sh    # M6a loopback TCP/UDP selftest
-./freebsd/test_m6b.sh   # M6b raw-Ethernet ARP + DHCP + UDP/NTP selftest
-./freebsd/test_m6c.sh   # M6c kernel SSH + DHCP/VFS/key-auth test
-./freebsd/test_m6d.sh   # final M6d/M7 image end-to-end test (M6d OK)
+./freebsd/build.sh          # standalone base kernel -> build/freebsd-rp2350.elf
+./freebsd/run.sh            # rp2350sim UART0 console
+./freebsd/test.sh           # build + assert base boot/VM/locks/VFS selftests
+./freebsd/test_loopback.sh  # standalone loopback TCP/UDP selftest
+./freebsd/test_ethernet.sh  # raw-Ethernet DHCP + ARP + UDP/NTP selftest
+./freebsd/test_ssh.sh       # kernel SSH + VFS/et0/key-auth test
+./freebsd/test_final.sh     # final image end-to-end test (Final OK)
 ```
 
 Details, memory layout, imported FreeBSD sources vs port glue, and remaining
@@ -203,14 +188,14 @@ limitations are in `freebsd/README.md`.
 | `dist:build`, `dist:serve` | build browser WASM UI + firmware into `dist/`; serve locally |
 | `run` | boot final image on `rp2350sim` until sshd listens |
 | `console` | boot final image with an interactive simulator console |
-| `test`, `ci` | build and run the final M7 end-to-end test |
+| `test`, `ci` | build and run the final end-to-end test |
 | `ssh` | connect to a running board's `127.0.0.1:2222` forward (`root`/`freebsd`) |
 | `size` | `arm-none-eabi-size` of the final image |
-| `freebsd:build/run/test` | standalone M1–M4 kernel target |
-| `freebsd:m6:build/run/test` | M6a standalone loopback TCP/UDP selftest |
-| `freebsd:m6b:build/run/test` | M6b raw Ethernet ARP/DHCP/UDP/NTP selftest |
-| `freebsd:m6c:build/run/test` | M6c kernel SSH end-to-end test |
-| `freebsd:m6d:build/run/test` | final M6d/M7 FreeBSD image end-to-end test |
+| `freebsd:build/run/test` | standalone base kernel target |
+| `freebsd:loopback:build/run/test` | standalone loopback TCP/UDP selftest |
+| `freebsd:ethernet:build/run/test` | raw Ethernet DHCP/ARP/UDP/NTP selftest |
+| `freebsd:ssh:build/run/test` | kernel SSH image end-to-end test |
+| `freebsd:final:build/run/test` | final FreeBSD image end-to-end test |
 | `ui`, `ui:snapshot` | run `rp2350sim-ui` on the final image / headless snapshot |
 | `boards:check` | validate `boards/pico2bsd.yaml` |
 
@@ -228,7 +213,7 @@ dist/                      GitHub Pages static site: WASM rp2350sim UI + firmwar
 .github/workflows/pages.yml  rebuilds wasm UI and deploys dist/ to GitHub Pages
 scripts/                   fetch_freebsd.sh; WASM dist builder/patch; UF2 helper; final SSH tests
 
-src/                       core-1 raw bridge: main_m6.c, rawbridge.c/.h,
+src/                       core-1 raw bridge: main.c, rawbridge.c/.h,
                            rawbridge_abi.h, heap.c; SSH host-key fixture
                            (ssh_host_key.h)
 ```
@@ -249,9 +234,9 @@ src/                       core-1 raw bridge: main_m6.c, rawbridge.c/.h,
 - SSH host key is still the demo RSA key from `src/ssh_host_key.h` on first
   boot, then read back from the flash key store; per-device key generation is
   future work.
-- M6b/M7 networking still uses the minimal port Ethernet/ARP/route edge rather
-  than full FreeBSD `sys/net/if.c`, `if_ethersubr`, LLTABLE and route code;
-  DHCP is implemented in `m7_dhcp.c` over real FreeBSD UDP sockets.
+- Networking still uses the minimal port Ethernet/ARP/route edge rather than
+  full FreeBSD `sys/net/if.c`, `if_ethersubr`, LLTABLE and route code; DHCP is
+  implemented in `dhcp.c` over real FreeBSD UDP sockets.
 - Real-hardware USB CDC console on the FreeBSD core is not implemented; the
   simulator loads the ELF directly and `task uf2` wraps the merged ELF with
   `picotool`.

@@ -1,10 +1,9 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * Milestone M1 stubs: enough FreeBSD kernel primitives to let real
+ * Kernel stubs: enough FreeBSD kernel primitives to let real
  * sys/kern/init_main.c + subr_prf.c + subr_sbuf.c + subr_msgbuf.c run their
- * SYSINITs on the RP2350. Later milestones replace these with real sys/kern
- * and sys/vm implementations.
+ * SYSINITs on the RP2350.
  */
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -81,7 +80,7 @@ void sess_release(struct session *s) { (void)s; }
 int tty_checkoutq(struct tty *tp) { (void)tp; return (0); }
 int tty_putchar(struct tty *tp, char c) { (void)tp; (void)c; return (0); }
 
-/* Mutex/sx stubs: single-core M1 has no blocking locks yet. */
+/* Mutex/sx stubs: early single-core boot has no blocking locks yet. */
 int boottrace(const char *tdname, const char *eventfmt, ...)
 { (void)tdname; (void)eventfmt; return (0); }
 

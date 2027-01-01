@@ -1,8 +1,8 @@
 /*-
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * M6c/M6d: SSH-2 server running inside the FreeBSD/RP2350 kernel on core 0,
- * speaking over the real FreeBSD socket/TCP stack on the M6b raw CYW43439
+ * SSH-2 server running inside the FreeBSD/RP2350 kernel on core 0,
+ * speaking over the real FreeBSD socket/TCP stack on the raw CYW43439
  * Ethernet bridge.
  *
  * Kernel SSH-2 algorithm profile:
@@ -197,31 +197,31 @@ static void w_mpint(struct writer *w, const uint8_t *mag, size_t len)
 
 /* ---- stream and crypto state ---- */
 
-extern void rp_m6b_net_poll(void);
-extern int rp_m6b_link_up(void);
-extern const char *rp_m6b_ssid(void);
-extern void rp_m6b_get_mac(uint8_t mac[6]);
-extern uint32_t rp_m6b_get_ip(void);
-extern uint32_t rp_m6b_get_mask(void);
-extern uint32_t rp_m6b_get_gateway(void);
-extern uint32_t rp_m6b_get_dns(void);
-extern int rp_m6b_dhcp_configured(void);
-extern int rp_m4_read_file(const char *path, char *out, size_t cap);
-extern int rp_m4_list_dir(const char *path, char *out, size_t cap);
-extern int rp_m4_write_file(const char *path, const char *data, size_t len);
-extern int rp_m4_mkdir(const char *path);
-extern int rp_m4_unlink(const char *path);
-extern int rp_m7c_auth_seed(void);
-extern int rp_m3_list_threads(char *buf, size_t cap);
+extern void rp_eth_poll(void);
+extern int rp_eth_link_up(void);
+extern const char *rp_eth_ssid(void);
+extern void rp_eth_get_mac(uint8_t mac[6]);
+extern uint32_t rp_eth_get_ip(void);
+extern uint32_t rp_eth_get_mask(void);
+extern uint32_t rp_eth_get_gateway(void);
+extern uint32_t rp_eth_get_dns(void);
+extern int rp_eth_dhcp_configured(void);
+extern int rp_vfs_read_file(const char *path, char *out, size_t cap);
+extern int rp_vfs_list_dir(const char *path, char *out, size_t cap);
+extern int rp_vfs_write_file(const char *path, const char *data, size_t len);
+extern int rp_vfs_mkdir(const char *path);
+extern int rp_vfs_unlink(const char *path);
+extern int rp_ssh_auth_seed(void);
+extern int rp_sched_list_threads(char *buf, size_t cap);
 extern uint32_t rp_vm_total_pages(void);
 extern uint32_t rp_vm_free_pages(void);
-extern uint32_t rp_m6b_get_lease(void);
-extern int rp_m6b_arp_dump(char *out, size_t cap);
-extern int rp_m6b_route_dump(char *out, size_t cap);
-extern int rp_m6b_stats_dump(char *out, size_t cap);
-extern int rp_m6b_ntp_query(char *out, size_t cap);
+extern uint32_t rp_eth_get_lease(void);
+extern int rp_eth_arp_dump(char *out, size_t cap);
+extern int rp_eth_route_dump(char *out, size_t cap);
+extern int rp_eth_stats_dump(char *out, size_t cap);
+extern int rp_eth_ntp_query(char *out, size_t cap);
 extern int rp_console_dmesg(char *out, size_t cap);
-extern int rp_m4_trace_dump(char *out, size_t cap);
+extern int rp_vfs_trace_dump(char *out, size_t cap);
 extern volatile uint32_t rp2350_systick_ticks;
 extern volatile uint32_t rp2350_hardclock_ticks;
 extern volatile uint32_t rp2350_softclock_runs;
@@ -229,9 +229,9 @@ extern volatile uint32_t rp2350_preempts;
 extern volatile uint32_t rp2350_preempt_pending;
 extern int bootverbose;
 extern int hz;
-extern int rp_m7c_authorized_key_matches(const uint8_t *keyblob,
+extern int rp_ssh_auth_key_matches(const uint8_t *keyblob,
     size_t keyblob_len);
-extern int rp_m7c_verify_pubkey(const uint8_t *keyblob, size_t keyblob_len,
+extern int rp_ssh_auth_verify_pubkey(const uint8_t *keyblob, size_t keyblob_len,
     const uint8_t *sigblob, size_t sigblob_len,
     const uint8_t *session_id, size_t session_id_len,
     const uint8_t *signed_data, size_t signed_data_len);
@@ -490,7 +490,7 @@ ssh_tcp_send_raw(const uint8_t *data, size_t len)
 			return;
 		if ((uint32_t)(ssh_now_ms() - start) > 5000)
 			return;
-		rp_m6b_net_poll();
+		rp_eth_poll();
 		kern_yield(PRI_USER);
 		DELAY(100);
 	}
@@ -511,7 +511,7 @@ ssh_tcp_flush(void)
 			break;
 		if ((uint32_t)(ssh_now_ms() - start) > 2000)
 			break;
-		rp_m6b_net_poll();
+		rp_eth_poll();
 		kern_yield(PRI_USER);
 		DELAY(100);
 	}
@@ -553,7 +553,7 @@ ssh_read_exact(uint8_t *out, size_t len, uint32_t timeout_ms)
 			return (false);
 		if ((uint32_t)(ssh_now_ms() - start) > timeout_ms)
 			return (false);
-		rp_m6b_net_poll();
+		rp_eth_poll();
 		kern_yield(PRI_USER);
 		DELAY(100);
 	}
@@ -1075,7 +1075,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		    "core0=FreeBSD kernel+SSH core1=CYW43439 raw bridge\n");
 	} else if (strncmp(cmd, "cat ", 4) == 0) {
 		char *path = ssh_bufs->shell_path;
-		int n = rp_m4_read_file(cmd + 4, out, cap);
+		int n = rp_vfs_read_file(cmd + 4, out, cap);
 		strlcpy(path, cmd + 4, sizeof(ssh_bufs->shell_path));
 		if (n < 0) {
 			ssh_out_append(out, cap, &len, "cat: ");
@@ -1087,7 +1087,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		}
 	} else if (strcmp(cmd, "ls") == 0 || strncmp(cmd, "ls ", 3) == 0) {
 		const char *path = strcmp(cmd, "ls") == 0 ? "/" : cmd + 3;
-		int n = rp_m4_list_dir(path, out, cap);
+		int n = rp_vfs_list_dir(path, out, cap);
 		if (n < 0) {
 			ssh_out_append(out, cap, &len, "ls: ");
 			ssh_out_append(out, cap, &len, path);
@@ -1096,7 +1096,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 			len = (size_t)n;
 		}
 	} else if (strcmp(cmd, "ps") == 0) {
-		int n = rp_m3_list_threads(out, cap);
+		int n = rp_sched_list_threads(out, cap);
 		len = n > 0 ? (size_t)n : 0;
 	} else if (strcmp(cmd, "vmstat") == 0) {
 		snprintf(out, cap,
@@ -1112,16 +1112,16 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		    (unsigned)rp2350_preempt_pending);
 		len = strlen(out);
 	} else if (strcmp(cmd, "arp") == 0) {
-		int n = rp_m6b_arp_dump(out, cap);
+		int n = rp_eth_arp_dump(out, cap);
 		len = n > 0 ? (size_t)n : 0;
 	} else if (strcmp(cmd, "route") == 0) {
-		int n = rp_m6b_route_dump(out, cap);
+		int n = rp_eth_route_dump(out, cap);
 		len = n > 0 ? (size_t)n : 0;
 	} else if (strcmp(cmd, "netstat") == 0) {
-		int n = rp_m6b_stats_dump(out, cap);
+		int n = rp_eth_stats_dump(out, cap);
 		len = n > 0 ? (size_t)n : 0;
 	} else if (strcmp(cmd, "ntp") == 0) {
-		int n = rp_m6b_ntp_query(out, cap);
+		int n = rp_eth_ntp_query(out, cap);
 		len = n > 0 ? (size_t)n : 0;
 	} else if (strcmp(cmd, "sysctl") == 0) {
 		snprintf(out, cap,
@@ -1157,7 +1157,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		int n = rp_console_dmesg(out, cap);
 		len = n > 0 ? (size_t)n : 0;
 	} else if (strcmp(cmd, "trace") == 0) {
-		int n = rp_m4_trace_dump(out, cap);
+		int n = rp_vfs_trace_dump(out, cap);
 		len = n > 0 ? (size_t)n : 0;
 	} else if (strcmp(cmd, "labs") == 0) {
 		snprintf(out, cap,
@@ -1178,14 +1178,14 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		    "mkdir PATH, rm PATH, echo TEXT [> PATH], pwd, whoami, ifconfig, "
 		    "ps, vmstat, sysctl, arp, route, netstat, ntp, verbose, dmesg, trace, labs\n");
 	} else if (strncmp(cmd, "mkdir ", 6) == 0) {
-		int rc = rp_m4_mkdir(cmd + 6);
+		int rc = rp_vfs_mkdir(cmd + 6);
 		if (rc != 0) {
 			ssh_out_append(out, cap, &len, "mkdir: failed\n");
 			*out_len = len;
 			return (1);
 		}
 	} else if (strncmp(cmd, "rm ", 3) == 0) {
-		int rc = rp_m4_unlink(cmd + 3);
+		int rc = rp_vfs_unlink(cmd + 3);
 		if (rc != 0) {
 			ssh_out_append(out, cap, &len, "rm: ");
 			ssh_out_append(out, cap, &len, cmd + 3);
@@ -1223,7 +1223,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 				return (1);
 			}
 			memcpy(path, p, plen + 1);
-			rc = rp_m4_write_file(path, data, dlen);
+			rc = rp_vfs_write_file(path, data, dlen);
 			if (rc != 0) {
 				ssh_out_append(out, cap, &len, "echo: write failed\n");
 				*out_len = len;
@@ -1235,11 +1235,11 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		uint8_t mac[6];
 		char *line = ssh_bufs->shell_line2;
 		uint32_t ip, mask, gw, dns, bcast;
-		rp_m6b_get_mac(mac);
-		ip = rp_m6b_get_ip();
-		mask = rp_m6b_get_mask();
-		gw = rp_m6b_get_gateway();
-		dns = rp_m6b_get_dns();
+		rp_eth_get_mac(mac);
+		ip = rp_eth_get_ip();
+		mask = rp_eth_get_mask();
+		gw = rp_eth_get_gateway();
+		dns = rp_eth_get_dns();
 		bcast = (ip & mask) | (mask ^ 0xffffffffu);
 		snprintf(line, sizeof(ssh_bufs->shell_line2),
 		    "et0: flags=8843<UP,BROADCAST,RUNNING,MULTICAST> mtu 1500\n"
@@ -1255,8 +1255,8 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		    (gw >> 24) & 0xff, (gw >> 16) & 0xff, (gw >> 8) & 0xff,
 		    gw & 0xff, (dns >> 24) & 0xff, (dns >> 16) & 0xff,
 		    (dns >> 8) & 0xff, dns & 0xff,
-		    rp_m6b_link_up() ? "up" : "down", rp_m6b_ssid(),
-		    rp_m6b_dhcp_configured() ? "leased" : "pending");
+		    rp_eth_link_up() ? "up" : "down", rp_eth_ssid(),
+		    rp_eth_dhcp_configured() ? "leased" : "pending");
 		ssh_out_append(out, cap, &len, line);
 	} else {
 		ssh_out_append(out, cap, &len, "sh: ");
@@ -1465,7 +1465,7 @@ static bool ssh_do_auth(void)
 				(void)pk_alg_len;
 				signed_len = r.off;
 				if (!has_sig) {
-					int km = rp_m7c_authorized_key_matches(pk_key,
+					int km = rp_ssh_auth_key_matches(pk_key,
 					    pk_key_len);
 					if (km) {
 						struct writer pw = {
@@ -1484,7 +1484,7 @@ static bool ssh_do_auth(void)
 					}
 				} else if (r_string(&r, &sigblob,
 				    &sigblob_len)) {
-					int vr = rp_m7c_verify_pubkey(pk_key,
+					int vr = rp_ssh_auth_verify_pubkey(pk_key,
 					    pk_key_len, sigblob, sigblob_len,
 					    ssh_session_id,
 					    sizeof(ssh_session_id),
@@ -1823,7 +1823,7 @@ static ssh_handle_connection(struct socket *so)
 }
 
 static void
-rp_m6c_sshd_thread(void *arg __unused)
+rp_sshd_thread(void *arg __unused)
 {
 	struct sockaddr_in sin;
 	struct socket *lso = NULL, *cso = NULL;
@@ -1832,19 +1832,19 @@ rp_m6c_sshd_thread(void *arg __unused)
 	curthread->td_ucred = thread0.td_ucred;
 	curthread->td_realucred = thread0.td_realucred;
 	uma_reclaim(UMA_RECLAIM_DRAIN);
-	if (rp_m7c_auth_seed() != 0)
+	if (rp_ssh_auth_seed() != 0)
 		printf("rp2350: sshd: authorized key seed failed\n");
 
-	for (i = 0; i < 5000 && !rp_m6b_link_up(); i++) {
-		rp_m6b_net_poll();
+	for (i = 0; i < 5000 && !rp_eth_link_up(); i++) {
+		rp_eth_poll();
 		DELAY(100);
 	}
-	if (!rp_m6b_link_up()) {
+	if (!rp_eth_link_up()) {
 		printf("rp2350: sshd failed: et0 link down\n");
 		goto done;
 	}
-	for (i = 0; i < 20000 && !rp_m6b_dhcp_configured(); i++) {
-		rp_m6b_net_poll();
+	for (i = 0; i < 20000 && !rp_eth_dhcp_configured(); i++) {
+		rp_eth_poll();
 		kern_yield(PRI_USER);
 		DELAY(100);
 	}
@@ -1864,7 +1864,7 @@ rp_m6c_sshd_thread(void *arg __unused)
 	sin.sin_len = sizeof(sin);
 	sin.sin_family = AF_INET;
 	sin.sin_port = htons(22);
-	sin.sin_addr.s_addr = htonl(rp_m6b_get_ip());
+	sin.sin_addr.s_addr = htonl(rp_eth_get_ip());
 	error = sobind(lso, (struct sockaddr *)&sin, curthread);
 	if (error == 0)
 		error = solisten(lso, 2, curthread);
@@ -1875,7 +1875,7 @@ rp_m6c_sshd_thread(void *arg __unused)
 	printf("rp2350: sshd listening on 10.0.2.15:22 "
 	    "(FreeBSD TCP sockets)\n");
 	for (;;) {
-		rp_m6b_net_poll();
+		rp_eth_poll();
 		SOCK_LOCK(lso);
 		if (!TAILQ_EMPTY(&lso->sol_comp)) {
 			error = solisten_dequeue(lso, &cso, 0);
@@ -1895,10 +1895,10 @@ done:
 }
 
 static void
-rp_m6c_start(void *dummy __unused)
+rp_sshd_start(void *dummy __unused)
 {
-	if (kthread_add(rp_m6c_sshd_thread, NULL, NULL, NULL, 0, 0,
+	if (kthread_add(rp_sshd_thread, NULL, NULL, NULL, 0, 0,
 	    "sshd") != 0)
 		panic("sshd: kthread_add failed");
 }
-SYSINIT(rp2350_m6c_start, SI_SUB_LAST, SI_ORDER_SEVENTH, rp_m6c_start, NULL);
+SYSINIT(rp2350_sshd_start, SI_SUB_LAST, SI_ORDER_SEVENTH, rp_sshd_start, NULL);

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Build the M6c combined image: raw CYW43439 Ethernet core 1 + FreeBSD core 0
-# running the FreeBSD TCP stack and the kernel-resident SSH-2 server.
+# Build the Ethernet bridge image: Pico SDK raw CYW43439 Ethernet core 1 +
+# FreeBSD core 0 (real mbuf/netinet stack over et0).
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -33,9 +33,9 @@ if [ -z "$rb" ]; then
 	echo "failed to locate rb_shared in $pico_elf" >&2
 	exit 1
 fi
-printf '#define RP_M6B_RAW_ADDR 0x%s\n' "$rb" > "$gen/m6b_raw_addrs.h"
+printf '#define RP_RAWBRIDGE_ADDR 0x%s\n' "$rb" > "$gen/rawbridge_addrs.h"
 
-ROOT_PASSWORD="${ROOT_PASSWORD:-freebsd}" M6C_NET=1 "$here/build.sh"
-python3 "$here/merge_image.py" "$pico_elf" "$bdir/freebsd-rp2350-m6c.elf" \
-	"$bdir/freebsd-m6c.elf"
-ls -l "$bdir/freebsd-m6c.elf"
+RP2350_NET_ETHERNET=1 "$here/build.sh"
+python3 "$here/merge_image.py" "$pico_elf" "$bdir/freebsd-rp2350-ethernet.elf" \
+	"$bdir/freebsd-ethernet.elf"
+ls -l "$bdir/freebsd-ethernet.elf"

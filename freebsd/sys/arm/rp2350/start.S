@@ -45,6 +45,6 @@ reset:
 	str	r2, [r0], #4
 	b	1b
 2:	bl	rp2350_console_init
-	bl	rp2350_m3_early_init
+	bl	rp2350_sched_early_init
 	bl	mi_startup
 3:	b	3b

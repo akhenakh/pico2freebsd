@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the final M6d combined image: raw CYW43439 Ethernet core 1 + FreeBSD
+# Build the final combined image: raw CYW43439 Ethernet core 1 + FreeBSD
 # core 0 running the FreeBSD TCP stack and kernel-resident SSH-2 server.
 set -euo pipefail
 
@@ -11,12 +11,10 @@ if [ "$board" = pico2_w ]; then
 	bdir="$root/build"
 	suffix=""
 	final="$bdir/freebsd.elf"
-	final_alias="$bdir/freebsd-m6d.elf"
 else
 	bdir="$root/build/$board"
 	suffix="-$board"
 	final="$root/build/freebsd-$board.elf"
-	final_alias="$root/build/freebsd-m6d-$board.elf"
 fi
 pico_elf="$bdir/pico2bsd_netraw.elf"
 gen="$root/build/generated"
@@ -45,11 +43,10 @@ if [ -z "$rb" ]; then
 	echo "failed to locate rb_shared in $pico_elf" >&2
 	exit 1
 fi
-printf '#define RP_M6B_RAW_ADDR 0x%s\n' "$rb" > "$gen/m6b_raw_addrs.h"
+printf '#define RP_RAWBRIDGE_ADDR 0x%s\n' "$rb" > "$gen/rawbridge_addrs.h"
 
-ROOT_PASSWORD="${ROOT_PASSWORD:-freebsd}" M6D_NET=1 RP_BOARD_SUFFIX="$suffix" \
-	"$here/build.sh"
-freebsd_elf="$root/build/freebsd-rp2350-m6d$suffix.elf"
+ROOT_PASSWORD="${ROOT_PASSWORD:-freebsd}" RP2350_NET_SSH=1 \
+	RP_BOARD_SUFFIX="$suffix" "$here/build.sh"
+freebsd_elf="$root/build/freebsd-rp2350-ssh$suffix.elf"
 python3 "$here/merge_image.py" "$pico_elf" "$freebsd_elf" "$final"
-cp "$final" "$final_alias"
-ls -l "$final" "$final_alias"
+ls -l "$final"

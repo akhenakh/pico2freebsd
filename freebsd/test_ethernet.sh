@@ -1,16 +1,16 @@
 #!/bin/sh
-# Build and verify M6b: raw CYW43439 Ethernet bridge on core 1 with the real
-# FreeBSD mbuf/netinet/UDP stack on core 0 doing ARP + NTP over the air.
+# Build and verify the raw CYW43439 Ethernet bridge on core 1 with the real
+# FreeBSD mbuf/netinet/UDP stack on core 0 doing DHCP + ARP + NTP over the air.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/.." && pwd)
 sim=${SIM:-"$root/../rp2350sim/rp2350sim"}
 boards=${BOARDS:-"$root/boards/pico2bsd.yaml"}
-"$here/build_m6b.sh"
-log=$(mktemp /tmp/opencode/freebsd-m6b.XXXXXX.log)
+"$here/build_ethernet.sh"
+log=$(mktemp /tmp/opencode/freebsd-ethernet.XXXXXX.log)
 trap 'rm -f "$log"' EXIT
 timeout 30 "$sim" -boards "$boards" -board pico2bsd \
-	-fw "$root/build/freebsd-m6b.elf" \
+	-fw "$root/build/freebsd-ethernet.elf" \
 	-seconds 2 -wall-timeout 25s -log-format text \
 	-expect "FreeBSD 15.2-RELEASE-p0 RP2350 (Cortex-M33) arm" \
 	-expect "rp2350: ULE scheduler and locks initialized" \

@@ -264,7 +264,7 @@ user_main(void)
 
 	{
 		long mr = sys_mkdir("/etc");
-		if (mr != 0 && mr != -17) {	/* EEXIST from M7c key seed */
+		if (mr != 0 && mr != -17) {	/* EEXIST from SSH key seed */
 			puts("userland: mkdir /etc failed\n");
 			return (10);
 		}

@@ -6,7 +6,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/.." && pwd)
 sim=${SIM:-"$root/../rp2350sim/rp2350sim"}
 "$here/build.sh"
-log=$(mktemp /tmp/opencode/freebsd-m1.XXXXXX.log)
+log=$(mktemp /tmp/opencode/freebsd-base.XXXXXX.log)
 trap 'rm -f "$log"' EXIT
 timeout 10 "$sim" -fw "$root/build/freebsd-rp2350.elf" \
 	-seconds 1 -wall-timeout 10s -log-format text \

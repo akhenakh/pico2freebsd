@@ -24,35 +24,37 @@ source; the external 15.2-RELEASE tree itself is never edited.
   `sys/kern/vnode_if.src`; `kern/subr_uio.c`
 - **Networking:** `kern/{uipc_mbuf,uipc_mbuf2,uipc_sockbuf,uipc_domain,uipc_socket,kern_mbuf,subr_epoch,subr_hash,subr_unit}.c`,
   `crypto/siphash/siphash.c`, `contrib/ck/src/ck_epoch.c`, and the `netinet/`
-  TCP/UDP/IPv4 files listed in `freebsd/README.md` (M6a).
+  TCP/UDP/IPv4 files listed in `freebsd/README.md`.
 
 ### RP2350 port glue (new code in `freebsd/sys/arm/rp2350/`)
 
-- `start.S`, `start_m3.S`, `linker.ld`, `include/pcpu.h`: Cortex-M33 vector
+- `start.S`, `context.S`, `linker.ld`, `include/pcpu.h`: Cortex-M33 vector
   table, reset, SVC/PendSV/SysTick stubs, cortex context switch, no-MMU linker
   map.
 - `machdep.c`: UART0 console, dmesg ring (`dmesg` shell command), UART RX ring,
-  panic, M1 SYSINIT.
-- `m1_stubs.c`, `m2_stubs.c`: minimal FreeBSD service shims not yet ported
+  panic, machine SYSINIT.
+- `kernel_stubs.c`, `vm_stubs.c`: minimal FreeBSD service shims not yet ported
   (sysctl/msgbuf/identity pmap/counter helpers, tunables).
-- `m3_arch.c`: RP2350 timer, DPCPU copy, critical sections, `kthread_add` /
+- `sched.c`: RP2350 timer, DPCPU copy, critical sections, `kthread_add` /
   `kproc_kthread_add` pools, ULE hooks, SysTick/PendSV clock accounting and
   syscall-boundary preemption point.
-- `m4_vfs.c`: in-memory ramfs over FreeBSD `vnode`/`vop_vector`/`VOP_*`/`uio`,
+- `vfs.c`: in-memory ramfs over FreeBSD `vnode`/`vop_vector`/`VOP_*`/`uio`,
   small VFS name cache, `/dev/{null,zero,console}` character vnodes, SVC
   syscall dispatcher driven by a `struct sysent`/`struct sysentvec` table,
   ELF32 loader for `/bin/*` with `argv`/`envp`, `fork`/`wait4` stack/context
   copy, per-process fd tables, PMSAv8 MPU user-region setup, user pointer
   validation (`copyin`-style `EFAULT`), and the unprivileged PSP userland
   harness.
-- `m6_net.c`, `m6_stubs.c`: loopback `ifnet`/FIB4/netisr/checksum/tunable glue
+- `net.c`, `net_stubs.c`: loopback `ifnet`/FIB4/netisr/checksum/tunable glue
   around the imported `netinet` stack.
-- `m6b_bridge.c`: minimal `et0` Ethernet/ARP cache/nexthop edge, core-1 raw
+- `ethernet.c`: minimal `et0` Ethernet/ARP cache/nexthop edge, core-1 raw
   frame ring consumer, `route`/`arp`/`netstat` dump helpers and on-demand
   UDP `ntp` query through the FreeBSD socket stack.
-- `m7_dhcp.c`: UDP-socket DHCPv4 client and `et0` reconfiguration.
-- `m6c_ssh.c`, `m7c_auth.c`: kernel SSH-2 server, shell commands, password and
+- `dhcp.c`: UDP-socket DHCPv4 client and `et0` reconfiguration.
+- `sshd.c`, `ssh_auth.c`: kernel SSH-2 server, shell commands, password and
   RSA public-key authentication, mbedTLS config in `include/mbedtls-compat/`.
+- `rp_flash.c`: ROM `flash_op`-backed key store for the SSH host key and
+  `/etc/authorized_keys`.
 
 ### Userland and build glue
 
@@ -84,7 +86,7 @@ The kernel SSH shell exposes the port's observability tools:
 
 Useful boot markers to follow in the console/WASM log:
 
-- `M1 SYSINIT` -> real `mi_startup()` ran
+- `rp2350: ULE scheduler and locks initialized` -> real `mi_startup()` ran
 - `FreeBSD VM: ... pages; UMA ready`, `UMA malloc/free selftest OK`
 - `rp2350: ramfs mounted on / (vnode/VOP)`, `rp2350: loaded ... userland image`
 - `rp2350: mbuf/socket/netinet loopback self-test passed`
@@ -107,18 +109,18 @@ Useful boot markers to follow in the console/WASM log:
 4. **VFS/device layer:** create a file, list `/dev`, read/write
    `/dev/null`, `/dev/zero`, `/dev/console`, and follow `VOP_LOOKUP`,
    `VOP_READ`, `VOP_WRITE`, `lseek`/`fstat`, and the name cache in
-   `m4_vfs.c`.
+   `vfs.c`.
 5. **Clock/preemption:** compare `vmstat` hardclock/softclock/preempt counters
    with `kern.hz`; note that syscalls call `rp2350_preempt_point()` and that
    kernel scheduling still switches cooperatively at safe points.
 6. **Network edge:** run `ifconfig`, `route`, `arp`, `netstat` after DHCP and
    compare with the simulator NTP/ARP exchange; identify which layers are
-   upstream `netinet` and which are `m6b_bridge.c`/`m7_dhcp.c` glue.
+   upstream `netinet` and which are `ethernet.c`/`dhcp.c` glue.
 7. **Porting discipline:** pick a file in the source map and inspect only its
    `freebsd/patches/` diff (if any); document what had to change for
    Cortex-M33/no-MMU.
 8. **User/kernel boundary:** inspect the MPU regions and PSP/user stack layout
-   in `m4_vfs.c`, `start_m3.S`; try `sysctl` (`hw.mpu`,
+   in `vfs.c`, `context.S`; try `sysctl` (`hw.mpu`,
    `kern.unprivileged_userland`) and `trace` to see a rejected kernel-pointer
    syscall (`EFAULT`) from userland.
 
