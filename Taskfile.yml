@@ -71,6 +71,12 @@ tasks:
     cmds:
       - ./freebsd/test_final.sh
 
+  flash:test:
+    desc: Verify flash key provisioning and host-key persistence across reboot
+    deps: [build]
+    cmds:
+      - python3 scripts/test_freebsd_flash.py
+
   dist:build:
     desc: Build final firmware and browser WASM rp2350sim UI into dist/
     deps: [build]
