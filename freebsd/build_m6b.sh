@@ -36,6 +36,6 @@ fi
 printf '#define RP_M6B_RAW_ADDR 0x%s\n' "$rb" > "$gen/m6b_raw_addrs.h"
 
 M6B_NET=1 "$here/build.sh"
-python3 "$here/merge_m5.py" "$pico_elf" "$bdir/freebsd-rp2350-m6b.elf" \
+python3 "$here/merge_image.py" "$pico_elf" "$bdir/freebsd-rp2350-m6b.elf" \
 	"$bdir/freebsd-m6b.elf"
 ls -l "$bdir/freebsd-m6b.elf"

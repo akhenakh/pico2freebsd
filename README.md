@@ -148,9 +148,6 @@ an external source tree together with Cortex-M33 port glue:
   callouts and ULE scheduler; VFS ramfs (18 inodes, 1 KiB files), FreeBSD
   `sysent` syscall table and ELF32 loader for `/bin/hello`, `/dev` character
   vnodes (`null`, `zero`, `console`), and flat Thumb userland.
-- **M5 (legacy):** dual-core FreeBSD core 0 + Pico SDK CYW43439/lwIP/SSH core 1
-  mailbox prototype.  Still buildable and tested as a legacy compatibility
-  image; M5's `0x20048000` memory split is preserved.
 - **M6a:** standalone FreeBSD `mbuf`/socket/`netinet` loopback TCP/UDP
   selftest.
 - **M6b:** raw CYW43439 Ethernet core 1 + FreeBSD `et0`/ARP/IPv4/UDP stack.
@@ -160,7 +157,7 @@ an external source tree together with Cortex-M33 port glue:
 - **M7a:** DHCPv4 client; parses OFFER/ACK options and rewrites the `et0`
   ifaddr, broadcast, hash bucket and gateway nexthop; `ifconfig` reports
   address/mask/gateway/DNS/DHCP state.
-- **M7b:** expanded ramfs (10 × 1 KiB), corrected syscall errno returns,
+- **M7b:** expanded ramfs (18 inodes, 1 KiB files), corrected syscall errno returns,
   larger userland file/mkdir/unlink test, and shell file commands (`echo >`,
   `mkdir`, `rm`, `ls PATH`).
 - **M7c:** Cortex-M33 SysTick 100 Hz hardware timer + PendSV hook, and SSH RSA
@@ -189,7 +186,6 @@ an external source tree together with Cortex-M33 port glue:
 ./freebsd/build.sh      # standalone M1-M4 kernel -> build/freebsd-rp2350.elf
 ./freebsd/run.sh        # rp2350sim UART0 console
 ./freebsd/test.sh       # build + assert M1-M4 selftests
-./freebsd/test_m5.sh    # legacy M5 SSH/VFS/mailbox end-to-end test
 ./freebsd/test_m6.sh    # M6a loopback TCP/UDP selftest
 ./freebsd/test_m6b.sh   # M6b raw-Ethernet ARP + DHCP + UDP/NTP selftest
 ./freebsd/test_m6c.sh   # M6c kernel SSH + DHCP/VFS/key-auth test
@@ -198,18 +194,6 @@ an external source tree together with Cortex-M33 port glue:
 
 Details, memory layout, imported FreeBSD sources vs port glue, and remaining
 limitations are in `freebsd/README.md`.
-
-## Archived legacy prototype
-
-The original Pico2BSD prototype (core 0 Pico SDK shell/ramfs, core 1
-CYW43439 + lwIP + mbedTLS SSH) remains in `src/`, `sys/`, `compat/`, and
-`vendor/` and is buildable/testable separately:
-
-```sh
-task legacy:build       # -> build/legacy/pico2bsd.elf + .uf2
-task legacy:test        # boot/Wi-Fi/DHCP/DNS/ping/HTTP/SSH legacy checks
-task legacy:run         # boot legacy image to the pico2bsd shell prompt
-```
 
 ## Taskfile tasks
 
@@ -222,9 +206,7 @@ task legacy:run         # boot legacy image to the pico2bsd shell prompt
 | `test`, `ci` | build and run the final M7 end-to-end test |
 | `ssh` | connect to a running board's `127.0.0.1:2222` forward (`root`/`freebsd`) |
 | `size` | `arm-none-eabi-size` of the final image |
-| `legacy:build`, `legacy:run`, `legacy:test`, `legacy:ui` | archived core-1 lwIP/SSH prototype |
 | `freebsd:build/run/test` | standalone M1–M4 kernel target |
-| `freebsd:m5:build/run/test` | legacy M5 dual-core mailbox image |
 | `freebsd:m6:build/run/test` | M6a standalone loopback TCP/UDP selftest |
 | `freebsd:m6b:build/run/test` | M6b raw Ethernet ARP/DHCP/UDP/NTP selftest |
 | `freebsd:m6c:build/run/test` | M6c kernel SSH end-to-end test |
@@ -237,31 +219,29 @@ task legacy:run         # boot legacy image to the pico2bsd shell prompt
 ```
 freebsd/                   real FreeBSD 15.2 RP2350 kernel port, build scripts,
                            patches, include overrides, userland and tests
-CMakeLists.txt             Pico SDK builds: legacy pico2bsd / pico2bsd_net and
-                           raw-bridge pico2bsd_netraw targets; FreeBSD libkern
+CMakeLists.txt             Pico SDK build for the core-1 raw CYW43439 bridge
+                           (pico2bsd_netraw, CYW43_LWIP=0)
 build.sh, run.sh           final FreeBSD image helpers (build/pico2bsd.elf)
-build_legacy.sh, run_legacy.sh  archived legacy prototype helpers
 boards/pico2bsd.yaml       rp2350sim board: RP2350A, CYW43439 AP, :2222 -> :22 forward
+boards/waveshare_rp2350b_plus_w.{h,yaml}  RP2350B 16 MB board header + simulator board
 dist/                      GitHub Pages static site: WASM rp2350sim UI + firmware/pico2bsd.elf
 .github/workflows/pages.yml  rebuilds wasm UI and deploys dist/ to GitHub Pages
-scripts/                   fetch_freebsd.sh; WASM dist builder/patch; final SSH tests; legacy test_net.py
-lwipopts.h                 legacy lwIP NO_SYS poll configuration
+scripts/                   fetch_freebsd.sh; WASM dist builder/patch; UF2 helper; final SSH tests
 
-src/                       legacy prototype sources and M6 raw bridge:
-                           main.c, main_m5.c, main_m6.c, rawbridge.c/.h, fs, shell,
-                           net, wifi, ssh (legacy core-1 stack), ssh_host_key.h
-sys/arm/rp2350/            legacy Pico SDK platform glue
-compat/                    minimal FreeBSD headers for legacy libkern build
-vendor/freebsd/            FreeBSD 15.2-RELEASE sys/libkern subset (unmodified)
+src/                       core-1 raw bridge: main_m6.c, rawbridge.c/.h,
+                           rawbridge_abi.h, heap.c; SSH host-key fixture
+                           (ssh_host_key.h)
 ```
 
 ## Remaining limitations
 
-- No MMU/MPU: flat userland runs privileged and shares the kernel address
-  space; syscall pointers are trusted. SysTick/PendSV provide hardware ticks
-  and a reschedule hook, but kernel threads still switch cooperatively.
-- No full `vfs_subr.c`/`namei`/namecache, no `vfork`/`execve` loader yet; the
-  flat userland blob is loaded at boot.
+- No MMU: userland runs unprivileged with PSP/MPU stack isolation and
+  kernel-pointer validation, but all processes share one flat address space
+  (code/args mapped read-only or shared, `fork` copies the user stack,
+  `vfork` emulates parent blocking). Kernel threads still switch cooperatively;
+  unprivileged userland threads are timer-preempted via SysTick/PendSV.
+- No full `vfs_subr.c`/`namei`; the port uses a small VFS name cache over
+  `VOP_LOOKUP` and a focused FreeBSD `sysent` syscall subset.
 - Ramfs is static/in-memory (18 inodes, 1 KiB per file); no general
   flash-backed filesystem yet. A small ROM `flash_op`-backed key store does
   persist `/etc/authorized_keys` and the SSH host key across boots in two
@@ -272,7 +252,6 @@ vendor/freebsd/            FreeBSD 15.2-RELEASE sys/libkern subset (unmodified)
 - M6b/M7 networking still uses the minimal port Ethernet/ARP/route edge rather
   than full FreeBSD `sys/net/if.c`, `if_ethersubr`, LLTABLE and route code;
   DHCP is implemented in `m7_dhcp.c` over real FreeBSD UDP sockets.
-- Real-hardware USB CDC console on the FreeBSD core and picobin/UF2 packaging
-  for the final image are not implemented; the simulator loads the ELF
-  directly. The legacy prototype still produces `pico2bsd.uf2` under
-  `build/legacy/`.
+- Real-hardware USB CDC console on the FreeBSD core is not implemented; the
+  simulator loads the ELF directly and `task uf2` wraps the merged ELF with
+  `picotool`.

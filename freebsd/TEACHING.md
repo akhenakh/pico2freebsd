@@ -44,8 +44,7 @@ source; the external 15.2-RELEASE tree itself is never edited.
   ELF32 loader for `/bin/*` with `argv`/`envp`, `fork`/`wait4` stack/context
   copy, per-process fd tables, PMSAv8 MPU user-region setup, user pointer
   validation (`copyin`-style `EFAULT`), and the unprivileged PSP userland
-  harness. M5 keeps its legacy privileged flat path.
-- `m5_net.c`: legacy dual-core mailbox glue.
+  harness.
 - `m6_net.c`, `m6_stubs.c`: loopback `ifnet`/FIB4/netisr/checksum/tunable glue
   around the imported `netinet` stack.
 - `m6b_bridge.c`: minimal `et0` Ethernet/ARP cache/nexthop edge, core-1 raw

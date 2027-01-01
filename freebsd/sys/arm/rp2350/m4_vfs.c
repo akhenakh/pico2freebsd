@@ -60,26 +60,17 @@ strrchr(const char *s, int c)
 extern int rp_kthread_fork_prepare(struct thread *child, struct thread *parent,
     uintptr_t parent_user_sp, void *resume_data, uintptr_t *child_user_sp);
 extern void rp_kthread_schedule(struct thread *td);
-#ifndef RP2350_M5_NET
 extern int rp_kthread_fork_prepare_psp(struct thread *child, void *resume_data);
-#endif
 
 extern char rp_user_blob_start[], rp_user_blob_end[];
 extern char rp_hello_blob_start[], rp_hello_blob_end[];
 
 #define	RP_USER_ADDR	0x20078000u
-#ifndef RP2350_M5_NET
 #define	RP_SIG_RESTORER_ADDR	(RP_USER_ADDR + 0x1f80u)
 static const uint8_t rp_sig_restorer[] = {
 	0x68, 0x46, 0x40, 0xf2, 0xa1, 0x17, 0x00, 0xdf, 0xfe, 0xe7
 };
-#endif
-#ifdef RP2350_M5_NET
-/* Keep the legacy M5 0x20048000 image's SRAM budget intact. */
-#define	RP_RAMFS_INODES	12
-#else
 #define	RP_RAMFS_INODES	18
-#endif
 #define	RP_RAMFS_DATA	1024
 #define	RP_MAXFD	16
 
@@ -181,12 +172,7 @@ enum rp_proc_state {
 	RP_PS_EXITED,
 };
 
-#ifdef RP2350_M5_NET
-#define	RP_MAXPROC	2
-#else
 #define	RP_MAXPROC	4
-#endif
-#ifndef RP2350_M5_NET
 #define	RP_USER_STACK_SIZE	2048
 static uint8_t rp_user_stacks[RP_MAXPROC - 1][RP_USER_STACK_SIZE]
     __attribute__((aligned(RP_USER_STACK_SIZE)));
@@ -309,14 +295,6 @@ rp_user_str_ok(const char *s)
 	}
 	return (false);
 }
-#else
-static inline bool rp_user_range_ok(uintptr_t addr __unused, size_t len __unused) { return (true); }
-static inline bool rp_user_writable_ok(uintptr_t addr __unused, size_t len __unused) { return (true); }
-static inline bool rp_user_str_ok(const char *s __unused) { return (true); }
-static inline void rp_mpu_disable(void) {}
-static inline void rp_mpu_enable(void) {}
-void rp_mpu_switch_thread(struct thread *td __unused) {}
-#endif
 
 struct rp_proc {
 	int used;
@@ -326,7 +304,6 @@ struct rp_proc {
 	int exit_status;
 	volatile uint32_t sigpending;
 	uint32_t sigmask;
-#ifndef RP2350_M5_NET
 	struct {
 		uint32_t handler;
 		uint32_t flags;
@@ -335,7 +312,6 @@ struct rp_proc {
 	int vfork_wait;
 	uint8_t *ustack;
 	size_t ustack_size;
-#endif
 	struct rp_file files[RP_MAXFD];
 	struct rp_fork_resume resume;
 };
@@ -365,12 +341,10 @@ rp_proc_of_thread(struct thread *td)
 					rp_procs[i].ppid = 0;
 					rp_procs[i].state =
 					    RP_PS_RUNNING;
-#ifndef RP2350_M5_NET
 					rp_procs[i].ustack =
 					    rp_user_stacks[i - 1];
 					rp_procs[i].ustack_size =
 					    RP_USER_STACK_SIZE;
-#endif
 					rp_main_proc = &rp_procs[i];
 					return (&rp_procs[i]);
 				}
@@ -386,7 +360,6 @@ rp_files_current(void)
 	return (rp_proc_of_thread(curthread)->files);
 }
 
-#ifndef RP2350_M5_NET
 /* Called by cpu_switch before switching to a new thread. */
 void
 rp_mpu_switch_thread(struct thread *td)
@@ -399,7 +372,6 @@ rp_mpu_switch_thread(struct thread *td)
 	if (p != &rp_procs[0] && p->ustack != NULL)
 		rp_mpu_set_user_stack((uintptr_t)p->ustack);
 }
-#endif
 
 
 static bool
@@ -1373,10 +1345,8 @@ rp_execve_flat(const char *path, char *const *argv, char *const *envp)
 		    (uint32_t)(area + rp_exec_envoff[i]);
 	}
 	((uint32_t *)(uintptr_t)rp_exec_envp)[rp_exec_envc] = 0;
-#ifndef RP2350_M5_NET
 	memcpy((void *)RP_SIG_RESTORER_ADDR, rp_sig_restorer,
 	    sizeof(rp_sig_restorer));
-#endif
 	__asm __volatile("dsb\n\tisb" : : : "memory");
 	rp_mpu_enable();
 	rp_exec_pending = entry | 1u;
@@ -1506,11 +1476,7 @@ rp_sig_next(struct rp_proc *p, int include_masked)
 		return (0);
 	killb = rp_sig_bit(9);	/* SIGKILL cannot be blocked */
 	pend = p->sigpending & (include_masked ? ~0u :
-#ifndef RP2350_M5_NET
 	    (~p->sigmask)
-#else
-	    ~0u
-#endif
 	    );
 	pend |= p->sigpending & killb;
 	for (i = 1; i <= 31; i++) {
@@ -1526,7 +1492,6 @@ rp_sig_is_ignored(int sig)
 	return (sig == 20 || sig == 19 || sig == 16 || sig == 28);
 }
 
-#ifndef RP2350_M5_NET
 struct rp_sigframe {
 	uint32_t magic;
 	uint32_t orig_sp;
@@ -1617,7 +1582,6 @@ rp_deliver_signal(uint32_t *saved, uint32_t *hw)
 		return (1);
 	}
 }
-#endif
 
 static void
 rp_proc_terminate(struct thread *td, int sig)
@@ -1678,7 +1642,6 @@ rp_kill_sys(struct thread *td, void *uap)
 	return (0);
 }
 
-#ifndef RP2350_M5_NET
 static int
 rp_sigaction_sys(struct thread *td, void *uap)
 {
@@ -1782,11 +1745,6 @@ rp_sigreturn_sys(struct thread *td, void *uap)
 	rp_sigreturn_active = 1;
 	return (0);
 }
-#else
-static int rp_sigaction_sys(struct thread *td __unused, void *uap __unused) { return (ENOSYS); }
-static int rp_sigprocmask_sys(struct thread *td __unused, void *uap __unused) { return (ENOSYS); }
-static int rp_sigreturn_sys(struct thread *td __unused, void *uap __unused) { return (ENOSYS); }
-#endif
 
 static int
 rp_exit_sys(struct thread *td, void *uap)
@@ -1806,14 +1764,9 @@ rp_exit_sys(struct thread *td, void *uap)
 		printf("rp2350: userland exit(%d)\n", code);
 		if (code == 0)
 			printf("rp2350: VFS/ramfs/syscall/userland self-test passed\n");
-#ifdef RP2350_M5_NET
-		rp_exit_pending = 1;
-		return (0);
-#else
 		/* Unprivileged userland cannot return to a kernel exit stub. */
 		for (;;)
 			tsleep(&rp_wait_chan, PNOLOCK, "uexit", 0);
-#endif
 	} else {
 		printf("rp2350: child pid=%d exit(%d)\n",
 		    td->td_proc != NULL ? td->td_proc->p_pid : -1, code);
@@ -1853,13 +1806,9 @@ rp_fork_do(struct thread *td, int is_vfork)
 		return (EAGAIN);
 	if (saved == NULL)
 		return (EINVAL);
-#ifndef RP2350_M5_NET
 	if (rp_svc_hw == NULL)
 		return (EINVAL);
 	hw = rp_svc_hw;
-#else
-	hw = saved + 9;
-#endif
 	error = kproc_kthread_add(rp_m4_fork_placeholder, NULL, &newp,
 	    &newtd, RFSTOPPED, 0, "fork", "m4fork");
 	if (error != 0)
@@ -1889,7 +1838,6 @@ rp_fork_do(struct thread *td, int is_vfork)
 	cp->resume.r9 = saved[5];
 	cp->resume.r10 = saved[6];
 	cp->resume.r11 = saved[7];
-#ifndef RP2350_M5_NET
 	cp->ustack = rp_user_stacks[i - 1];
 	cp->ustack_size = RP_USER_STACK_SIZE;
 	parent_user_sp = (uintptr_t)hw + 32 +
@@ -1913,28 +1861,14 @@ rp_fork_do(struct thread *td, int is_vfork)
 		cp->used = 0;
 		return (ENOMEM);
 	}
-#else
-	parent_user_sp = (uintptr_t)(saved + 17) +
-	    ((hw[7] & 0x200) != 0 ? 4 : 0);
-	if (rp_kthread_fork_prepare(newtd, td, parent_user_sp,
-	    &cp->resume, &child_user_sp) != 0) {
-		cp->used = 0;
-		return (ENOMEM);
-	}
-	cp->resume.sp = (uint32_t)child_user_sp;
-#endif
-#ifndef RP2350_M5_NET
 	if (is_vfork)
 		cp->vfork_wait = 1;
-#endif
 	rp_kthread_schedule(newtd);
-#ifndef RP2350_M5_NET
 	if (is_vfork) {
 		while (cp->used && cp->state != RP_PS_EXITED &&
 		    cp->vfork_wait)
 			tsleep(&rp_wait_chan, PNOLOCK, "vfork", 0);
 	}
-#endif
 	td->td_retval[0] = cp->pid;
 	return (0);
 }
@@ -1948,11 +1882,7 @@ rp_fork_sys(struct thread *td, void *uap __unused)
 static int
 rp_vfork_sys(struct thread *td, void *uap __unused)
 {
-#ifndef RP2350_M5_NET
 	return (rp_fork_do(td, 1));
-#else
-	return (rp_fork_do(td, 0));
-#endif
 }
 
 static int
@@ -2131,7 +2061,6 @@ rp_execve_sys(struct thread *td __unused, void *uap)
 	    (char *const *)(uintptr_t)a->a[2]);
 	if (error != 0)
 		return (-error);
-#ifndef RP2350_M5_NET
 	{
 		struct rp_proc *p = rp_proc_of_thread(td);
 		if (p != &rp_procs[0] && p->vfork_wait) {
@@ -2139,7 +2068,6 @@ rp_execve_sys(struct thread *td __unused, void *uap)
 			wakeup(&rp_wait_chan);
 		}
 	}
-#endif
 	td->td_retval[0] = 0;
 	return (0);
 }
@@ -2283,7 +2211,6 @@ rp_svc_dispatch(uint32_t *saved, uint32_t *hw)
 		se = &rp_sysentvec.sv_table[nr];
 		error = se->sy_call(curthread, &args);
 	}
-#ifndef RP2350_M5_NET
 	if (rp_sigreturn_active) {
 		uintptr_t base;
 		uint32_t pad;
@@ -2300,7 +2227,6 @@ rp_svc_dispatch(uint32_t *saved, uint32_t *hw)
 		rp_svc_hw = NULL;
 		return;
 	}
-#endif
 	rp_svc_saved = NULL;
 	rp_svc_hw = NULL;
 	rp_trace_record(nr, error, error != 0 ? 0 :
@@ -2332,9 +2258,7 @@ rp_svc_dispatch(uint32_t *saved, uint32_t *hw)
 		hw[1] = 0;
 		hw[7] &= ~0x20000000u;
 	}
-#ifndef RP2350_M5_NET
 	rp_deliver_signal(saved, hw);
-#endif
 }
 
 static void
@@ -2350,7 +2274,6 @@ rp_m4_user_thread(void *arg __unused)
 	void (*entry)(void) = (void (*)(void))(RP_USER_ADDR | 1u);
 
 	printf("rp2350: entering userland at 0x%x\n", RP_USER_ADDR);
-#ifndef RP2350_M5_NET
 	{
 		extern void rp_user_enter(uint32_t entry, uint32_t stack_top);
 		struct rp_proc *p = rp_proc_of_thread(curthread);
@@ -2363,9 +2286,6 @@ rp_m4_user_thread(void *arg __unused)
 		rp_mpu_set_user_stack((uintptr_t)p->ustack);
 		rp_user_enter((uint32_t)(uintptr_t)entry, (uint32_t)top);
 	}
-#else
-	entry();
-#endif
 	if (!rp_user_done)
 		printf("rp2350: userland returned without exit\n");
 	else if (rp_user_exit_code != 0)
@@ -2385,10 +2305,8 @@ rp_m4_init(void *dummy __unused)
 		panic("M4: userland blob too large: %lu", (u_long)len);
 	memset((void *)RP_USER_ADDR, 0, 0x3000);
 	memcpy((void *)RP_USER_ADDR, rp_user_blob_start, len);
-#ifndef RP2350_M5_NET
 	memcpy((void *)RP_SIG_RESTORER_ADDR, rp_sig_restorer,
 	    sizeof(rp_sig_restorer));
-#endif
 	__asm __volatile("dsb\n\tisb" : : : "memory");
 	printf("rp2350: loaded %lu-byte userland image\n", (u_long)len);
 }

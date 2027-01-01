@@ -557,7 +557,6 @@ rp_m6b_stats_dump(char *out, size_t cap)
 
 	if (cap == 0)
 		return (0);
-#ifndef RP2350_M5_NET
 	{
 		extern counter_u64_t ipstat[], tcpstat[], udpstat[];
 		ipsp = &ipstat[offsetof(struct ipstat, ips_total) /
@@ -573,7 +572,6 @@ rp_m6b_stats_dump(char *out, size_t cap)
 		if (*udpsp != 0)
 			udps = counter_u64_fetch(*udpsp);
 	}
-#endif
 	n = snprintf(out, cap,
 	    "et0: in=%u out=%u tx_drop=%u rx_drop=%u link=%s\n"
 	    "ip %u.%u.%u.%u/24 gw %u.%u.%u.%u dns %u.%u.%u.%u dhcp=%s\n"

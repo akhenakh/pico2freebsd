@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  *
  * mbedTLS configuration for the FreeBSD/RP2350 kernel SSH server.
- * Same crypto profile as the M5 SSH server, but mbedTLS allocations go
+ * Kernel SSH crypto profile; mbedTLS allocations go
  * through the FreeBSD kernel allocator.
  */
 #ifndef PICO2BSD_RP2350_MBEDTLS_CONFIG_H

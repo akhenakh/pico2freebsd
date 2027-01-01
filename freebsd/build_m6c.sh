@@ -36,6 +36,6 @@ fi
 printf '#define RP_M6B_RAW_ADDR 0x%s\n' "$rb" > "$gen/m6b_raw_addrs.h"
 
 ROOT_PASSWORD="${ROOT_PASSWORD:-freebsd}" M6C_NET=1 "$here/build.sh"
-python3 "$here/merge_m5.py" "$pico_elf" "$bdir/freebsd-rp2350-m6c.elf" \
+python3 "$here/merge_image.py" "$pico_elf" "$bdir/freebsd-rp2350-m6c.elf" \
 	"$bdir/freebsd-m6c.elf"
 ls -l "$bdir/freebsd-m6c.elf"

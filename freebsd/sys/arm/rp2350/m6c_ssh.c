@@ -5,7 +5,7 @@
  * speaking over the real FreeBSD socket/TCP stack on the M6b raw CYW43439
  * Ethernet bridge.
  *
- * Algorithms match the M5 SSH server:
+ * Kernel SSH-2 algorithm profile:
  *   kex:      curve25519-sha256 (RFC 8731)
  *   host key: RSA-2048, rsa-sha2-256 / rsa-sha2-512
  *   cipher:   aes128-ctr

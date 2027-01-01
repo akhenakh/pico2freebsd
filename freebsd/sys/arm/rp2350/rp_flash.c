@@ -27,7 +27,6 @@ typedef uint32_t (*rp_rom_lookup_fn)(uint32_t code, uint32_t mask);
 typedef int (*rp_flash_op_fn)(uint32_t flags, uint32_t addr,
     uint32_t size, uint8_t *buf);
 
-#ifndef RP2350_M5_NET
 static uint32_t
 rp_rom_lookup(uint32_t code)
 {
@@ -49,12 +48,10 @@ rp_flash_op(uint32_t op, uint32_t addr, uint32_t size, uint8_t *buf)
 	/* flags: storage address space, secure level 1, op in bits 18:16 */
 	return (fn((1u << 8) | (op << 16), addr, size, buf));
 }
-#endif
 
 const void *
 rp_flash_key_ptr(unsigned slot, size_t *lenp)
 {
-#ifndef RP2350_M5_NET
 	const volatile struct rp_flash_hdr *hdr;
 	const uint8_t *data;
 	size_t len;
@@ -73,16 +70,11 @@ rp_flash_key_ptr(unsigned slot, size_t *lenp)
 	if (lenp != NULL)
 		*lenp = len;
 	return (data);
-#else
-	(void)slot; (void)lenp;
-	return (NULL);
-#endif
 }
 
 int
 rp_flash_key_save(unsigned slot, const void *data, size_t len)
 {
-#ifndef RP2350_M5_NET
 	uint8_t chunk[256];
 	const uint8_t *src = data;
 	uint32_t offset;
@@ -115,8 +107,4 @@ rp_flash_key_save(unsigned slot, const void *data, size_t len)
 			return (-1);
 	}
 	return (0);
-#else
-	(void)slot; (void)data; (void)len;
-	return (-1);
-#endif
 }

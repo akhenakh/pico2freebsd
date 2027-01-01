@@ -8,8 +8,8 @@
 > glue, or simplified teaching implementations.
 
 This directory holds the **real FreeBSD 15.2 kernel port** for the RP2350
-Cortex-M33, kept alongside the existing Pico2BSD network/SSH prototype so the
-working board image remains available as a test oracle.
+Cortex-M33. The built image is the project's primary firmware for Pico 2 W and
+Waveshare RP2350B-Plus-W.
 
 ## Milestones
 
@@ -76,35 +76,10 @@ working board image remains available as a test oracle.
   - Full FreeBSD `vfs_subr.c`/namecache/exec plumbing is not imported yet;
     the port VFS core resolves paths directly over `VOP_LOOKUP` and executes
     the flat image in privileged thread mode (no MMU/MPU isolation).
-- **M5 — DONE:** dual-core FreeBSD core 0 + Pico SDK network core 1.
-  - `src/main_m5.c` / `src/m5_heap.c` add a `pico2bsd_net` CMake target: Pico
-    SDK runtime on core 0 launches the existing CYW43439 + lwIP + SSH core-1
-    stack (`src/wifi.c`, `src/net.c`, `src/ssh.c`, `src/netcmd.c`), then jumps
-    to the FreeBSD kernel linked at flash `0x10100000` / SRAM `0x20048000`.
-  - Shared SRAM mailbox addresses (`mb_shell_req`, `mb_net_req`, `net_pub`)
-    are extracted from `pico2bsd_net.elf` at build time into
-    `build/generated/m5_mailbox_addrs.h`; `sys/arm/rp2350/m5_net.c` runs on
-    FreeBSD core 0, executes SSH shell RPC commands (`uname`, `cat`, `ls`,
-    `pwd`, `echo`, ...), and forwards network commands (`ifconfig`, `wifi`,
-    `dhcp`, `ping`, `fetch`) to core 1 over `mb_net_req`. No network stack is
-    linked into the FreeBSD core (`CONFIG_NET` stays off).
-  - `freebsd/merge_m5.py` merges the Pico SDK ELF segments and the high-flash
-    FreeBSD ELF segments into `build/freebsd-m5.elf` for the simulator.
-  - Memory split: Pico SDK core1 `.data`/`.bss` 0x20000000-0x20026000, its
-    newlib heap bounded by a strong `_sbrk` at 0x20046000; FreeBSD kernel
-    data/bss/VM starts at 0x20048000; flat userland is loaded at 0x20078000;
-    FreeBSD stack is 0x2007b000-0x2007f000. Core 1's `sleep_ms` is wrapped to
-    a busy wait because the Pico alarm IRQ pool belongs to core 0 (now FreeBSD).
-  - `./freebsd/test_m5.sh` boots the combined image on `rp2350sim` with the
-    `pico2bsd` board (CYW43439 + host TCP forward), waits for the mailbox
-    service, then verifies SSH exec of `uname -a; cat /hello.txt; ls; ifconfig`
-    returns FreeBSD/ramfs output and core-1 Wi-Fi/DHCP status.
 - **M6a — DONE:** real FreeBSD mbuf/socket/netinet stack on loopback (lo0).
-  - The M5 dual-core image remains unchanged. M6a is a separate standalone
-    core-0 image (`M6_NET=1 ./freebsd/build.sh` ->
+  - M6a is a standalone core-0 image (`M6_NET=1 ./freebsd/build.sh` ->
     `build/freebsd-rp2350-m6.elf`) linked at full SRAM `0x20000000` with a
-    `0x7f000` RAM aperture, so loopback networking does not disturb M5's
-    `0x20048000` split; flat userland still loads at `0x20078000`.
+    `0x7f000` RAM aperture; flat userland still loads at `0x20078000`.
   - Imported and compiled mostly unmodified from FreeBSD 15.2:
     `sys/kern/{uipc_mbuf,uipc_mbuf2,uipc_sockbuf,uipc_socket,uipc_domain,kern_mbuf,subr_epoch,subr_hash,subr_unit}.c`,
     `sys/libkern/{jenkins_hash,strcat,strnlen,inet_ntoa}.c`,
@@ -156,21 +131,19 @@ working board image remains available as a test oracle.
     `HEAP_LIMIT=0x20008000`; the FreeBSD M6b kernel starts at `0x20008000`
     (`0x77000` aperture, userland still at `0x20078000`, stack
     `0x2007b000-0x2007f000`, 78 free VM pages after the M6c tunable/stack
-    changes below).  The M3 kthread pool has 8 threads with 4 KiB stacks;
-    M5's `0x20048000` split is unchanged.
+    changes below).  The M3 kthread pool has 8 threads with 4 KiB stacks.
   - Full FreeBSD `if_ethersubr`/`netinet/if_ether`/LLTABLE/route are still
     replaced by the minimal `m6b_bridge.c` edge; IPv4 is statically
     configured (no DHCP client yet), and core 1 has no SSH.
 - **M6c — DONE:** SSH-2 server inside the FreeBSD kernel on core 0.
-  - `sys/arm/rp2350/m6c_ssh.c` ports the M5 SSH-2 protocol/crypto server
-    (Curve25519-SHA256, RSA-2048 host key, AES-128-CTR, HMAC-SHA2-256,
-    password auth) to the FreeBSD socket API: `socreate`/`sobind`/`solisten`/
+  - `sys/arm/rp2350/m6c_ssh.c` implements the kernel SSH-2 protocol/crypto
+    server (Curve25519-SHA256, RSA-2048 host key, AES-128-CTR, HMAC-SHA2-256,
+    password auth) on the FreeBSD socket API: `socreate`/`sobind`/`solisten`/
     `solisten_dequeue`/`sosend`/`soreceive` over the real FreeBSD TCP stack
     and the M6b `et0` raw-Ethernet bridge.  It listens on `10.0.2.15:22`.
   - mbedTLS is compiled into the FreeBSD kernel with kernel allocator/platform
     hooks (`rp2350_mbedtls_config.h`, `freebsd/include/mbedtls-compat/`),
-    AES ROM tables, and reduced mbedTLS kernel context/buffers.  The M5 core-1
-    lwIP/SSH path is untouched and remains available as the legacy image.
+    AES ROM tables, and reduced mbedTLS kernel context/buffers.
   - The SSH shell executes local commands on core 0 against the FreeBSD ramfs
     (`uname`, `cat`, `ls`, `pwd`, `echo`, `whoami`, `ifconfig`, `help`) and
     supports interactive sessions.  Waiting loops yield via `kern_yield()`
@@ -183,7 +156,7 @@ working board image remains available as a test oracle.
     M6c boot selftests still run M1–M6b; `./freebsd/test_m6c.sh` asserts them
     plus OpenSSH exec and interactive sessions over the simulator's
     `127.0.0.1:2222 -> 10.0.2.15:22` forward (`M6c OK`).
-- **M7c — DONE (timer tick + SSH key auth):** M7c hardening underway.
+- **M7c — DONE (timer tick + SSH key auth):**
   - Cortex-M33 SysTick now ticks at 100 Hz from the vector table and pends
     PendSV every tick as a deferred reschedule hook (`rp2350_systick_isr`/
     `rp2350_pendsv_isr`); `rp2350_poll_time` consumes hardware tick counts for
@@ -232,13 +205,7 @@ working board image remains available as a test oracle.
     is an identical copy).  The M6d boot/SSH log tag is `M6d`.
   - Top-level `./build.sh` now builds this final image and aliases it as
     `build/pico2bsd.elf`; `./run.sh` boots it to sshd-ready and
-    `task build/run/test/ui` target it.  The original Pico2BSD core-1
-    lwIP/SSH prototype is archived behind `task legacy:build/run/test/ui`
-    (`build_legacy.sh`, `run_legacy.sh`, `scripts/test_net.py`).
-  - The M5 lwIP/SSH core-1 image remains buildable and regression-tested as
-    the legacy target (`build_m5.sh`, `run_m5.sh`, `test_m5.sh`,
-    `freebsd:m5:*`), but the FreeBSD-core M6d/M7 image is the primary
-    network/SSH deliverable.
+    `task build/run/test/ui` target it.
 - **M8 — DONE (teaching/fidelity pass):** real syscall table, ELF loader,
   processes/fork/wait, device vnodes, clock/preemption accounting, and
   observability tooling.
@@ -271,8 +238,7 @@ working board image remains available as a test oracle.
     The source map and lab exercises are in `freebsd/TEACHING.md`.
 
 - **M9 — DONE (kernel/user boundary and fidelity):**
-  - Non-M5 builds now run userland unprivileged (`CONTROL.nPRIV=1`) on a
-    dedicated PSP stack; each user process has a 2 KiB PSP stack region and
+  - Userland runs unprivileged (`CONTROL.nPRIV=1`) on a dedicated PSP stack; each user process has a 2 KiB PSP stack region and
     the SVC handler reads the hardware frame from PSP while keeping kernel
     frames on MSP.
   - Cortex-M33 PMSAv8 MPU regions restrict unprivileged access to the user
@@ -309,40 +275,33 @@ working board image remains available as a test oracle.
     persisted and reloaded on subsequent boots; rp2350sim `-flash` verifies
     writes=7 on first boot and writes=0 on reload. The host key material is
     still the demo key on first boot (per-device generation remains future).
-  - The legacy M5 build keeps its old privileged flat path and tight
-    `0x20048000` memory split. Still no MMU/per-process page tables (MPU
-    isolation is per-stack over a shared flat image; `vfork` copies the stack
-    and only emulates parent blocking), no full FreeBSD
-    `if_ethersubr`/LLTABLE/route import, and no USB CDC console on the
-    FreeBSD core.
+  - Still no MMU/per-process page tables (MPU isolation is per-stack over a
+    shared flat image; `vfork` copies the stack and only emulates parent
+    blocking), no full FreeBSD `if_ethersubr`/LLTABLE/route import, and no USB
+    CDC console on the FreeBSD core.
 
 ## Current limitations
 
-- No MMU/MPU: flat userland runs privileged and shares the kernel address
-  space; syscall pointers are trusted.  SysTick/PendSV provide hardware ticks
-  and a deferred reschedule hook, but kernel threads still switch
-  cooperatively at safe points; preemptive kernel switching and unprivileged
-  MPU userland isolation remain future work.
-- No full `vfs_subr.c`/`namei` yet (the port has its own small VFS name
-  cache over `VOP_LOOKUP`), and no `vfork`/signals or per-process address
-  spaces: `fork` copies the active user stack and the port remains a single
-  flat address space. Ramfs is in-memory (18 inodes, 1 KiB per file) with no
-  flash-backed persistence.
-- Userland runs unprivileged under MPU/PSP, but there is no MMU/per-process
-  address space; userland timer preemption is PendSV-driven and kernel
-  threads still switch cooperatively at safe points.
+- No MMU: userland runs unprivileged under PSP/MPU with per-stack isolation
+  and kernel-pointer validation, but all processes share one flat address
+  space; `fork` copies the active user stack and `vfork` emulates parent
+  blocking. Unprivileged userland threads are timer-preempted via
+  SysTick/PendSV; kernel threads still switch cooperatively at safe points.
+- No full `vfs_subr.c`/`namei`; the port uses a small VFS name cache over
+  `VOP_LOOKUP`. Ramfs is in-memory (18 inodes, 1 KiB per file); `/etc/authorized_keys`
+  and the SSH host key persist in two reserved flash sectors.
 - The SSH host key is still the demo RSA key in `src/ssh_host_key.h` on first
-  boot; it and `/etc/authorized_keys` are persisted in flash and reloaded on
-  later boots. Per-device key generation and a user-facing provisioning tool
-  remain future work.
+  boot; it and `/etc/authorized_keys` are loaded from flash on later boots.
+  Per-device key generation and a user-facing provisioning tool remain future
+  work.
 - M6b/M7's FreeBSD network stack is a real mbuf/socket/netinet stack over a
   minimal port Ethernet/ARP/route edge, not full FreeBSD `sys/net/if.c`,
-  `if_ethersubr`, `netinet/if_ether`, LLTABLE or route code.  IPv4 is
+  `if_ethersubr`, `netinet/if_ether`, LLTABLE or route code. IPv4 is
   configured by the M7a DHCP client (bootstrap address is rewritten from the
   lease); on-link and default-gateway nexthops remain minimal port glue.
-- Real-hardware picobin/UF2 packaging and USB CDC console on the FreeBSD core
-  are not implemented; the simulator loads the ELF directly.  The legacy
-  prototype still produces `build/legacy/pico2bsd.uf2`.
+- Real-hardware USB CDC console on the FreeBSD core is not implemented; the
+  simulator loads the ELF directly and `task uf2` wraps the merged ELF with
+  `picotool`.
 
 ## Build and run
 
@@ -356,10 +315,6 @@ Requires FreeBSD 15.2 source. The build looks for it at:
 ./freebsd/build.sh      # -> build/freebsd-rp2350.elf (standalone M1-M4)
 ./freebsd/run.sh        # boot standalone on rp2350sim, UART0 console
 ./freebsd/test.sh       # build + assert M1-M4 selftests
-
-./freebsd/build_m5.sh   # Pico core1 stack + FreeBSD core0 -> build/freebsd-m5.elf
-./freebsd/run_m5.sh     # boot combined image with CYW43439 board
-./freebsd/test_m5.sh    # build + SSH/VFS/mailbox end-to-end test
 
 M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack -> build/freebsd-rp2350-m6.elf
 ./freebsd/run_m6.sh          # boot M6a on rp2350sim
@@ -378,9 +333,8 @@ M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack -> build/freebsd
 ./freebsd/test_m6d.sh        # build + assert final SSH/VFS/DHCP/key-auth/et0 test
 ```
 
-Top-level `./build.sh`, `./run.sh`, and `task build/run/test/ui` now use this
-final image; the old core-1 lwIP/SSH prototype is built with `task legacy:build`
-into `build/legacy/`.
+Top-level `./build.sh`, `./run.sh`, and `task build/run/test/ui` use this
+final image.
 
 ### Waveshare RP2350B-Plus-W
 
@@ -420,10 +374,10 @@ rp2350: Cortex-M33 machine dependent initialization complete
   clang-friendly headers and `int32_t` types; `arm-none-eabi-gcc`'s newlib
   `int32_t` is `long int` and conflicts with FreeBSD's `_types.h`).
 - Linker: `ld.lld` with `sys/arm/rp2350/linker.ld`, XIP flash at
-  `0x10000000` (standalone/M6a) or `0x10100000` (M5/M6b), SRAM at
-  `0x20048000` for M1-M5, `0x20000000` (length `0x7f000`) for standalone
-  M6a, or `0x20008000` (length `0x77000`, after raw CYW43439 core 1) for
-  M6b/M6c, 16 KiB stack at top. Loader uses ELF physical addresses, so `.data` is
+  `0x10000000` (standalone/M6a) or `0x10100000` (M6b/M6c/M6d), SRAM at
+  `0x20048000` for standalone M1-M4, `0x20000000` (length `0x7f000`) for
+  standalone M6a, or `0x20008000` (length `0x77000`, after raw CYW43439
+  core 1) for M6b/M6c/M6d, 16 KiB stack at top. Loader uses ELF physical addresses, so `.data` is
   linked with physical = virtual SRAM address.
   Link the Cortex-M33 `thumb/v8-m.main/nofp/libgcc.a` multilib, not the
   default ARM-state archive (which faults on M33).
@@ -446,7 +400,8 @@ rp2350: Cortex-M33 machine dependent initialization complete
   M8 syscall layer is a focused `sysent` subset with ELF32 exec, fork/wait4
   and per-process fds for single-address-space userland. See
   `freebsd/TEACHING.md` for the source map.
-- Interrupts/MPU are not used by the FreeBSD core; exceptions are limited to
-  SVCall for syscalls plus fault diagnostics.
-- ELF is loaded directly by rp2350sim; real-hardware picobin/boot2 wrapping is
-  not done yet.
+- The FreeBSD core uses SVCall for syscalls, SysTick/PendSV for timer ticks and
+  user preemption, and the Cortex-M33 MPU for unprivileged userland stack
+  isolation; there is no MMU.
+- ELF is loaded directly by rp2350sim; UF2 packaging is available through
+  `scripts/build_uf2.sh` (`task uf2`).

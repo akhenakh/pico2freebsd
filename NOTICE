@@ -1,16 +1,11 @@
 FreeBSD/RP2350 (Pico2BSD) -- third-party notices
 ===============================================
 
-FreeBSD 15.2-RELEASE sys/libkern (vendor/freebsd/sys/libkern/)
+FreeBSD 15.2-RELEASE kernel sources
   Copyright (c) 1992-2025 The FreeBSD Project and contributors.
   SPDX-License-Identifier: BSD-2-Clause / BSD-3-Clause per file.
-  The full FreeBSD compilation copyright notice is in
-  vendor/freebsd/COPYRIGHT. The files are unmodified sources compiled against
-  compat/sys/*.h with an fbsd_ symbol prefix to avoid newlib collisions.
-
-lwIP 2.2.1 (from the Pico SDK at $PICO_SDK_PATH/lib/lwip)
-  Copyright (c) Swedish Institute of Computer Science and contributors.
-  SPDX-License-Identifier: BSD-3-Clause.
+  Compiled from an external FreeBSD 15.2 source tree with the small port
+  patches in freebsd/patches/.
 
 Raspberry Pi Pico SDK 2.x (runtime, TinyUSB, PIO/DMA/GPIO helpers)
   Copyright (c) 2020-2025 Raspberry Pi (Trading) Ltd.

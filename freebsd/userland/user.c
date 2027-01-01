@@ -384,13 +384,10 @@ user_main(void)
 		sys_close(fd);
 		puts("userland: /dev/zero, /dev/null and /dev/console vnodes ok\n");
 	}
-#ifndef RP_M5_SMALL
 	if (sys_open((const char *)0x20000000, O_RDONLY, 0) != -14) {
 		puts("userland: copyin EFAULT check failed\n");
 		return (26);
 	}
-#endif
-#ifndef RP_M5_SMALL
 	{
 		struct u_sigaction act;
 		act.handler = signal_handler;
@@ -457,8 +454,6 @@ user_main(void)
 		}
 		puts("userland: fork/wait4 child exit status ok\n");
 	}
-#endif
-#ifndef RP_M5_SMALL
 	{
 		volatile long spin = 0;
 		for (long si = 0; si < 3000000; si++)
@@ -466,7 +461,6 @@ user_main(void)
 		if (spin == -1)
 			puts("unreachable\n");
 	}
-#endif
 	puts("userland: all syscalls ok, calling execve(/bin/hello)\n");
 	if (sys_getpid() <= 0 || sys_getuid() != 0) {
 		puts("userland: getpid/getuid failed\n");

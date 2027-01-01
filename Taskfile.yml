@@ -98,33 +98,6 @@ tasks:
     cmds:
       - ./freebsd/test_plusw.sh
 
-  legacy:build:
-    desc: Build the archived legacy core-1 lwIP/SSH prototype (build/legacy/)
-    cmds:
-      - ./build_legacy.sh
-
-  legacy:run:
-    desc: Boot archived legacy prototype to the pico2bsd shell prompt
-    deps: [legacy:build]
-    cmds:
-      - ./run_legacy.sh {{.CLI_ARGS}}
-
-  legacy:test:
-    desc: Run legacy prototype boot, Wi-Fi, DHCP, DNS, ping and HTTP checks
-    deps: [legacy:build]
-    cmds:
-      - python3 scripts/test_net.py --sim {{.SIM}} --fw {{.ROOT_DIR}}/build/legacy/pico2bsd.elf
-
-  legacy:ui:
-    desc: Run archived legacy prototype in rp2350sim-ui
-    deps: [legacy:build]
-    env:
-      RP2350SIM_BOARDS: '{{.BOARDS}}'
-    cmds:
-      - >-
-        {{.UI}} --board {{.BOARD}} --tab console --watch
-        {{.UI_FLAGS}} {{.ROOT_DIR}}/build/legacy/pico2bsd.elf
-
   boards:check:
     desc: Validate boards/pico2bsd.yaml with rp2350sim
     cmds:
@@ -158,22 +131,6 @@ tasks:
     desc: Build and assert the M1-M4 FreeBSD selftests on rp2350sim
     cmds:
       - ./freebsd/test.sh
-
-  freebsd:m5:build:
-    desc: Build the legacy M5 image (FreeBSD core0 + Pico SDK lwIP/SSH core1)
-    cmds:
-      - ./freebsd/build_m5.sh
-
-  freebsd:m5:run:
-    desc: Boot the M5 dual-core image on rp2350sim with CYW43439 board
-    deps: [freebsd:m5:build]
-    cmds:
-      - ./freebsd/run_m5.sh {{.CLI_ARGS}}
-
-  freebsd:m5:test:
-    desc: Build and run legacy M5 SSH/VFS/core1 mailbox end-to-end test
-    cmds:
-      - ./freebsd/test_m5.sh
 
   freebsd:m6:build:
     desc: Build the standalone M6a image with FreeBSD mbuf/socket/netinet lo0 stack

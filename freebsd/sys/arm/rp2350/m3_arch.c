@@ -296,17 +296,9 @@ struct rp_kthread {
 	void *arg;
 } __attribute__((aligned(32)));
 
-#ifdef RP2350_M5_NET
-#define	RP_KTHREAD_MAX	6
-#else
 #define	RP_KTHREAD_MAX	9
-#endif
 static struct rp_kthread rp_kthreads[RP_KTHREAD_MAX] __attribute__((aligned(32)));
-#ifdef RP2350_M5_NET
-#define	RP_KPROC_MAX	4
-#else
 #define	RP_KPROC_MAX	6
-#endif
 static struct proc rp_procs[RP_KPROC_MAX] __attribute__((aligned(16)));
 static struct pstats rp_pstats[RP_KPROC_MAX];
 static int rp_next_proc = 1;
@@ -370,7 +362,6 @@ rp_kthread_fork_prepare(struct thread *child, struct thread *parent,
 	return (0);
 }
 
-#ifndef RP2350_M5_NET
 /* Prepare a forked unprivileged child: its user stack was already copied by
  * m4_vfs into the child's PSP stack region; only the kernel switch context
  * is needed here. */
@@ -399,7 +390,6 @@ rp_kthread_fork_prepare_psp(struct thread *child, void *resume_data)
 	child->td_lastcpu = 0;
 	return (0);
 }
-#endif
 
 void
 rp_kthread_schedule(struct thread *td)

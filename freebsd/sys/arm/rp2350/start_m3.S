@@ -138,17 +138,6 @@ rp_user_enter:
 	.type SVC_Handler, %function
 	.thumb_func
 SVC_Handler:
-#ifdef RP2350_M5_NET
-	push	{r4-r11, lr}
-	sub	sp, sp, #4
-	add	r0, sp, #4
-	add	r1, r0, #36		/* hw frame follows saved regs on MSP */
-	bl	rp_svc_dispatch
-	add	sp, sp, #4
-	pop	{r4-r11, lr}
-	cpsie	i
-	bx	lr
-#else
 	push	{r4-r11, lr}		/* kernel stack (MSP) */
 	mov	r0, sp			/* saved r4-r11, lr */
 	mrs	r1, psp			/* user hardware frame */
@@ -156,7 +145,6 @@ SVC_Handler:
 	pop	{r4-r11, lr}
 	cpsie	i
 	bx	lr
-#endif
 	.size SVC_Handler, .-SVC_Handler
 
 /* M7c: Cortex-M33 SysTick hardware tick and PendSV reschedule hook. */

@@ -12,9 +12,7 @@ if [ "${M6C_NET:-0}" = 1 ]; then
 	M6B_NET=1
 fi
 suffix=${RP_BOARD_SUFFIX:-}
-if [ "${M5_NET:-0}" = 1 ]; then
-	elf="$root/build/freebsd-rp2350-m5$suffix.elf"
-elif [ "${M6_NET:-0}" = 1 ]; then
+if [ "${M6_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m6$suffix.elf"
 elif [ "${M6D_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m6d$suffix.elf"
@@ -82,11 +80,8 @@ done
 # Build the flat FreeBSD-ABI Thumb userland image loaded at 0x20078000.
 ul_flags=(--target=armv8m.main-none-eabi -mcpu=cortex-m33 -mthumb -mfloat-abi=soft
 	-ffreestanding -fno-builtin -nostdlib -O2 -fno-pic -fno-stack-protector)
-if [ "${M5_NET:-0}" = 1 ]; then
-	# Legacy M5 image keeps its tight 0x20048000 SRAM budget; skip the
-	# fork/wait4 userland test so no extra kthread/proc slot is needed.
-	ul_flags+=(-DRP_M5_SMALL)
-elif [ "${M6_NET:-0}" = 0 ] && [ "${M6B_NET:-0}" = 0 ] &&      [ "${M6C_NET:-0}" = 0 ]; then
+if [ "${M6_NET:-0}" = 0 ] && [ "${M6B_NET:-0}" = 0 ] && \
+    [ "${M6C_NET:-0}" = 0 ]; then
 	# Standalone M4 image has spare kthread slots: exercise vfork too.
 	ul_flags+=(-DRP_TEST_VFORK)
 fi
@@ -124,9 +119,6 @@ CFLAGS=(
 	-I"$out/obj"
 	-I"$SRC/sys" -I"$SRC/sys/arm/include" -I"$SRC/sys/contrib/ck/include"
 )
-if [ "${M5_NET:-0}" = 1 ]; then
-	CFLAGS+=(-DRP2350_M5_NET -I"$root/build/generated")
-fi
 if [ "${M6_NET:-0}" = 1 ]; then
 	# CK's ARM backend selects CP15 barriers for pre-ARMv7 targets; on
 	# Cortex-M33 use GCC/clang C11 atomics so CK emits dmb/ldrex instead.
@@ -195,9 +187,6 @@ cc "$out/obj/userland_blob.S" userland_blob
 cc "$here/sys/arm/rp2350/m4_vfs.c" m4_vfs
 cc "$here/sys/arm/rp2350/rp_flash.c" rp_flash
 cc "$here/sys/arm/rp2350/m3_arch.c" m3_arch
-if [ "${M5_NET:-0}" = 1 ]; then
-	cc "$here/sys/arm/rp2350/m5_net.c" m5_net
-fi
 if [ "${M6_NET:-0}" = 1 ] || [ "${M6B_NET:-0}" = 1 ]; then
 	cc "$here/sys/arm/rp2350/m6_net.c" m6_net
 	cc "$here/sys/arm/rp2350/m6_stubs.c" m6_stubs
@@ -242,13 +231,6 @@ if [ "${M6_NET:-0}" = 1 ] || [ "${M6B_NET:-0}" = 1 ]; then
 fi
 
 linker="$here/sys/arm/rp2350/linker.ld"
-if [ "${M5_NET:-0}" = 1 ]; then
-	# Keep the M5 combined image's 0x20048000 SRAM split intact.
-	sed -e 's/ORIGIN = 0x10000000/ORIGIN = 0x10100000/' \
-	    -e 's/ORIGIN = 0x20000000, LENGTH = 0x7f000/ORIGIN = 0x20048000, LENGTH = 0x37000/' \
-	    "$linker" > "$out/linker-m5.ld"
-	linker="$out/linker-m5.ld"
-fi
 if [ "${M6_NET:-0}" = 1 ]; then
 	# Standalone core-0 image: reuse the full SRAM below userland/stack.
 	sed -e 's/ORIGIN = 0x20048000/ORIGIN = 0x20000000/' \
