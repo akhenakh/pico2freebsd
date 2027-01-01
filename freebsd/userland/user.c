@@ -17,6 +17,7 @@ extern long user_syscall(long num, long a1, long a2, long a3, long a4);
 #define SYS_open		5
 #define SYS_close		6
 #define SYS_unlink		10
+#define SYS_mkdir		136
 #define SYS_getdirentries	554
 
 #define O_RDONLY	0x0000
@@ -66,6 +67,18 @@ sys_getdirentries(int fd, void *buf, usize n, long *basep)
 {
 	return (user_syscall(SYS_getdirentries, fd, (long)buf, (long)n,
 	    (long)basep));
+}
+
+static long
+sys_mkdir(const char *path)
+{
+	return (user_syscall(SYS_mkdir, (long)path, 0, 0, 0));
+}
+
+static long
+sys_unlink(const char *path)
+{
+	return (user_syscall(SYS_unlink, (long)path, 0, 0, 0));
 }
 
 static long
@@ -136,6 +149,43 @@ user_main(void)
 	sys_close(fd);
 	puts("userland: read back /created.txt: ");
 	putbuf(rbuf, n);
+
+	if (sys_mkdir("/etc") != 0) {
+		puts("userland: mkdir /etc failed\n");
+		return (10);
+	}
+	{
+		char big[768];
+		long i, wn;
+		for (i = 0; i < (long)sizeof(big); i++)
+			big[i] = (char)('A' + (i % 26));
+		fd = sys_open("/etc/motd", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+		if (fd < 0) {
+			puts("userland: create /etc/motd failed\n");
+			return (11);
+		}
+		wn = sys_write(fd, big, sizeof(big));
+		sys_close(fd);
+		if (wn != (long)sizeof(big)) {
+			puts("userland: large write failed\n");
+			return (12);
+		}
+		fd = sys_open("/etc/motd", O_RDONLY, 0);
+		wn = sys_read(fd, big, sizeof(big));
+		sys_close(fd);
+		if (wn != (long)sizeof(big) || big[0] != 'A' ||
+		    big[767] != (char)('A' + (767 % 26))) {
+			puts("userland: large readback mismatch\n");
+			return (13);
+		}
+		puts("userland: /etc/motd 768-byte ramfs file ok\n");
+		fd = sys_open("/etc/temp", O_CREAT | O_WRONLY, 0644);
+		if (fd < 0 || sys_close(fd) != 0 ||
+		    sys_unlink("/etc/temp") != 0) {
+			puts("userland: unlink /etc/temp failed\n");
+			return (14);
+		}
+	}
 
 	fd = sys_open("/", O_RDONLY | O_DIRECTORY, 0);
 	if (fd < 0) {

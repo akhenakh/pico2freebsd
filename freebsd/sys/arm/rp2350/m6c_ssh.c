@@ -212,6 +212,9 @@ extern uint32_t rp_m6b_get_dns(void);
 extern int rp_m6b_dhcp_configured(void);
 extern int rp_m4_read_file(const char *path, char *out, size_t cap);
 extern int rp_m4_list_dir(const char *path, char *out, size_t cap);
+extern int rp_m4_write_file(const char *path, const char *data, size_t len);
+extern int rp_m4_mkdir(const char *path);
+extern int rp_m4_unlink(const char *path);
 
 static struct socket *ssh_listen_so;
 static struct socket *ssh_so;
@@ -317,6 +320,11 @@ struct ssh_dyn {
 	char exec_out[SSH_OUT_MAX];
 	char shell_out[SSH_OUT_MAX];
 	char shell_line[SSH_SHELL_LINE_MAX];
+	char shell_one[SSH_CMD_MAX];
+	char shell_tmp[SSH_OUT_MAX];
+	char shell_data[512];
+	char shell_path[128];
+	char shell_line2[320];
 };
 static struct ssh_dyn *ssh_bufs;
 #define ssh_v_c (ssh_bufs->v_c)
@@ -1007,9 +1015,9 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		ssh_out_append(out, cap, &len,
 		    "core0=FreeBSD kernel+SSH core1=CYW43439 raw bridge (" RP_M6_LABEL ")\n");
 	} else if (strncmp(cmd, "cat ", 4) == 0) {
-		char path[128];
+		char *path = ssh_bufs->shell_path;
 		int n = rp_m4_read_file(cmd + 4, out, cap);
-		strlcpy(path, cmd + 4, sizeof(path));
+		strlcpy(path, cmd + 4, sizeof(ssh_bufs->shell_path));
 		if (n < 0) {
 			ssh_out_append(out, cap, &len, "cat: ");
 			ssh_out_append(out, cap, &len, path);
@@ -1018,27 +1026,81 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		} else {
 			len = (size_t)n;
 		}
-	} else if (strcmp(cmd, "ls") == 0 || strcmp(cmd, "ls /") == 0) {
-		int n = rp_m4_list_dir("/", out, cap);
-		if (n < 0)
-			ssh_out_append(out, cap, &len, "ls: failed\n");
-		else
+	} else if (strcmp(cmd, "ls") == 0 || strncmp(cmd, "ls ", 3) == 0) {
+		const char *path = strcmp(cmd, "ls") == 0 ? "/" : cmd + 3;
+		int n = rp_m4_list_dir(path, out, cap);
+		if (n < 0) {
+			ssh_out_append(out, cap, &len, "ls: ");
+			ssh_out_append(out, cap, &len, path);
+			ssh_out_append(out, cap, &len, ": No such file or directory\n");
+		} else {
 			len = (size_t)n;
+		}
 	} else if (strcmp(cmd, "pwd") == 0) {
 		ssh_out_append(out, cap, &len, "/\n");
 	} else if (strcmp(cmd, "whoami") == 0) {
 		ssh_out_append(out, cap, &len, "root\n");
 	} else if (strcmp(cmd, "help") == 0) {
 		ssh_out_append(out, cap, &len,
-		    "FreeBSD/RP2350 " RP_M6_LABEL " shell: uname, cat PATH, ls, pwd, echo, "
-		    "whoami, ifconfig\n");
+		    "FreeBSD/RP2350 " RP_M6_LABEL " shell: uname, cat PATH, ls [PATH], "
+		    "mkdir PATH, rm PATH, echo TEXT [> PATH], pwd, whoami, ifconfig\n");
+	} else if (strncmp(cmd, "mkdir ", 6) == 0) {
+		int rc = rp_m4_mkdir(cmd + 6);
+		if (rc != 0) {
+			ssh_out_append(out, cap, &len, "mkdir: failed\n");
+			*out_len = len;
+			return (1);
+		}
+	} else if (strncmp(cmd, "rm ", 3) == 0) {
+		int rc = rp_m4_unlink(cmd + 3);
+		if (rc != 0) {
+			ssh_out_append(out, cap, &len, "rm: ");
+			ssh_out_append(out, cap, &len, cmd + 3);
+			ssh_out_append(out, cap, &len, ": failed\n");
+			*out_len = len;
+			return (1);
+		}
 	} else if (strncmp(cmd, "echo ", 5) == 0) {
-		ssh_out_append(out, cap, &len, cmd + 5);
-		ssh_out_append(out, cap, &len, "\n");
+		const char *arg = cmd + 5;
+		const char *gt = strchr(arg, '>');
+		if (gt == NULL) {
+			ssh_out_append(out, cap, &len, arg);
+			ssh_out_append(out, cap, &len, "\n");
+		} else {
+			char *data = ssh_bufs->shell_data;
+			char *path = ssh_bufs->shell_path;
+			size_t dlen, plen;
+			const char *p = gt + 1;
+			const char *dend = gt;
+			int rc;
+			while (dend > arg && (dend[-1] == ' ' || dend[-1] == '\t'))
+				dend--;
+			dlen = (size_t)(dend - arg);
+			if (dlen >= sizeof(ssh_bufs->shell_data))
+				dlen = sizeof(ssh_bufs->shell_data) - 1;
+			memcpy(data, arg, dlen);
+			data[dlen] = '\n';
+			dlen++;
+			while (*p == ' ' || *p == '\t')
+				p++;
+			plen = strlen(p);
+			if (plen == 0 || plen >= sizeof(ssh_bufs->shell_path)) {
+				ssh_out_append(out, cap, &len, "echo: bad path\n");
+				*out_len = len;
+				return (1);
+			}
+			memcpy(path, p, plen + 1);
+			rc = rp_m4_write_file(path, data, dlen);
+			if (rc != 0) {
+				ssh_out_append(out, cap, &len, "echo: write failed\n");
+				*out_len = len;
+				return (1);
+			}
+		}
 	} else if (strcmp(cmd, "ifconfig") == 0 ||
 	    strcmp(cmd, "ifconfig et0") == 0) {
 		uint8_t mac[6];
-		char line[320];
+		char *line = ssh_bufs->shell_line2;
 		uint32_t ip, mask, gw, dns, bcast;
 		rp_m6b_get_mac(mac);
 		ip = rp_m6b_get_ip();
@@ -1046,7 +1108,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		gw = rp_m6b_get_gateway();
 		dns = rp_m6b_get_dns();
 		bcast = (ip & mask) | (mask ^ 0xffffffffu);
-		snprintf(line, sizeof(line),
+		snprintf(line, sizeof(ssh_bufs->shell_line2),
 		    "et0: flags=8843<UP,BROADCAST,RUNNING,MULTICAST> mtu 1500\n"
 		    "\tether %02x:%02x:%02x:%02x:%02x:%02x\n"
 		    "\tinet %u.%u.%u.%u netmask 0x%08x broadcast %u.%u.%u.%u\n"
@@ -1078,8 +1140,8 @@ static bool
 shell_rpc_exec(const char *cmd, char *out, size_t cap, size_t *out_len,
     int *rc_out)
 {
-	char one[SSH_CMD_MAX];
-	char tmp[SSH_OUT_MAX];
+	char *one = ssh_bufs->shell_one;
+	char *tmp = ssh_bufs->shell_tmp;
 	const char *cursor = cmd;
 	size_t total = 0;
 	int result = 0;
@@ -1093,8 +1155,8 @@ shell_rpc_exec(const char *cmd, char *out, size_t cap, size_t *out_len,
 		size_t one_len = 0;
 		int rc;
 
-		if (n >= sizeof(one))
-			n = sizeof(one) - 1;
+		if (n >= SSH_CMD_MAX)
+			n = SSH_CMD_MAX - 1;
 		memcpy(one, cursor, n);
 		one[n] = '\0';
 		{
@@ -1105,7 +1167,7 @@ shell_rpc_exec(const char *cmd, char *out, size_t cap, size_t *out_len,
 			while (cl > 0 && (c[cl - 1] == ' ' ||
 			    c[cl - 1] == '\t'))
 				c[--cl] = '\0';
-			rc = ssh_shell_one(c, tmp, sizeof(tmp), &one_len);
+			rc = ssh_shell_one(c, tmp, SSH_OUT_MAX, &one_len);
 		}
 		if (one_len > 0 && total + one_len + 1 < cap) {
 			memcpy(out + total, tmp, one_len);

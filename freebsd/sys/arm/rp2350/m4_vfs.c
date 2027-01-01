@@ -59,8 +59,8 @@ strrchr(const char *s, int c)
 extern char rp_user_blob_start[], rp_user_blob_end[];
 
 #define	RP_USER_ADDR	0x20078000u
-#define	RP_RAMFS_INODES	8
-#define	RP_RAMFS_DATA	512
+#define	RP_RAMFS_INODES	10
+#define	RP_RAMFS_DATA	1024
 #define	RP_MAXFD	16
 
 struct rp_inode {
@@ -505,9 +505,9 @@ rp_sys_open(const char *path, int flags, int mode)
 
 	error = rp_path_lookup(path, create, 0, wantdir, &vp, &created);
 	if (error != 0)
-		return (error);
+		return (-error);
 	if ((flags & O_EXCL) != 0 && created == 0 && create)
-		return (EEXIST);
+		return (-EEXIST);
 	if ((flags & O_TRUNC) != 0 && vp->v_type == VREG) {
 		ino = vp->v_data;
 		ino->size = 0;
@@ -516,7 +516,7 @@ rp_sys_open(const char *path, int flags, int mode)
 		if (!rp_files[fd].used)
 			break;
 	if (fd == RP_MAXFD)
-		return (EMFILE);
+		return (-EMFILE);
 	rp_files[fd].used = 1;
 	rp_files[fd].vp = vp;
 	rp_files[fd].flags = flags;
@@ -524,7 +524,7 @@ rp_sys_open(const char *path, int flags, int mode)
 	error = VOP_OPEN(vp, FREAD | FWRITE, NULL, curthread, NULL);
 	if (error != 0) {
 		rp_files[fd].used = 0;
-		return (error);
+		return (-error);
 	}
 	return (fd);
 }
@@ -541,12 +541,12 @@ rp_sys_read(int fd, void *buf, size_t n)
 	if (fd == 0)
 		return (0);
 	if (fd < 0 || fd >= RP_MAXFD || !rp_files[fd].used)
-		return (EBADF);
+		return (-EBADF);
 	f = &rp_files[fd];
 	rp_uio_init(&uio, &iov, buf, n, f->offset, UIO_READ);
 	error = VOP_READ(f->vp, &uio, 0, NULL);
 	if (error != 0)
-		return (error);
+		return (-error);
 	done = n - (size_t)uio.uio_resid;
 	f->offset = uio.uio_offset;
 	return ((int)done);
@@ -569,15 +569,15 @@ rp_sys_write(int fd, const void *buf, size_t n)
 		return ((int)n);
 	}
 	if (fd < 0 || fd >= RP_MAXFD || !rp_files[fd].used)
-		return (EBADF);
+		return (-EBADF);
 	f = &rp_files[fd];
 	if ((f->flags & O_ACCMODE) == O_RDONLY)
-		return (EBADF);
+		return (-EBADF);
 	rp_uio_init(&uio, &iov, (void *)(uintptr_t)buf, n, f->offset,
 	    UIO_WRITE);
 	error = VOP_WRITE(f->vp, &uio, 0, NULL);
 	if (error != 0)
-		return (error);
+		return (-error);
 	done = n - (size_t)uio.uio_resid;
 	f->offset = uio.uio_offset;
 	return ((int)done);
@@ -587,7 +587,7 @@ static int
 rp_sys_close(int fd)
 {
 	if (fd < 3 || fd >= RP_MAXFD || !rp_files[fd].used)
-		return (EBADF);
+		return (-EBADF);
 	VOP_CLOSE(rp_files[fd].vp, rp_files[fd].flags, NULL, curthread);
 	rp_files[fd].used = 0;
 	return (0);
@@ -603,12 +603,12 @@ rp_sys_getdirentries(int fd, void *buf, size_t n, int64_t *basep)
 	size_t done;
 
 	if (fd < 3 || fd >= RP_MAXFD || !rp_files[fd].used)
-		return (EBADF);
+		return (-EBADF);
 	f = &rp_files[fd];
 	rp_uio_init(&uio, &iov, buf, n, f->offset, UIO_READ);
 	error = VOP_READDIR(f->vp, &uio, NULL, &eofflag, NULL, NULL);
 	if (error != 0)
-		return (error);
+		return (-error);
 	done = n - (size_t)uio.uio_resid;
 	f->offset = uio.uio_offset;
 	if (basep != NULL)
@@ -638,7 +638,7 @@ rp_sys_unlink(const char *path, int mkdir)
 			strlcpy(parent_path, "/", sizeof(parent_path));
 		else {
 			if (plen >= sizeof(parent_path))
-				return (ENAMETOOLONG);
+				return (-ENAMETOOLONG);
 			memcpy(parent_path, path, plen);
 			parent_path[plen] = '\0';
 		}
@@ -646,21 +646,22 @@ rp_sys_unlink(const char *path, int mkdir)
 	}
 	error = rp_path_lookup(parent_path, 0, 0, 1, &vp, NULL);
 	if (error != 0)
-		return (error);
+		return (-error);
 	dino = vp->v_data;
 	error = rp_path_lookup(path, 0, 0, 0, &vp, NULL);
 	if (error != 0)
-		return (error);
+		return (-error);
 	ino = vp->v_data;
 	if (mkdir && ino->type != VDIR)
-		return (ENOTDIR);
+		return (-ENOTDIR);
 	if (!mkdir && ino->type == VDIR)
-		return (EISDIR);
+		return (-EISDIR);
 	nlen = strlen(name);
 	bzero(&cnp, sizeof(cnp));
 	cnp.cn_nameptr = name;
 	cnp.cn_namelen = (long)nlen;
-	return (VOP_REMOVE(&dino->vn, vp, &cnp));
+	error = VOP_REMOVE(&dino->vn, vp, &cnp);
+	return (error != 0 ? -error : 0);
 }
 
 static int
@@ -686,17 +687,17 @@ rp_sys_mkdir(const char *path)
 			strlcpy(parent_path, "/", sizeof(parent_path));
 		else {
 			if (plen >= sizeof(parent_path))
-				return (ENAMETOOLONG);
+				return (-ENAMETOOLONG);
 			memcpy(parent_path, path, plen);
 			parent_path[plen] = '\0';
 		}
 		strlcpy(name, slash + 1, sizeof(name));
 	}
 	if (name[0] == '\0')
-		return (ENOENT);
+		return (-ENOENT);
 	error = rp_path_lookup(parent_path, 0, 0, 1, &dp, NULL);
 	if (error != 0)
-		return (error);
+		return (-error);
 	dino = dp->v_data;
 	bzero(&cnp, sizeof(cnp));
 	cnp.cn_nameptr = name;
@@ -705,7 +706,37 @@ rp_sys_mkdir(const char *path)
 	bzero(&vap, sizeof(vap));
 	vap.va_type = VDIR;
 	vap.va_mode = 0755;
-	return (VOP_MKDIR(&dino->vn, &newvp, &cnp, &vap));
+	error = VOP_MKDIR(&dino->vn, &newvp, &cnp, &vap);
+	return (error != 0 ? -error : 0);
+}
+
+int
+rp_m4_write_file(const char *path, const char *data, size_t len)
+{
+	int fd, n;
+
+	if (len > RP_RAMFS_DATA)
+		len = RP_RAMFS_DATA;
+	fd = rp_sys_open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	if (fd < 0)
+		return (fd);
+	n = rp_sys_write(fd, data, len);
+	(void)rp_sys_close(fd);
+	if (n < 0)
+		return (n);
+	return ((size_t)n == len ? 0 : -EIO);
+}
+
+int
+rp_m4_mkdir(const char *path)
+{
+	return (rp_sys_mkdir(path));
+}
+
+int
+rp_m4_unlink(const char *path)
+{
+	return (rp_sys_unlink(path, 0));
 }
 
 int

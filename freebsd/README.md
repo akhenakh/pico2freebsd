@@ -177,6 +177,18 @@ working board image remains available as a test oracle.
     M6c boot selftests still run M1–M6b; `./freebsd/test_m6c.sh` asserts them
     plus OpenSSH exec and interactive sessions over the simulator's
     `127.0.0.1:2222 -> 10.0.2.15:22` forward (`M6c OK`).
+- **M7b — DONE:** larger ramfs, corrected syscall errors, and shell file ops.
+  - Ramfs now provides 10 inodes with 1 KiB files (was 8 × 512 B), and
+    `rp_sys_open`/`read`/`write`/`close`/`getdirentries`/`mkdir`/`unlink`
+    consistently return negative errno values to the SVC dispatcher.
+  - The flat Thumb userland test creates `/etc`, writes and verifies a
+    768-byte `/etc/motd`, checks `mkdir`/`unlink`, and still exercises
+    `open`/`read`/`write`/`getdirentries`; output shows
+    `rp2350: M4 loaded 2892-byte userland image` and the ramfs selftest.
+  - The kernel SSH shell now supports `ls [PATH]`, `cat PATH`,
+    `echo TEXT [> PATH]`, `mkdir PATH`, `rm PATH`, `pwd`, `whoami`,
+    `uname`, and DHCP-aware `ifconfig`.  Shell scratch buffers live in the
+    per-session heap context rather than on the 4 KiB kthread stack.
 - **M7a — DONE:** DHCPv4 client and dynamic IPv4 configuration on `et0`.
   - `sys/arm/rp2350/m7_dhcp.c` opens a FreeBSD UDP socket bound to port 68,
     sends DHCPDISCOVER/DHCPREQUEST via broadcast (with `SO_BROADCAST` and
