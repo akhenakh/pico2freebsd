@@ -279,6 +279,8 @@ freebsd/                   real FreeBSD 15.2 RP2350 kernel port, build scripts,
 CMakeLists.txt             Pico SDK build for the core-1 raw CYW43439 bridge
                            (pico2bsd_netraw, CYW43_LWIP=0)
 build.sh, run.sh           final FreeBSD image helpers (build/pico2bsd.elf)
+SIM-HANDSOFF.md            rp2350sim vs real-hardware differences found during
+                           board bring-up, with suggested upstream simulator fixes
 boards/pico2bsd.yaml       rp2350sim board: RP2350A, CYW43439 AP, :2222 -> :22 forward
 boards/waveshare_rp2350b_plus_w.{h,yaml}  RP2350B 16 MB board header + simulator board
 dist/                      GitHub Pages site: source viewer + boot-sequence.html at root,
