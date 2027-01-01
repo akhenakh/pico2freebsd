@@ -37,9 +37,6 @@ def run_ssh(port, command, askpass, timeout=45):
         "-o", "UserKnownHostsFile=/dev/null",
         "-o", "PreferredAuthentications=password",
         "-o", "PubkeyAuthentication=no",
-        "-o", "KexAlgorithms=curve25519-sha256",
-        "-o", "Ciphers=aes128-ctr",
-        "-o", "MACs=hmac-sha2-256",
         "-p", str(port), "root@127.0.0.1", command,
     ]
     r = subprocess.run(argv, env=env, stdout=subprocess.PIPE,
@@ -60,9 +57,6 @@ def run_ssh_interactive(port, data, askpass, timeout=45):
         "-o", "UserKnownHostsFile=/dev/null",
         "-o", "PreferredAuthentications=password",
         "-o", "PubkeyAuthentication=no",
-        "-o", "KexAlgorithms=curve25519-sha256",
-        "-o", "Ciphers=aes128-ctr",
-        "-o", "MACs=hmac-sha2-256",
         "-tt", "-p", str(port), "root@127.0.0.1",
     ]
     r = subprocess.run(argv, env=env, input=data.encode(),
@@ -84,9 +78,6 @@ def run_ssh_key(port, command, identity, timeout=45):
         "-o", "PasswordAuthentication=no",
         "-o", "IdentitiesOnly=yes",
         "-o", "BatchMode=yes",
-        "-o", "KexAlgorithms=curve25519-sha256",
-        "-o", "Ciphers=aes128-ctr",
-        "-o", "MACs=hmac-sha2-256",
         "-i", str(identity),
         "-p", str(port), "root@127.0.0.1", command,
     ]

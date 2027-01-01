@@ -325,7 +325,7 @@ static uint8_t ssh_k_mpint[64];
 static size_t ssh_k_mpint_len;
 
 #define SSH_V_C_SIZE 256
-#define SSH_I_C_SIZE 1024
+#define SSH_I_C_SIZE 3072
 #define SSH_I_S_SIZE 1024
 #define SSH_TX_PAYLOAD_SIZE SSH_PKT_MAX
 #define SSH_TX_WIRE_SIZE (SSH_PKT_MAX + 128)
