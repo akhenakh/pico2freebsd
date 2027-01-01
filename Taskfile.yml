@@ -65,6 +65,17 @@ tasks:
     cmds:
       - ./freebsd/test_m6d.sh
 
+  dist:build:
+    desc: Build final firmware and browser WASM rp2350sim UI into dist/
+    deps: [build]
+    cmds:
+      - ./scripts/build_wasm_dist.sh
+
+  dist:serve:
+    desc: Serve the GitHub Pages dist/ site locally on http://127.0.0.1:8789
+    cmds:
+      - python3 -m http.server 8789 --bind 127.0.0.1 --directory {{.ROOT_DIR}}/dist
+
   legacy:build:
     desc: Build the archived legacy core-1 lwIP/SSH prototype (build/legacy/)
     cmds:

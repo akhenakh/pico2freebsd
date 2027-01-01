@@ -1,8 +1,14 @@
 # FreeBSD/RP2350 (Pico2BSD)
 
 A bootable **FreeBSD 15.2-derived port for the Raspberry Pi Pico 2 W**
-(RP2350A, dual Cortex-M33, 520 KiB SRAM, 4 MiB flash, CYW43439 Wi-Fi) running
-on [`rp2350sim`](../rp2350sim).
+(RP2350A, dual Cortex-M33, 520 KiB SRAM, 4 MiB flash, CYW43439 Wi-Fi).
+
+This port was developed and verified with
+[**rp2350sim**](https://github.com/akhenakh/rp2350sim), the open-source RP2350 /
+CYW43439 simulator. rp2350sim was essential to bringing up the port: its
+cycle-level RP2350 core, CYW43439 gSPI model, virtual Wi-Fi AP and
+`rp2350sim-ui` gave us a reproducible testbench for every milestone from M1 to
+M7 before running on real hardware.
 
 The primary image now runs the real FreeBSD-derived kernel on core 0 and only
 a raw CYW43439 Ethernet bridge on core 1:
@@ -65,6 +71,29 @@ whoami
 help
 ```
 
+## Browser demo (WebAssembly)
+
+The GitHub Pages site at
+[**akhenakh.github.io/pico2freebsd**](https://akhenakh.github.io/pico2freebsd/)
+is the real `rp2350sim` Shirei UI compiled to WebAssembly and placed in the
+`dist/` directory, preconfigured for the `pico2bsd` board and
+`firmware/pico2bsd.elf` on the **Console** tab.  It runs the final
+FreeBSD/RP2350 image in the browser, including the DHCP lease, ARP/NTP
+selftests, SysTick/PendSV timer and kernel SSH daemon startup (the browser
+uses an in-page CYW43439 DHCP/ARP/NTP responder; host SSH ports and external
+networking are not available in the browser).
+
+```sh
+task dist:build         # rebuild final firmware + WASM UI into dist/
+task dist:serve         # serve dist/ at http://127.0.0.1:8789
+```
+
+`dist/` is rebuilt and deployed to GitHub Pages by
+`.github/workflows/pages.yml`; the small rp2350sim patch that adds the
+`pico2bsd` board and browser CYW43439 responder lives in
+`scripts/rp2350sim-pico2bsd.patch`.  Changing the firmware used by the demo
+is a matter of rebuilding with `./build.sh` and running `task dist:build`.
+
 ## Real FreeBSD kernel port (`freebsd/`)
 
 **Milestones M1–M7c are working.** The staged port lives under `freebsd/`
@@ -126,6 +155,7 @@ task legacy:run         # boot legacy image to the pico2bsd shell prompt
 | Task | Description |
 |---|---|
 | `build`, `clean`, `rebuild` | final FreeBSD image lifecycle (`build/pico2bsd.elf`) |
+| `dist:build`, `dist:serve` | build browser WASM UI + firmware into `dist/`; serve locally |
 | `run` | boot final image on `rp2350sim` until sshd listens |
 | `console` | boot final image with an interactive simulator console |
 | `test`, `ci` | build and run the final M7 end-to-end test |
@@ -151,7 +181,9 @@ CMakeLists.txt             Pico SDK builds: legacy pico2bsd / pico2bsd_net and
 build.sh, run.sh           final FreeBSD image helpers (build/pico2bsd.elf)
 build_legacy.sh, run_legacy.sh  archived legacy prototype helpers
 boards/pico2bsd.yaml       rp2350sim board: RP2350A, CYW43439 AP, :2222 -> :22 forward
-scripts/                   fetch_freebsd.sh; final SSH tests; legacy test_net.py
+dist/                      GitHub Pages static site: WASM rp2350sim UI + firmware/pico2bsd.elf
+.github/workflows/pages.yml  rebuilds wasm UI and deploys dist/ to GitHub Pages
+scripts/                   fetch_freebsd.sh; WASM dist builder/patch; final SSH tests; legacy test_net.py
 lwipopts.h                 legacy lwIP NO_SYS poll configuration
 
 src/                       legacy prototype sources and M6 raw bridge:

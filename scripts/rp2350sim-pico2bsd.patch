@@ -1,0 +1,339 @@
+--- a/internal/board/boards.yaml
++++ b/internal/board/boards.yaml
+@@ -591,6 +591,22 @@
+       hosts:
+         app.lan: 10.0.2.2
+ 
++  - id: pico2bsd
++    name: FreeBSD/RP2350 (Pico2BSD)
++    description: RP2350A · CYW43439 Wi-Fi · FreeBSD SSH/VFS · UART0 console
++    scope: [0, 1]
++    logic:
++      uart: { tx: 0, rx: 1, baud: 115200 }
++    wifi:
++      kind: cyw43439
++      reg_on: 23
++      data: 24
++      cs: 25
++      clk: 29
++      mac: 02:11:22:33:44:55
++      ssid: "Test Network"
++      password: "secret123"
++
+   - id: plusw
+     name: Waveshare RP2350B-Plus-W
+     description: RP2350B · CYW43439 on GP36–39 · 48 GPIOs · 16 MB flash
+--- a/cmd/simui/web_js.go
++++ b/cmd/simui/web_js.go
+@@ -161,15 +161,15 @@
+ 	}
+ 	boardID = q.Get("board")
+ 	if boardID == "" {
+-		boardID = "touch-lcd2"
++		boardID = "pico2bsd"
+ 	}
+ 	firmware = q.Get("fw")
+ 	if firmware == "" {
+-		firmware = "firmware/tinychess.elf"
++		firmware = "firmware/pico2bsd.elf"
+ 	}
+ 	tab = q.Get("tab")
+ 	if tab == "" {
+-		tab = "lcd"
++		tab = "console"
+ 	}
+ 	webInstallDrop()
+ 	webInstallFilePicker()
+@@ -201,7 +201,11 @@
+ 	b.I2CTCP = nil
+ 	b.SPITCP = nil
+ 	b.Ethernet = nil
+-	b.Wifi = nil
++	// Keep the CYW43439 radio model in the browser: net_js.go provides a
++	// local DHCP/NTP/ARP responder so firmware can boot without host sockets.
++	if b.Wifi != nil && b.Wifi.Kind != "cyw43439" {
++		b.Wifi = nil
++	}
+ }
+ 
+ // webTurboDefault starts the browser demo unpaced: it cannot keep up with the
+--- a/internal/devices/cyw43439/net_js.go
++++ b/internal/devices/cyw43439/net_js.go
+@@ -2,5 +2,275 @@
+ 
+ package cyw43439
+ 
+-// newDataPath is a no-op in the browser build: gVisor is desktop-only.
+-func newDataPath(*Device) (dataPath, error) { return nil, nil }
++import (
++	"encoding/binary"
++	"net"
++	"time"
++
++	"github.com/akhenakh/rp2350sim/internal/devices"
++)
++
++// jsNetwork is a small in-page data path for the CYW43439 browser demo.  It
++// answers ARP, DHCP and NTP locally so firmware that expects the simulator's
++// virtual AP can complete its boot selftests; there are no host sockets or
++// external connections in the browser.
++type jsNetwork struct {
++	d *Device
++}
++
++func newDataPath(d *Device) (dataPath, error) {
++	return &jsNetwork{d: d}, nil
++}
++
++func (n *jsNetwork) tick(uint64) {}
++func (n *jsNetwork) close()    {}
++
++func (n *jsNetwork) networkInfo() devices.NetworkInfo {
++	cfg := n.d.cfg.Network
++	info := devices.NetworkInfo{
++		Kind:       "CYW43439",
++		Configured: n.d.LinkUp(),
++		IP:         net.IP(cfg.GuestIP[:]).String(),
++		Mask:       net.IP(net.CIDRMask(cfg.Prefix, 32)).String(),
++		Gateway:    net.IP(cfg.GatewayIP[:]).String(),
++		MAC:        net.HardwareAddr(n.d.cfg.MAC[:]).String(),
++		Mode:       "station",
++	}
++	return info
++}
++
++func (n *jsNetwork) handleFrame(frame []byte) {
++	if len(frame) < 14 {
++		return
++	}
++	cfg := n.d.cfg.Network
++	var srcMAC [6]byte
++	copy(srcMAC[:], frame[6:12])
++	switch binary.BigEndian.Uint16(frame[12:14]) {
++	case 0x0806:
++		n.handleARP(frame, srcMAC, cfg)
++	case 0x0800:
++		ip := frame[14:]
++		if len(ip) < 20 || ip[0]>>4 != 4 {
++			return
++		}
++		ihl := int(ip[0]&0xf) * 4
++		if ip[9] != 17 || len(ip) < ihl+8 {
++			return
++		}
++		udp := ip[ihl:]
++		ul := int(binary.BigEndian.Uint16(udp[4:6]))
++		if ul < 8 || ul > len(udp) {
++			return
++		}
++		var srcIP, dstIP [4]byte
++		copy(srcIP[:], ip[12:16])
++		copy(dstIP[:], ip[16:20])
++		payload := udp[8:ul]
++		sport := binary.BigEndian.Uint16(udp[0:2])
++		dport := binary.BigEndian.Uint16(udp[2:4])
++		switch dport {
++		case 67:
++			n.handleDHCP(cfg, sport, payload, srcMAC)
++		case 123:
++			n.handleNTP(cfg, srcIP, sport, payload)
++		}
++	}
++}
++
++func (n *jsNetwork) handleARP(frame []byte, srcMAC [6]byte, cfg *NetConfig) {
++	p := frame[14:]
++	if len(p) < 28 || binary.BigEndian.Uint16(p[6:8]) != 1 {
++		return
++	}
++	var target [4]byte
++	copy(target[:], p[24:28])
++	mac := cfg.APMAC
++	if m, ok := cfg.LanMACs[target]; ok {
++		mac = m
++	}
++	var reply [28]byte
++	binary.BigEndian.PutUint16(reply[0:2], 1)
++	binary.BigEndian.PutUint16(reply[2:4], 0x0800)
++	reply[4] = 6
++	reply[5] = 4
++	binary.BigEndian.PutUint16(reply[6:8], 2)
++	copy(reply[8:14], mac[:])
++	copy(reply[14:18], target[:])
++	copy(reply[18:24], srcMAC[:])
++	copy(reply[24:28], p[14:18])
++	out := make([]byte, 14+len(reply))
++	copy(out[0:6], srcMAC[:])
++	copy(out[6:12], mac[:])
++	out[12], out[13] = 0x08, 0x06
++	copy(out[14:], reply[:])
++	n.d.queueDataFrame(out)
++}
++
++func (n *jsNetwork) handleDHCP(cfg *NetConfig, srcPort uint16, p []byte, srcMAC [6]byte) {
++	if len(p) < 240 || p[0] != 1 {
++		return
++	}
++	var chaddr [6]byte
++	copy(chaddr[:], p[28:34])
++	msgType := byte(0)
++	for i := 240; i < len(p); {
++		code := p[i]
++		if code == 255 {
++			break
++		}
++		if code == 0 {
++			i++
++			continue
++		}
++		if i+1 >= len(p) {
++			break
++		}
++		l := int(p[i+1])
++		if i+2+l > len(p) {
++			break
++		}
++		if code == 53 && l >= 1 {
++			msgType = p[i+2]
++		}
++		i += 2 + l
++	}
++	var replyType byte
++	switch msgType {
++	case 1:
++		replyType = 2
++	case 3:
++		replyType = 5
++	default:
++		return
++	}
++	reply := make([]byte, 304)
++	reply[0] = 2
++	reply[1] = 1
++	reply[2] = 6
++	copy(reply[4:8], p[4:8])
++	binary.BigEndian.PutUint16(reply[10:12], 0x8000)
++	copy(reply[16:20], cfg.GuestIP[:])
++	copy(reply[20:24], cfg.GatewayIP[:])
++	copy(reply[28:34], chaddr[:])
++	reply[236], reply[237], reply[238], reply[239] = 0x63, 0x82, 0x53, 0x63
++	off := 240
++	put := func(code byte, val ...byte) {
++		reply[off] = code
++		reply[off+1] = byte(len(val))
++		copy(reply[off+2:], val)
++		off += 2 + len(val)
++	}
++	put(53, replyType)
++	put(54, cfg.GatewayIP[:]...)
++	put(51, 0, 0x01, 0x51, 0x80)
++	mask := make([]byte, 4)
++	prefix := cfg.Prefix
++	for i := 0; i < 4; i++ {
++		if prefix >= (i+1)*8 {
++			mask[i] = 0xff
++		} else if prefix > i*8 {
++			mask[i] = byte(0xff << uint(8-(prefix-i*8)))
++		}
++	}
++	put(1, mask...)
++	put(3, cfg.GatewayIP[:]...)
++	dns := make([]byte, 0, 4*len(cfg.DNSIPs))
++	for _, ip := range cfg.DNSIPs {
++		dns = append(dns, ip[:]...)
++	}
++	put(6, dns...)
++	put(15, []byte("lan")...)
++	reply[off] = 255
++	out := n.udpFrame(cfg, srcMAC, cfg.GatewayIP, [4]byte{255, 255, 255, 255}, 67, 68, reply)
++	n.d.queueDataFrame(out)
++}
++
++func (n *jsNetwork) handleNTP(cfg *NetConfig, srcIP [4]byte, srcPort uint16, p []byte) {
++	if len(p) < 48 {
++		return
++	}
++	now := time.Now()
++	out := make([]byte, 48)
++	out[0] = 0x24
++	out[1] = 1
++	out[2] = 4
++	out[3] = 0xec
++	copy(out[12:16], "LOCL")
++	putNTPTime(out[16:24], now.Add(-time.Second))
++	copy(out[24:32], p[40:48])
++	putNTPTime(out[32:40], now.Add(-100*time.Microsecond))
++	putNTPTime(out[40:48], now)
++	frame := n.udpFrame(cfg, n.d.cfg.MAC, cfg.GatewayIP, srcIP, 123, srcPort, out)
++	n.d.queueDataFrame(frame)
++}
++
++func putNTPTime(dst []byte, t time.Time) {
++	const ntpEpoch = 2208988800
++	binary.BigEndian.PutUint32(dst[0:4], uint32(t.Unix()+ntpEpoch))
++	binary.BigEndian.PutUint32(dst[4:8], uint32(uint64(t.Nanosecond())*(1<<32)/1e9))
++}
++
++func (n *jsNetwork) udpFrame(cfg *NetConfig, dstMAC [6]byte, srcIP, dstIP [4]byte, srcPort, dstPort uint16, payload []byte) []byte {
++	udp := make([]byte, 8+len(payload))
++	binary.BigEndian.PutUint16(udp[0:2], srcPort)
++	binary.BigEndian.PutUint16(udp[2:4], dstPort)
++	binary.BigEndian.PutUint16(udp[4:6], uint16(len(udp)))
++	copy(udp[8:], payload)
++	binary.BigEndian.PutUint16(udp[6:8], jsUDPChecksum(srcIP, dstIP, udp))
++	ip := make([]byte, 20+len(udp))
++	ip[0] = 0x45
++	binary.BigEndian.PutUint16(ip[2:4], uint16(len(ip)))
++	binary.BigEndian.PutUint16(ip[6:8], 0x4000)
++	ip[8] = 64
++	ip[9] = 17
++	copy(ip[12:16], srcIP[:])
++	copy(ip[16:20], dstIP[:])
++	binary.BigEndian.PutUint16(ip[10:12], jsIPChecksum(ip[:20]))
++	copy(ip[20:], udp)
++	frame := make([]byte, 14+len(ip))
++	copy(frame[0:6], dstMAC[:])
++	copy(frame[6:12], n.d.cfg.MAC[:])
++	frame[12], frame[13] = 0x08, 0x00
++	copy(frame[14:], ip)
++	return frame
++}
++
++func jsIPChecksum(hdr []byte) uint16 {
++	var sum uint32
++	for i := 0; i+1 < len(hdr); i += 2 {
++		sum += uint32(binary.BigEndian.Uint16(hdr[i : i+2]))
++	}
++	if len(hdr)%2 != 0 {
++		sum += uint32(hdr[len(hdr)-1]) << 8
++	}
++	for sum>>16 != 0 {
++		sum = sum&0xffff + sum>>16
++	}
++	return ^uint16(sum)
++}
++
++func jsUDPChecksum(src, dst [4]byte, udp []byte) uint16 {
++	var sum uint32
++	add := func(p []byte) {
++		for i := 0; i+1 < len(p); i += 2 {
++			sum += uint32(binary.BigEndian.Uint16(p[i : i+2]))
++		}
++		if len(p)%2 != 0 {
++			sum += uint32(p[len(p)-1]) << 8
++		}
++	}
++	add(src[:])
++	add(dst[:])
++	sum += 17
++	sum += uint32(len(udp))
++	add(udp)
++	for sum>>16 != 0 {
++		sum = sum&0xffff + sum>>16
++	}
++	v := ^uint16(sum)
++	if v != 0 {
++		return v
++	}
++	return 0xffff
++}

@@ -1,5 +1,7 @@
 build/
+.rp2350sim/
 *.elf
+!dist/firmware/pico2bsd.elf
 *.uf2
 *.bin
 *.dis

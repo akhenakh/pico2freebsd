@@ -1,0 +1,65 @@
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dist/**"
+      - "scripts/build_wasm_dist.sh"
+      - "scripts/rp2350sim-pico2bsd.patch"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # The browser UI is the real rp2350sim Shirei UI compiled to WASM.
+      # Pinned so the small pico2bsd board/local-network patch stays stable.
+      - uses: actions/checkout@v4
+        with:
+          repository: akhenakh/rp2350sim
+          ref: 1309313e3340fc359d1ee3cbef52f2ea9e51e709
+          path: .rp2350sim
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .rp2350sim/cmd/simui/go.mod
+          cache-dependency-path: .rp2350sim/go.work.sum
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Build wasm rp2350sim UI with pico2bsd firmware
+        env:
+          RP2350SIM_SRC: .rp2350sim
+          FIRMWARE: dist/firmware/pico2bsd.elf
+        run: ./scripts/build_wasm_dist.sh
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

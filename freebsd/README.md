@@ -293,7 +293,9 @@ M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack -> build/freebsd
 
 Top-level `./build.sh`, `./run.sh`, and `task build/run/test/ui` now use this
 final image; the old core-1 lwIP/SSH prototype is built with `task legacy:build`
-into `build/legacy/`.
+into `build/legacy/`.  A WebAssembly build of the rp2350sim UI with this final
+firmware is published from `dist/` via GitHub Pages (`task dist:build` /
+`task dist:serve`; workflow `.github/workflows/pages.yml`).
 
 Expected M1 output on UART0:
 
