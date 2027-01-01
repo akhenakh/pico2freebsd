@@ -126,17 +126,67 @@ cpu_idle_wakeup(int cpu __unused)
 
 void (*rp2350_net_poll)(void);
 
+/* M7c hardware timer: SysTick at hz (100 Hz) increments these from the
+ * exception handler; PendSV is pended as a deferred reschedule hook.  Work
+ * is still consumed at cooperative scheduler/callout polling points. */
+volatile uint32_t rp2350_systick_ticks;
+volatile uint32_t rp2350_pendsv_count;
+static uint32_t rp_last_systick_ticks;
+static int rp2350_systick_enabled;
+
+void
+rp2350_systick_isr(void)
+{
+	rp2350_systick_ticks++;
+	/* Pend PendSV for the deferred reschedule hook. */
+	*(volatile uint32_t *)0xe000ed04 = (1u << 28);
+}
+
+void
+rp2350_pendsv_isr(void)
+{
+	rp2350_pendsv_count++;
+}
+
+static void
+rp2350_systick_init(void)
+{
+	volatile uint32_t *csr = (volatile uint32_t *)0xe000e010;
+	volatile uint32_t *rvr = (volatile uint32_t *)0xe000e014;
+	volatile uint32_t *cvr = (volatile uint32_t *)0xe000e018;
+
+	*csr = 0;
+	/* RP2350 clk_sys is 150 MHz by default; 100 Hz tick. */
+	*rvr = (150000000u / (uint32_t)hz) - 1u;
+	*cvr = 0;
+	*csr = 7;	/* ENABLE | TICKINT | CLKSOURCE */
+	rp2350_systick_enabled = 1;
+}
+
 static void
 rp2350_poll_time(void)
 {
-	uint64_t us = rp2350_usec();
+	if (rp2350_systick_enabled) {
+		uint32_t st = rp2350_systick_ticks;
+		int n = (int)(st - rp_last_systick_ticks);
 
-	if (us - rp_last_tick_us >= (uint64_t)(1000000 / hz)) {
-		int n = (int)((us - rp_last_tick_us) / (1000000 / hz));
-		rp_last_tick_us += (uint64_t)n * (1000000 / hz);
-		ticks += n;
-		if (curthread != NULL && curthread->td_proc != NULL)
-			sched_clock(curthread, n);
+		if (n > 0) {
+			rp_last_systick_ticks = st;
+			ticks += n;
+			if (curthread != NULL && curthread->td_proc != NULL)
+				sched_clock(curthread, n);
+		}
+	} else {
+		uint64_t us = rp2350_usec();
+
+		if (us - rp_last_tick_us >= (uint64_t)(1000000 / hz)) {
+			int n = (int)((us - rp_last_tick_us) /
+			    (1000000 / hz));
+			rp_last_tick_us += (uint64_t)n * (1000000 / hz);
+			ticks += n;
+			if (curthread != NULL && curthread->td_proc != NULL)
+				sched_clock(curthread, n);
+		}
 	}
 	callout_process(sbinuptime());
 }
@@ -623,6 +673,7 @@ rp2350_m3_early_init(void)
 	sched_instance_select();
 	sched_init();
 	rp_last_tick_us = rp2350_usec();
+	rp2350_systick_init();
 	printf("rp2350: FreeBSD M3 ULE scheduler + locks ready\n");
 }
 
@@ -658,6 +709,9 @@ rp_m3_worker(void *arg)
 	}
 	if (rp_m3_done == 2) {
 		printf("rp2350: M3 kthread/mutex/sx/sleepq/callout selftest OK\n");
+		printf("rp2350: M7c SysTick/PendSV ticks=%u pendsv=%u\n",
+		    (unsigned)rp2350_systick_ticks,
+		    (unsigned)rp2350_pendsv_count);
 	}
 	for (;;)
 		tsleep(&rp_m3_done, PNOLOCK, "worker", 0);

@@ -89,6 +89,7 @@ static void
 rp2350_m1_init(void *dummy __unused)
 {
 	printf("rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)\n");
+	printf("rp2350: M7c SysTick 100 Hz hardware timer enabled\n");
 }
 SYSINIT(rp2350_m1, SI_SUB_LAST, SI_ORDER_ANY, rp2350_m1_init, NULL);
 

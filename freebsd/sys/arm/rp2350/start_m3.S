@@ -40,3 +40,22 @@ SVC_Handler:
 	pop	{r4-r11, lr}
 	bx	lr
 	.size SVC_Handler, .-SVC_Handler
+
+/* M7c: Cortex-M33 SysTick hardware tick and PendSV reschedule hook. */
+	.global systick_handler
+	.type systick_handler, %function
+	.thumb_func
+systick_handler:
+	push	{lr}
+	bl	rp2350_systick_isr
+	pop	{pc}
+	.size systick_handler, .-systick_handler
+
+	.global pendsv_handler
+	.type pendsv_handler, %function
+	.thumb_func
+pendsv_handler:
+	push	{lr}
+	bl	rp2350_pendsv_isr
+	pop	{pc}
+	.size pendsv_handler, .-pendsv_handler

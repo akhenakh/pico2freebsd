@@ -150,9 +150,12 @@ user_main(void)
 	puts("userland: read back /created.txt: ");
 	putbuf(rbuf, n);
 
-	if (sys_mkdir("/etc") != 0) {
-		puts("userland: mkdir /etc failed\n");
-		return (10);
+	{
+		long mr = sys_mkdir("/etc");
+		if (mr != 0 && mr != -17) {	/* EEXIST from M7c key seed */
+			puts("userland: mkdir /etc failed\n");
+			return (10);
+		}
 	}
 	{
 		char big[768];

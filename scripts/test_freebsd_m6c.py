@@ -72,6 +72,30 @@ def run_ssh_interactive(port, data, askpass, timeout=45):
         r.stderr.decode("utf-8", "replace")
 
 
+def run_ssh_key(port, command, identity, timeout=45):
+    env = os.environ.copy()
+    argv = [
+        "setsid", "-w", "ssh",
+        "-o", "ConnectTimeout=10",
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "PreferredAuthentications=publickey",
+        "-o", "PubkeyAuthentication=yes",
+        "-o", "PasswordAuthentication=no",
+        "-o", "IdentitiesOnly=yes",
+        "-o", "BatchMode=yes",
+        "-o", "KexAlgorithms=curve25519-sha256",
+        "-o", "Ciphers=aes128-ctr",
+        "-o", "MACs=hmac-sha2-256",
+        "-i", str(identity),
+        "-p", str(port), "root@127.0.0.1", command,
+    ]
+    r = subprocess.run(argv, env=env, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, timeout=timeout)
+    return r.returncode, r.stdout.decode("utf-8", "replace"), \
+        r.stderr.decode("utf-8", "replace")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--sim", type=Path, default=DEFAULT_SIM)
@@ -131,6 +155,15 @@ def main():
                 "rm /tmp/f; cat /tmp/f", askpass)
             rc_i, out_i, err_i = run_ssh_interactive(
                 port, "echo interactive-ok\nexit\n", askpass)
+            key_src = HERE / "scripts" / "m7c_ssh_test_key"
+            key_tmp = Path("/tmp/opencode/m7c_ssh_test_key")
+            if key_src.exists():
+                key_tmp.write_bytes(key_src.read_bytes())
+                key_tmp.chmod(0o600)
+                rc_k, out_k, err_k = run_ssh_key(
+                    port, "whoami; cat /hello.txt", key_tmp)
+            else:
+                rc_k, out_k, err_k = 255, "", "missing key fixture"
             checks = [
                 ("ssh exec exit status", rc == 0, f"rc={rc} err={err[-300:]!r}"),
                 ("core0 FreeBSD uname", "FreeBSD 15.2-RELEASE-p0 RP2350" in out, out),
@@ -144,6 +177,9 @@ def main():
                 ("shell mkdir/rm", "ok" in out and "cat: /tmp/f" in out, out),
                 ("ssh interactive shell", rc_i == 0 and "interactive-ok" in out_i,
                  f"rc={rc_i} out={out_i[-300:]!r} err={err_i[-300:]!r}"),
+                ("ssh publickey auth", rc_k == 0 and "root" in out_k and
+                 "hello from FreeBSD ramfs" in out_k,
+                 f"rc={rc_k} out={out_k[-300:]!r} err={err_k[-300:]!r}"),
             ]
             for name, good, detail in checks:
                 print(f"{'ok' if good else 'FAIL'}: {name}")
@@ -158,6 +194,8 @@ def main():
             "gw 10.0.2.2",
             "rp2350: M6b raw Ethernet UDP/NTP selftest OK",
             "rp2350: M3 kthread/mutex/sx/sleepq/callout selftest OK",
+            "rp2350: M7c SysTick 100 Hz hardware timer enabled",
+            "rp2350: M7c SysTick/PendSV ticks=",
             f"rp2350: {label} sshd listening on 10.0.2.15:22",
         ]:
             good = needle in console

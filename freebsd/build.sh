@@ -187,6 +187,7 @@ if [ "${M6_NET:-0}" = 1 ] || [ "${M6B_NET:-0}" = 1 ]; then
 	fi
 	if [ "${M6C_NET:-0}" = 1 ]; then
 		cc "$here/sys/arm/rp2350/m6c_ssh.c" m6c_ssh
+		cc "$here/sys/arm/rp2350/m7c_auth.c" m7c_auth
 		mbedtls_files=(
 			aes.c asn1parse.c asn1write.c base64.c bignum.c bignum_core.c
 			constant_time.c ctr_drbg.c ecdh.c ecdsa.c ecp.c

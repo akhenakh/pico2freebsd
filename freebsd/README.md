@@ -177,6 +177,25 @@ working board image remains available as a test oracle.
     M6c boot selftests still run M1–M6b; `./freebsd/test_m6c.sh` asserts them
     plus OpenSSH exec and interactive sessions over the simulator's
     `127.0.0.1:2222 -> 10.0.2.15:22` forward (`M6c OK`).
+- **M7c — DONE (timer tick + SSH key auth):** M7c hardening underway.
+  - Cortex-M33 SysTick now ticks at 100 Hz from the vector table and pends
+    PendSV every tick as a deferred reschedule hook (`rp2350_systick_isr`/
+    `rp2350_pendsv_isr`); `rp2350_poll_time` consumes hardware tick counts for
+    FreeBSD `ticks`/`sched_clock`, and the M3 selftest logs
+    `rp2350: M7c SysTick/PendSV ticks=... pendsv=...`.  Scheduling remains
+    cooperative at kernel safe points; full preemptive switching and
+    unprivileged MPU isolation are still future work.
+  - SSH public-key authentication is supported.  The sshd seeds
+    `/etc/authorized_keys` from `freebsd/include/m7c_authorized_key.h`, sends
+    RFC 8308 `server-sig-algs` via `SSH_MSG_EXT_INFO`, handles
+    `publickey` probe/PK_OK, and verifies `rsa-sha2-256`/`rsa-sha2-512`/
+    `ssh-rsa` signatures with mbedTLS (`m7c_auth.c`).  Password auth remains
+    enabled; `scripts/test_freebsd_m6c.py` (and the M6d test) verifies
+    password, interactive, publickey, and DHCP/file checks in one boot.
+  - The demo test key fixture is `scripts/m7c_ssh_test_key`; the authorized
+    key is seeded into the ramfs.  Persisted per-device host keys, MPU
+    userland isolation, USB CDC console on the FreeBSD core and real-hardware
+    picobin/UF2 packaging remain deferred and are listed under limitations.
 - **M7b — DONE:** larger ramfs, corrected syscall errors, and shell file ops.
   - Ramfs now provides 10 inodes with 1 KiB files (was 8 × 512 B), and
     `rp_sys_open`/`read`/`write`/`close`/`getdirentries`/`mkdir`/`unlink`
@@ -215,7 +234,8 @@ working board image remains available as a test oracle.
 ## Current limitations
 
 - No MMU/MPU: flat userland runs privileged and shares the kernel address
-  space; syscall pointers are trusted.
+  space; syscall pointers are trusted.  SysTick/PendSV provide hardware ticks
+  and a reschedule hook, but kernel threads still switch cooperatively.
 - No full `vfs_subr.c`/`namei`/namecache, no vnode reference counting,
   no `vfork`/`execve` loader yet; the flat userland blob is loaded at boot.
 - RAM filesystem is static/in-memory (8 inodes, 512 bytes per file).

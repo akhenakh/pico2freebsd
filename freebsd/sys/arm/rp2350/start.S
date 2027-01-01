@@ -18,8 +18,8 @@
 	.word SVC_Handler		/* SVCall */
 	.word fault_handler		/* DebugMon */
 	.word 0
-	.word fault_handler		/* PendSV */
-	.word fault_handler		/* SysTick */
+	.word pendsv_handler		/* PendSV */
+	.word systick_handler		/* SysTick */
 	.rept 64
 	.word fault_handler	/* IRQ 0..63 */
 	.endr

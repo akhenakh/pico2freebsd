@@ -68,6 +68,7 @@
 #define SSH_MSG_IGNORE 2
 #define SSH_MSG_UNIMPLEMENTED 3
 #define SSH_MSG_DEBUG 4
+#define SSH_MSG_EXT_INFO 7
 #define SSH_MSG_SERVICE_REQUEST 5
 #define SSH_MSG_SERVICE_ACCEPT 6
 #define SSH_MSG_KEXINIT 20
@@ -77,6 +78,7 @@
 #define SSH_MSG_USERAUTH_REQUEST 50
 #define SSH_MSG_USERAUTH_FAILURE 51
 #define SSH_MSG_USERAUTH_SUCCESS 52
+#define SSH_MSG_USERAUTH_PK_OK 60
 #define SSH_MSG_GLOBAL_REQUEST 80
 #define SSH_MSG_REQUEST_SUCCESS 81
 #define SSH_MSG_REQUEST_FAILURE 82
@@ -215,6 +217,13 @@ extern int rp_m4_list_dir(const char *path, char *out, size_t cap);
 extern int rp_m4_write_file(const char *path, const char *data, size_t len);
 extern int rp_m4_mkdir(const char *path);
 extern int rp_m4_unlink(const char *path);
+extern int rp_m7c_auth_seed(void);
+extern int rp_m7c_authorized_key_matches(const uint8_t *keyblob,
+    size_t keyblob_len);
+extern int rp_m7c_verify_pubkey(const uint8_t *keyblob, size_t keyblob_len,
+    const uint8_t *sigblob, size_t sigblob_len,
+    const uint8_t *session_id, size_t session_id_len,
+    const uint8_t *signed_data, size_t signed_data_len);
 
 static struct socket *ssh_listen_so;
 static struct socket *ssh_so;
@@ -971,6 +980,29 @@ static bool ssh_do_kex(void)
 	memset(key, 0, sizeof(key));
 	memset(iv, 0, sizeof(iv));
 	memset(mac, 0, sizeof(mac));
+
+	/* RFC 8308 server-sig-algs so modern clients offer RSA SHA-2
+	 * public-key authentication. */
+	{
+		bool want_ext = false;
+		for (size_t i = 0; i + 10 <= ssh_i_c_len; i++) {
+			if (memcmp(ssh_i_c + i, "ext-info-c", 10) == 0) {
+				want_ext = true;
+				break;
+			}
+		}
+		if (want_ext) {
+			struct writer ew = { .p = ssh_tx_payload,
+			    .cap = SSH_TX_PAYLOAD_SIZE };
+			w_u8(&ew, SSH_MSG_EXT_INFO);
+			w_u32(&ew, 1);
+			w_cstring(&ew, "server-sig-algs");
+			w_cstring(&ew,
+			    "rsa-sha2-256,rsa-sha2-512,ssh-rsa");
+			if (!ew.overflow && !ssh_send_packet(ew.p, ew.len))
+				goto out;
+		}
+	}
 	ok = true;
 
 out:
@@ -1289,7 +1321,54 @@ static bool ssh_do_auth(void)
 			(void)service;
 			(void)service_len;
 			bool ok = false;
-			if (method_len == 8 &&
+			bool pk_probe = false;
+			if (user_len == 4 && memcmp(user, "root", 4) == 0 &&
+			    method_len == 9 &&
+			    memcmp(method, "publickey", 9) == 0) {
+				uint8_t has_sig;
+				const uint8_t *pk_alg, *pk_key, *sigblob;
+				uint32_t pk_alg_len, pk_key_len, sigblob_len;
+				size_t signed_len;
+
+				if (!r_u8(&r, &has_sig) ||
+				    !r_string(&r, &pk_alg, &pk_alg_len) ||
+				    !r_string(&r, &pk_key, &pk_key_len))
+					return false;
+				(void)pk_alg;
+				(void)pk_alg_len;
+				signed_len = r.off;
+				if (!has_sig) {
+					int km = rp_m7c_authorized_key_matches(pk_key,
+					    pk_key_len);
+					if (km) {
+						struct writer pw = {
+						    .p = ssh_tx_payload,
+						    .cap = SSH_TX_PAYLOAD_SIZE };
+						w_u8(&pw, SSH_MSG_USERAUTH_PK_OK);
+						w_string(&pw, pk_alg,
+						    pk_alg_len);
+						w_string(&pw, pk_key,
+						    pk_key_len);
+						if (!pw.overflow &&
+						    !ssh_send_packet(pw.p,
+						    pw.len))
+							return false;
+						pk_probe = true;
+					}
+				} else if (r_string(&r, &sigblob,
+				    &sigblob_len)) {
+					int vr = rp_m7c_verify_pubkey(pk_key,
+					    pk_key_len, sigblob, sigblob_len,
+					    ssh_session_id,
+					    sizeof(ssh_session_id),
+					    ssh_rx_payload, signed_len);
+					if (vr)
+						ok = true;
+				}
+				if (pk_probe)
+					continue;
+			}
+			if (!ok && method_len == 8 &&
 			    memcmp(method, "password", 8) == 0) {
 				uint8_t change;
 				const uint8_t *pass;
@@ -1309,13 +1388,13 @@ static bool ssh_do_auth(void)
 				uint8_t success = SSH_MSG_USERAUTH_SUCCESS;
 				if (!ssh_send_packet(&success, 1))
 					return false;
-				nlog("sshd: accepted password for root");
+				nlog("sshd: accepted auth for root");
 				return true;
 			}
 			struct writer w = { .p = ssh_tx_payload,
 			    .cap = SSH_TX_PAYLOAD_SIZE };
 			w_u8(&w, SSH_MSG_USERAUTH_FAILURE);
-			w_cstring(&w, "password");
+			w_cstring(&w, "publickey,password");
 			w_u8(&w, 0);
 			if (!ssh_send_packet(w.p, w.len))
 				return false;
@@ -1603,6 +1682,8 @@ rp_m6c_sshd_thread(void *arg __unused)
 	curthread->td_ucred = thread0.td_ucred;
 	curthread->td_realucred = thread0.td_realucred;
 	uma_reclaim(UMA_RECLAIM_DRAIN);
+	if (rp_m7c_auth_seed() != 0)
+		printf("rp2350: " RP_M6_LABEL " authorized key seed failed\n");
 
 	for (i = 0; i < 5000 && !rp_m6b_link_up(); i++) {
 		rp_m6b_net_poll();
