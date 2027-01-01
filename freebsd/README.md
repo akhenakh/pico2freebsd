@@ -276,9 +276,15 @@ working board image remains available as a test oracle.
     the SVC handler reads the hardware frame from PSP while keeping kernel
     frames on MSP.
   - Cortex-M33 PMSAv8 MPU regions restrict unprivileged access to the user
-    code page (RO/X), argument/data page (RW/XN), user stack regions
-    (RW/XN) and the 32-byte user-entry trampoline; kernel SRAM/PPB are not
-    mapped for userland. `PRIVDEFENA` keeps privileged kernel code working.
+    code page (RO/X), argument/data page (RW/XN), the current process's
+    stack region (RW/XN, region 2, updated in `cpu_switch`) and the 32-byte
+    user-entry trampoline; kernel SRAM/PPB and other processes' stacks are
+    not mapped for userland. `PRIVDEFENA` keeps privileged kernel code
+    working.
+  - SysTick pends PendSV; the PendSV handler saves the interrupted PSP
+    register frame and yields through ULE for timer-driven preemption of
+    unprivileged userland threads (`SysTick/PendSV ... preempts=N`). Kernel
+    threads still switch cooperatively at safe points.
   - Syscall pointer arguments (`path`, read/write buffers, `stat`, `argv`,
     `envp`, `wait4` status, etc.) are validated against the user address
     ranges and return `EFAULT` for kernel addresses; userland tests this.
@@ -291,9 +297,10 @@ working board image remains available as a test oracle.
     (`wait4` low 7 bits), `fstatat` for path metadata, and real FreeBSD
     `ipstat`/`tcpstat`/`udpstat` counters in the shell `netstat` output.
   - The legacy M5 build keeps its old privileged flat path and tight
-    `0x20048000` memory split. Still no MMU/per-process page tables,
-    interrupt-context preemption, full signal handlers, USB CDC console or
-    flash-backed persistence.
+    `0x20048000` memory split. Still no MMU/per-process page tables (MPU
+    isolation is per-stack over a shared flat image), no `vfork` or full
+    signal handlers, no full FreeBSD `if_ethersubr`/LLTABLE/route import, no
+    USB CDC console and no flash-backed persistent storage/keys.
 
 ## Current limitations
 
@@ -307,9 +314,9 @@ working board image remains available as a test oracle.
   spaces: `fork` copies the active user stack and the port remains a single
   flat address space. Ramfs is in-memory (18 inodes, 1 KiB per file) with no
   flash-backed persistence.
-- Userland still runs privileged without MMU/MPU isolation; preemption is
-  checked at syscall boundaries and kernel threads switch cooperatively at
-  safe points.
+- Userland runs unprivileged under MPU/PSP, but there is no MMU/per-process
+  address space; userland timer preemption is PendSV-driven and kernel
+  threads still switch cooperatively at safe points.
 - The SSH host key is still the demo RSA key in `src/ssh_host_key.h`; public
   key auth is verified against the demo fixture `scripts/m7c_ssh_test_key`
   and `/etc/authorized_keys` is seeded from `m7c_authorized_key.h`.  Persisted

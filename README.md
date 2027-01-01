@@ -29,9 +29,9 @@ a raw CYW43439 Ethernet bridge on core 1:
   interactive shell, ramfs file commands).
 - **Core 1:** Pico SDK CYW43439 Wi-Fi driver plus a raw Ethernet frame bridge
   (`CYW43_LWIP=0`); no lwIP, mbedTLS or SSH on core 1 in the final image.
-- **Hardware timer:** Cortex-M33 SysTick 100 Hz tick + PendSV reschedule hook,
-  hardclock/softclock accounting and a syscall-boundary preemption point;
-  kernel thread switching remains cooperative at safe points.
+- **Hardware timer:** Cortex-M33 SysTick 100 Hz tick + PendSV preemption
+  handler; unprivileged userland threads are timer-preempted, with
+  hardclock/softclock accounting; kernel threads still switch cooperatively.
 
 No GPL code is used; everything is BSD/MIT/Apache-2.0 permissive (see
 `LICENSE`, `LICENSE-APACHE-2.0`, `NOTICE`).
@@ -146,11 +146,12 @@ an external source tree together with Cortex-M33 port glue:
 - **M7c:** Cortex-M33 SysTick 100 Hz hardware timer + PendSV hook, and SSH RSA
   public-key authentication (`rsa-sha2-256`/`rsa-sha2-512`/`ssh-rsa`) with
   `/etc/authorized_keys` seeded from `freebsd/include/m7c_authorized_key.h`.
-- **M9 kernel/user boundary and fidelity:** userland runs unprivileged on
-  PSP stack regions with Cortex-M33 MPU restrictions, kernel/user copyin
-  validation (`EFAULT`), PSP save/restore across context switches, fixed
-  microsecond `bintime` conversion, basic `kill`/signal termination state,
-  `fstatat`, and real `net.inet` counters in `netstat`.
+- **M9 kernel/user boundary and fidelity:** userland runs unprivileged on PSP
+  with Cortex-M33 MPU restrictions and only the current process's stack region
+  mapped; kernel/user copyin validation (`EFAULT`); PSP save/restore across
+  context switches; SysTick -> PendSV timer preemption of userland threads;
+  fixed microsecond `bintime` conversion; basic `kill`/signal termination
+  state; `fstatat`; and real `net.inet` counters in `netstat`.
 - **M8 teaching/fidelity pass:** FreeBSD `struct sysent`/`sysentvec` syscall
   dispatch, ELF32 exec loader with `argv`/`envp`, `fork`/`wait4` with copied
   user stacks and per-process fd tables, `lseek`/`fstat`, a VFS name cache,

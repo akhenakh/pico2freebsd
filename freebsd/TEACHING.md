@@ -125,13 +125,13 @@ Useful boot markers to follow in the console/WASM log:
 
 ## Current teaching boundary
 
-The port stays honest about areas still under construction: userland now runs
-unprivileged under MPU/PSP with kernel-pointer validation, but there is still
-no MMU/per-process address space (user stacks are shared regions, `fork`
-copies the flat image stack, no `vfork`/full signal handlers); kernel
-preemption is still cooperative/safe-point rather than an ISR context switch;
-ramfs is in-memory; and the Ethernet/ARP/route edge is a focused port layer
-rather than full `sys/net/if_ethersubr` + LLTABLE/route, though `netstat`
-reads real FreeBSD `ipstat`/`tcpstat`/`udpstat` counters. USB CDC console and
-flash-backed persistent keys remain future work. See `freebsd/README.md`
-"Current limitations" for the up-to-date list.
+The port stays honest about areas still under construction: userland runs
+unprivileged under MPU/PSP with per-process stack isolation and kernel-pointer
+validation, and SysTick/PendSV timer-preempts userland threads, but there is
+still no MMU/per-process address space (code/args are shared flat, `fork`
+copies the user stack, no `vfork`/full signal handlers); kernel threads switch
+cooperatively; ramfs is in-memory; and the Ethernet/ARP/route edge is a focused
+port layer rather than full `sys/net/if_ethersubr` + LLTABLE/route, though
+`netstat` reads real FreeBSD `ipstat`/`tcpstat`/`udpstat` counters. USB CDC
+console and flash-backed persistent keys remain future work. See
+`freebsd/README.md` "Current limitations" for the up-to-date list.

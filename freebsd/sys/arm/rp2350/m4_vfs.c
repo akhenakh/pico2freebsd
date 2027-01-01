@@ -184,6 +184,8 @@ enum rp_proc_state {
 #define	RP_USER_STACK_SIZE	2048
 static uint8_t rp_user_stacks[RP_MAXPROC - 1][RP_USER_STACK_SIZE]
     __attribute__((aligned(RP_USER_STACK_SIZE)));
+static uintptr_t rp_current_ustack;
+static size_t rp_current_ustack_size;
 #define	RP_COPY_BASE	0xE000ED94u
 #define	MPU_CTRL	(*(volatile uint32_t *)(RP_COPY_BASE + 0x00))
 #define	MPU_RNR		(*(volatile uint32_t *)(RP_COPY_BASE + 0x04))
@@ -222,9 +224,18 @@ rp_mpu_enable(void)
 	MPU_MAIR0 = 0x000000ffu;	/* attr0: normal memory */
 	rp_mpu_region(0, RP_USER_ADDR, 0x2000, 3, 0);	/* RO, executable */
 	rp_mpu_region(1, RP_USER_ADDR + 0x2000, 0x1000, 1, 1); /* RW, XN */
-	for (i = 0; i < RP_MAXPROC - 1; i++)
-		rp_mpu_region(2 + i, (uintptr_t)rp_user_stacks[i],
+	/* Only the current process's stack is mapped in region 2. */
+	if (rp_current_ustack != 0)
+		rp_mpu_region(2, rp_current_ustack,
+		    rp_current_ustack_size ? rp_current_ustack_size :
 		    RP_USER_STACK_SIZE, 1, 1);
+	else {
+		MPU_RNR = 2;
+		__asm __volatile("dsb" : : : "memory");
+		MPU_RBAR = 0;
+		MPU_RLAR = 0;
+		__asm __volatile("dsb" : : : "memory");
+	}
 	{
 		extern uint8_t __mpu_tramp_start[];
 		rp_mpu_region(6, (uintptr_t)__mpu_tramp_start, 32, 3, 0);
@@ -232,6 +243,15 @@ rp_mpu_enable(void)
 	MPU_CTRL = 5;		/* ENABLE | PRIVDEFENA */
 	rp_dsb_isb();
 }
+static void
+rp_mpu_set_user_stack(uintptr_t base)
+{
+	rp_current_ustack = base;
+	rp_current_ustack_size = RP_USER_STACK_SIZE;
+	rp_mpu_region(2, base, RP_USER_STACK_SIZE, 1, 1);
+	rp_dsb_isb();
+}
+
 static bool
 rp_user_range_ok(uintptr_t addr, size_t len)
 {
@@ -244,11 +264,10 @@ rp_user_range_ok(uintptr_t addr, size_t len)
 		return (false);
 	if (addr >= RP_USER_ADDR && end <= RP_USER_ADDR + 0x3000u)
 		return (true);
-	for (i = 0; i < RP_MAXPROC - 1; i++) {
-		uintptr_t base = (uintptr_t)rp_user_stacks[i];
-		if (addr >= base && end <= base + RP_USER_STACK_SIZE)
-			return (true);
-	}
+	if (rp_current_ustack != 0 && addr >= rp_current_ustack &&
+	    end <= rp_current_ustack + rp_current_ustack_size)
+		return (true);
+	(void)i;
 	return (false);
 }
 static bool
@@ -264,11 +283,10 @@ rp_user_writable_ok(uintptr_t addr, size_t len)
 	if (addr >= RP_USER_ADDR + 0x2000u &&
 	    end <= RP_USER_ADDR + 0x3000u)
 		return (true);
-	for (i = 0; i < RP_MAXPROC - 1; i++) {
-		uintptr_t base = (uintptr_t)rp_user_stacks[i];
-		if (addr >= base && end <= base + RP_USER_STACK_SIZE)
-			return (true);
-	}
+	if (rp_current_ustack != 0 && addr >= rp_current_ustack &&
+	    end <= rp_current_ustack + rp_current_ustack_size)
+		return (true);
+	(void)i;
 	return (false);
 }
 static bool
@@ -291,6 +309,7 @@ static inline bool rp_user_writable_ok(uintptr_t addr __unused, size_t len __unu
 static inline bool rp_user_str_ok(const char *s __unused) { return (true); }
 static inline void rp_mpu_disable(void) {}
 static inline void rp_mpu_enable(void) {}
+void rp_mpu_switch_thread(struct thread *td __unused) {}
 #endif
 
 struct rp_proc {
@@ -353,6 +372,22 @@ rp_files_current(void)
 {
 	return (rp_proc_of_thread(curthread)->files);
 }
+
+#ifndef RP2350_M5_NET
+/* Called by cpu_switch before switching to a new thread. */
+void
+rp_mpu_switch_thread(struct thread *td)
+{
+	struct rp_proc *p;
+
+	if (td == NULL)
+		return;
+	p = rp_proc_of_thread(td);
+	if (p != &rp_procs[0] && p->ustack != NULL)
+		rp_mpu_set_user_stack((uintptr_t)p->ustack);
+}
+#endif
+
 
 static bool
 rp_user_argv_ok(char *const *v)
@@ -2014,6 +2049,7 @@ rp_m4_user_thread(void *arg __unused)
 			panic("M4: main user stack missing");
 		top = (uintptr_t)p->ustack + p->ustack_size;
 		rp_mpu_enable();
+		rp_mpu_set_user_stack((uintptr_t)p->ustack);
 		rp_user_enter((uint32_t)(uintptr_t)entry, (uint32_t)top);
 	}
 #else

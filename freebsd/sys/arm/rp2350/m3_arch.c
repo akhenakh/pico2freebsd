@@ -152,9 +152,23 @@ rp2350_systick_isr(void)
 }
 
 void
-rp2350_pendsv_isr(void)
+rp2350_pendsv_preempt(uint32_t *saved, uint32_t *psp_hw)
 {
+	uint32_t *hw;
+
 	rp2350_pendsv_count++;
+	/* Only preempt Thread mode running on PSP (unprivileged userland).
+	 * Handler-mode and kernel Thread-mode contexts are left alone. */
+	if (curthread == NULL || curthread->td_proc == NULL ||
+	    curthread->td_proc == &proc0 || curthread->td_proc->p_pid == 0)
+		return;
+	if ((saved[8] & 4u) == 0)
+		return;
+	hw = psp_hw;
+	if (hw == NULL || hw[6] < 0x20078000u || hw[6] >= 0x2007a000u)
+		return;
+	rp2350_preempts++;
+	kern_yield(PRI_USER);
 }
 
 static void
@@ -251,6 +265,7 @@ struct rp_pcb {
 	uint32_t *sp;
 	uint32_t psp;
 };
+extern void rp_mpu_switch_thread(struct thread *td);
 static inline uint32_t
 rp_get_psp(void)
 {
@@ -423,6 +438,7 @@ cpu_switch(struct thread *old, struct thread *new, struct mtx *mtx)
 	old->td_lock = mtx;
 	op->psp = rp_get_psp();
 	rp_set_psp(np->psp);
+	rp_mpu_switch_thread(new);
 	rp2350_curthread = new;
 	pcpup->pc_curthread = new;
 	rp2350_switch(&op->sp, np->sp);
@@ -436,6 +452,7 @@ cpu_throw(struct thread *old __unused, struct thread *new)
 	struct rp_pcb *np = (struct rp_pcb *)new->td_pcb;
 
 	rp_set_psp(np->psp);
+	rp_mpu_switch_thread(new);
 	rp2350_curthread = new;
 	pcpup->pc_curthread = new;
 	rp2350_throw(np->sp);
@@ -860,9 +877,10 @@ rp_m3_worker(void *arg)
 	}
 	if (rp_m3_done == 2) {
 		printf("rp2350: locking/sleepqueue/callout self-test passed\n");
-		printf("rp2350: SysTick/PendSV ticks=%u pendsv=%u\n",
+		printf("rp2350: SysTick/PendSV ticks=%u pendsv=%u preempts=%u\n",
 		    (unsigned)rp2350_systick_ticks,
-		    (unsigned)rp2350_pendsv_count);
+		    (unsigned)rp2350_pendsv_count,
+		    (unsigned)rp2350_preempts);
 	}
 	for (;;)
 		tsleep(&rp_m3_done, PNOLOCK, "worker", 0);

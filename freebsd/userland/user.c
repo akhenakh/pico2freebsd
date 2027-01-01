@@ -383,6 +383,15 @@ user_main(void)
 		puts("userland: fork/wait4 child exit status ok\n");
 	}
 #endif
+#ifndef RP_M5_SMALL
+	{
+		volatile long spin = 0;
+		for (long si = 0; si < 3000000; si++)
+			spin += si;
+		if (spin == -1)
+			puts("unreachable\n");
+	}
+#endif
 	puts("userland: all syscalls ok, calling execve(/bin/hello)\n");
 	if (sys_getpid() <= 0 || sys_getuid() != 0) {
 		puts("userland: getpid/getuid failed\n");

@@ -173,7 +173,11 @@ systick_handler:
 	.type pendsv_handler, %function
 	.thumb_func
 pendsv_handler:
-	push	{lr}
-	bl	rp2350_pendsv_isr
-	pop	{pc}
+	push	{r4-r11, lr}
+	mov	r0, sp			/* saved r4-r11, EXC_RETURN */
+	mrs	r1, psp
+	bl	rp2350_pendsv_preempt
+	pop	{r4-r11, lr}
+	cpsie	i
+	bx	lr
 	.size pendsv_handler, .-pendsv_handler
