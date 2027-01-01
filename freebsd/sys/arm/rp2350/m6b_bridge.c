@@ -354,6 +354,26 @@ rp_m6b_fib4_lookup(struct in_addr dst)
 	return (NULL);
 }
 
+int
+rp_m6b_link_up(void)
+{
+	return (rp_rb != NULL && rp_rb->link_up != 0);
+}
+
+const char *
+rp_m6b_ssid(void)
+{
+	if (rp_rb == NULL)
+		return ("");
+	return ((const char *)rp_rb->ssid);
+}
+
+void
+rp_m6b_get_mac(uint8_t mac[6])
+{
+	memcpy(mac, rp_m6b_mac, 6);
+}
+
 struct ifnet *
 rp_m6b_ifbyindex(u_int idx)
 {

@@ -297,7 +297,35 @@ void *preload_search_by_type(const char *type __unused) { return (NULL); }
 char *preload_fetch_addr(void *mod __unused) { return (NULL); }
 size_t preload_fetch_size(void *mod __unused) { return (0); }
 char *kern_getenv(const char *name __unused) { return (NULL); }
-int getenv_int(const char *name __unused, int *data __unused) { return (0); }
+/* Built-in tunables sized for the RP2350's small SRAM budget. */
+static const struct {
+	const char *name;
+	int value;
+} rp2350_tunables[] = {
+	{ "kern.ipc.maxsockets", 32 },
+	{ "net.inet.ip.reass_hashsize", 16 },
+	{ "net.inet.tcp.tcbhashsize", 32 },
+	{ "net.inet.tcp.syncache.hashsize", 16 },
+	{ "net.inet.tcp.syncache.bucketlimit", 2 },
+	{ "net.inet.tcp.syncache.cachelimit", 32 },
+	{ "net.inet.tcp.hostcache.hashsize", 16 },
+	{ "net.inet.tcp.hostcache.bucketlimit", 2 },
+	{ "net.inet.tcp.hostcache.cachelimit", 32 },
+};
+int
+getenv_int(const char *name, int *data)
+{
+	size_t i;
+
+	for (i = 0; i < nitems(rp2350_tunables); i++) {
+		if (strcmp(name, rp2350_tunables[i].name) == 0) {
+			if (data != NULL)
+				*data = rp2350_tunables[i].value;
+			return (1);
+		}
+	}
+	return (0);
+}
 void freeenv(char *env __unused) {}
 long long strtoq(const char *nptr __unused, char **endptr __unused, int base __unused) { return (0); }
 int sysctl_remove_oid(struct sysctl_oid *oidp __unused, int del, int recurse __unused) { return (0); }

@@ -106,6 +106,13 @@ void __aeabi_memclr(void *dst, size_t n)
 }
 void __aeabi_memclr4(void *d, size_t n) { __aeabi_memclr(d, n); }
 void __aeabi_memclr8(void *d, size_t n) { __aeabi_memclr(d, n); }
+void __aeabi_memset(void *dst, size_t n, int c)
+{
+	uint8_t *d = dst;
+	while (n-- > 0)
+		*d++ = (uint8_t)c;
+}
+void __aeabi_memset4(void *d, size_t n, int c) { __aeabi_memset(d, n, c); }
 void __aeabi_memmove(void *dst, const void *src, size_t n)
 {
 	uint8_t *d = dst; const uint8_t *s = src;

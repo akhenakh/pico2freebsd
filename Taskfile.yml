@@ -147,6 +147,22 @@ tasks:
     cmds:
       - ./freebsd/test_m6b.sh
 
+  freebsd:m6c:build:
+    desc: Build M6c combined image (FreeBSD kernel SSH + raw CYW43439 core 1)
+    cmds:
+      - ./freebsd/build_m6c.sh
+
+  freebsd:m6c:run:
+    desc: Boot M6c combined image on rp2350sim with CYW43439 board
+    deps: [freebsd:m6c:build]
+    cmds:
+      - ./freebsd/run_m6c.sh {{.CLI_ARGS}}
+
+  freebsd:m6c:test:
+    desc: Build and run M6c kernel SSH/VFS/et0 end-to-end test
+    cmds:
+      - ./freebsd/test_m6c.sh
+
   ui:
     desc: Run FreeBSD/RP2350 in rp2350sim-ui on the console tab (live reload)
     deps: [build]

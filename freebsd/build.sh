@@ -5,10 +5,15 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$here/.." && pwd)
 out=${BUILD_DIR:-"$root/build/freebsd-rp2350"}
+if [ "${M6C_NET:-0}" = 1 ]; then
+	M6B_NET=1
+fi
 if [ "${M5_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m5.elf"
 elif [ "${M6_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m6.elf"
+elif [ "${M6C_NET:-0}" = 1 ]; then
+	elf="$root/build/freebsd-rp2350-m6c.elf"
 elif [ "${M6B_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m6b.elf"
 else
@@ -104,7 +109,21 @@ if [ "${M6_NET:-0}" = 1 ]; then
 	CFLAGS+=(-DRP2350_M6_NET -DCK_USE_CC_BUILTINS=1)
 fi
 if [ "${M6B_NET:-0}" = 1 ]; then
-	CFLAGS+=(-DRP2350_M6B_NET -DCK_USE_CC_BUILTINS=1 -I"$root/src" -I"$root/build/generated")
+	# RP2350 has few threads; shrink the imported sleep-queue hash table
+	# (default 256 cache-line-aligned chains = 16 KiB).
+	CFLAGS+=(-DRP2350_M6B_NET -DCK_USE_CC_BUILTINS=1 -DSC_TABLESIZE=32 -I"$root/src" -I"$root/build/generated")
+fi
+if [ "${M6C_NET:-0}" = 1 ]; then
+	sdk=${PICO_SDK_PATH:-/usr/share/pico-sdk}
+	mbedtls="$sdk/lib/mbedtls"
+	if [ ! -d "$mbedtls/library" ]; then
+		echo "mbedTLS not found under $mbedtls" >&2
+		exit 1
+	fi
+	CFLAGS=(-I"$here/include/mbedtls-compat" "${CFLAGS[@]}"
+		-DRP2350_M6C_NET -DMBEDTLS_CONFIG_FILE=\"rp2350_mbedtls_config.h\"
+		-DPICO2BSD_ROOT_PASSWORD=\"${ROOT_PASSWORD:-freebsd}\"
+		-I"$mbedtls/include" -I"$mbedtls/library")
 fi
 
 # Generate offset.inc (thread field offsets used by critical_enter/exit).
@@ -157,12 +176,25 @@ if [ "${M6_NET:-0}" = 1 ] || [ "${M6B_NET:-0}" = 1 ]; then
 	if [ "${M6B_NET:-0}" = 1 ]; then
 		cc "$here/sys/arm/rp2350/m6b_bridge.c" m6b_bridge
 	fi
+	if [ "${M6C_NET:-0}" = 1 ]; then
+		cc "$here/sys/arm/rp2350/m6c_ssh.c" m6c_ssh
+		mbedtls_files=(
+			aes.c asn1parse.c asn1write.c base64.c bignum.c bignum_core.c
+			constant_time.c ctr_drbg.c ecdh.c ecdsa.c ecp.c
+			ecp_curves.c hmac_drbg.c md.c md5.c oid.c pk.c
+			pk_ecc.c pk_wrap.c pkparse.c platform.c platform_util.c
+			ripemd160.c rsa.c rsa_alt_helpers.c sha1.c sha256.c sha3.c sha512.c
+		)
+		for f in "${mbedtls_files[@]}"; do
+			cc "$mbedtls/library/$f" "mbedtls_$(basename "$f" .c)"
+		done
+	fi
 	m6_net_files=(
 		kern/uipc_mbuf.c kern/uipc_mbuf2.c kern/uipc_sockbuf.c
 		kern/uipc_domain.c kern/uipc_socket.c kern/kern_mbuf.c
 		kern/subr_epoch.c kern/subr_hash.c kern/subr_unit.c
 		libkern/jenkins_hash.c libkern/strcat.c libkern/strnlen.c
-		libkern/inet_ntoa.c crypto/siphash/siphash.c
+		libkern/inet_ntoa.c libkern/strstr.c crypto/siphash/siphash.c
 		contrib/ck/src/ck_epoch.c
 		netinet/in.c netinet/in_proto.c netinet/in_pcb.c netinet/in_rmx.c
 		netinet/ip_input.c netinet/ip_output.c netinet/ip_icmp.c

@@ -896,7 +896,6 @@ rp_m6_net_init(void *arg __unused)
 
 	extern void (*rp2350_net_poll)(void);
 	extern void rp_m6_netisr_drain(void);
-
 	rp_m6_cred_init();
 	rp2350_net_poll = rp_m6_netisr_drain;
 	thread0.td_ucred = &rp_m6_cred;
@@ -1045,7 +1044,7 @@ rp_m6_tcp_test(void)
 		error = solisten(lso, 4, curthread);
 	if (error != 0) {
 		printf("rp2350: M6 TCP bind/listen failed: %d\n", error);
-		goto fail;
+		goto done;
 	}
 
 	error = socreate(PF_INET, &cso, SOCK_STREAM, IPPROTO_TCP,
@@ -1057,7 +1056,7 @@ rp_m6_tcp_test(void)
 	error = soconnect(cso, (struct sockaddr *)&sin, curthread);
 	if (error != 0) {
 		printf("rp2350: M6 TCP connect failed: %d\n", error);
-		goto fail;
+		goto done;
 	}
 	rp_m6_netisr_drain();
 	for (i = 0; i < 1000; i++) {
@@ -1073,11 +1072,11 @@ rp_m6_tcp_test(void)
 	if (aso == NULL) {
 		printf("rp2350: M6 TCP accept queue empty\n");
 		error = ETIMEDOUT;
-		goto fail;
+		goto done;
 	}
 	if (error != 0) {
 		printf("rp2350: M6 TCP solisten_dequeue failed: %d\n", error);
-		goto fail;
+		goto done;
 	}
 
 	cport = sotoinpcb(cso)->inp_lport;
@@ -1085,37 +1084,37 @@ rp_m6_tcp_test(void)
 	    NULL, MSG_DONTWAIT);
 	if (error != 0) {
 		printf("rp2350: M6 TCP send failed: %d\n", error);
-		goto fail;
+		goto done;
 	}
 	rp_m6_netisr_drain();
 	bzero(rbuf, sizeof(rbuf));
 	error = rp_m6_recv(aso, rbuf, sizeof(rbuf), MSG_DONTWAIT);
 	if (error != 0) {
 		printf("rp2350: M6 TCP server recv failed: %d\n", error);
-		goto fail;
+		goto done;
 	}
 	if (strcmp(rbuf, rp_m6_tcp_msg) != 0) {
 		printf("rp2350: M6 TCP data mismatch: '%s'\n", rbuf);
 		error = EIO;
-		goto fail;
+		goto done;
 	}
 	error = rp_m6_send(aso, rp_m6_tcp_reply, sizeof(rp_m6_tcp_reply),
 	    NULL, MSG_DONTWAIT);
 	if (error != 0) {
 		printf("rp2350: M6 TCP reply send failed: %d\n", error);
-		goto fail;
+		goto done;
 	}
 	rp_m6_netisr_drain();
 	bzero(rbuf, sizeof(rbuf));
 	error = rp_m6_recv(cso, rbuf, sizeof(rbuf), MSG_DONTWAIT);
 	if (error != 0) {
 		printf("rp2350: M6 TCP client recv failed: %d\n", error);
-		goto fail;
+		goto done;
 	}
 	if (strcmp(rbuf, rp_m6_tcp_reply) != 0) {
 		printf("rp2350: M6 TCP reply mismatch: '%s'\n", rbuf);
 		error = EIO;
-		goto fail;
+		goto done;
 	}
 
 	bzero(&peer, sizeof(peer));
@@ -1127,12 +1126,12 @@ rp_m6_tcp_test(void)
 		printf("rp2350: M6 TCP soaccept failed: %d family=%d port=%u\n",
 		    error, peer.sin_family, ntohs(peer.sin_port));
 		error = error != 0 ? error : EINVAL;
-		goto fail;
+		goto done;
 	}
 	printf("rp2350: M6 TCP loopback send/recv/accept OK (%u bytes)\n",
 	    (unsigned)sizeof(rp_m6_tcp_msg));
-	return (0);
-fail:
+	error = 0;
+done:
 	if (lso != NULL)
 		soclose(lso);
 	if (cso != NULL)
@@ -1165,7 +1164,7 @@ rp_m6_udp_test(void)
 	error = sobind(sso, (struct sockaddr *)&sin, curthread);
 	if (error != 0) {
 		printf("rp2350: M6 UDP bind failed: %d\n", error);
-		goto fail;
+		goto done;
 	}
 	error = socreate(PF_INET, &cso, SOCK_DGRAM, IPPROTO_UDP,
 	    &rp_m6_cred, curthread);
@@ -1178,7 +1177,7 @@ rp_m6_udp_test(void)
 	    (struct sockaddr *)&sin, MSG_DONTWAIT);
 	if (error != 0) {
 		printf("rp2350: M6 UDP send failed: %d\n", error);
-		goto fail;
+		goto done;
 	}
 	rp_m6_netisr_drain();
 	bzero(rbuf, sizeof(rbuf));
@@ -1192,17 +1191,17 @@ rp_m6_udp_test(void)
 	}
 	if (error != 0) {
 		printf("rp2350: M6 UDP recv failed: %d\n", error);
-		goto fail;
+		goto done;
 	}
 	if (strcmp(rbuf, rp_m6_udp_msg) != 0) {
 		printf("rp2350: M6 UDP data mismatch: '%s'\n", rbuf);
 		error = EIO;
-		goto fail;
+		goto done;
 	}
 	printf("rp2350: M6 UDP loopback send/recv OK (%u bytes)\n",
 	    (unsigned)sizeof(rp_m6_udp_msg));
-	return (0);
-fail:
+	error = 0;
+done:
 	if (sso != NULL)
 		soclose(sso);
 	if (cso != NULL)

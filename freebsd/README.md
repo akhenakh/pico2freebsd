@@ -154,8 +154,29 @@ working board image remains available as a test oracle.
     stack while keeping M5's `0x20048000` split unchanged.
   - Full FreeBSD `if_ethersubr`/`netinet/if_ether`/LLTABLE/route are still
     replaced by the minimal `m6b_bridge.c` edge; IPv4 is statically
-    configured (no DHCP client yet), and core 1 has no SSH.  M6c/M6d remain:
-    move SSH and the remaining network userland onto the FreeBSD side.
+    configured (no DHCP client yet), and core 1 has no SSH.
+- **M6c — DONE:** SSH-2 server inside the FreeBSD kernel on core 0.
+  - `sys/arm/rp2350/m6c_ssh.c` ports the M5 SSH-2 protocol/crypto server
+    (Curve25519-SHA256, RSA-2048 host key, AES-128-CTR, HMAC-SHA2-256,
+    password auth) to the FreeBSD socket API: `socreate`/`sobind`/`solisten`/
+    `solisten_dequeue`/`sosend`/`soreceive` over the real FreeBSD TCP stack
+    and the M6b `et0` raw-Ethernet bridge.  It listens on `10.0.2.15:22`.
+  - mbedTLS is compiled into the FreeBSD kernel with kernel allocator/platform
+    hooks (`rp2350_mbedtls_config.h`, `freebsd/include/mbedtls-compat/`),
+    AES ROM tables, and reduced mbedTLS kernel context/buffers.  The M5 core-1
+    lwIP/SSH path is untouched and remains available as the legacy image.
+  - The SSH shell executes local commands on core 0 against the FreeBSD ramfs
+    (`uname`, `cat`, `ls`, `pwd`, `echo`, `whoami`, `ifconfig`, `help`) and
+    supports interactive sessions.  Waiting loops yield via `kern_yield()`
+    so the cooperative scheduler still runs M3/network threads.
+  - The port sizes FreeBSD network tunables for the 520 KiB SRAM (`ipq`
+    reassembly, TCP syncache/hostcache/tcb hash tables) through built-in
+    `getenv_int()` defaults and shrinks the imported sleep-queue table to 32
+    chains.  The M6c boot selftests still run M1–M6b; `./freebsd/test_m6c.sh`
+    asserts them plus an OpenSSH exec session over the simulator's
+    `127.0.0.1:2222 -> 10.0.2.15:22` forward (`M6c OK`).
+  - M6d remains final consolidation: promote the FreeBSD SSH image as the
+    primary target and relegate the M5 lwIP/core-1 path to legacy.
 
 ## Current limitations
 
@@ -171,12 +192,12 @@ working board image remains available as a test oracle.
   network commands on core 1; it is not a full FreeBSD userland shell.
 - Combined-image layout is a fixed SRAM/flash split; real-hardware picobin
   wrapping and flash programming are not done yet.
-- M6b's FreeBSD network stack is a real mbuf/socket/netinet stack over a
+- M6b/M6c's FreeBSD network stack is a real mbuf/socket/netinet stack over a
   minimal port Ethernet/ARP edge, not full FreeBSD `sys/net/if.c`,
   `if_ethersubr`, `netinet/if_ether`, LLTABLE or route code.  IPv4 is
   statically configured (10.0.2.15/24, gateway 10.0.2.2); there is no DHCP
-  client or SSH server on the FreeBSD side yet.  Moving SSH onto core 0 and
-  dropping the remaining M5 lwIP/core-1 network stack remain future work.
+  client yet.  SSH now runs on the FreeBSD core; the M5 lwIP/core-1 image is
+  kept as the legacy compatibility target.
 
 ## Build and run
 
@@ -202,6 +223,10 @@ M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack -> build/freebsd
 ./freebsd/build_m6b.sh       # raw CYW43439 core1 + FreeBSD core0 -> build/freebsd-m6b.elf
 ./freebsd/run_m6b.sh         # boot M6b with CYW43439 board
 ./freebsd/test_m6b.sh        # build + assert raw-Ethernet ARP + UDP/NTP selftest
+
+./freebsd/build_m6c.sh       # raw CYW43439 core1 + FreeBSD core0 SSH -> build/freebsd-m6c.elf
+./freebsd/run_m6c.sh         # boot M6c with CYW43439 board (SSH on 10.0.2.15:22)
+./freebsd/test_m6c.sh        # build + assert M6c SSH/VFS/et0 end-to-end
 ```
 
 Expected M1 output on UART0:
@@ -226,7 +251,7 @@ rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)
   `0x10000000` (standalone/M6a) or `0x10100000` (M5/M6b), SRAM at
   `0x20048000` for M1-M5, `0x20000000` (length `0x7f000`) for standalone
   M6a, or `0x20008000` (length `0x77000`, after raw CYW43439 core 1) for
-  M6b, 16 KiB stack at top. Loader uses ELF physical addresses, so `.data` is
+  M6b/M6c, 16 KiB stack at top. Loader uses ELF physical addresses, so `.data` is
   linked with physical = virtual SRAM address.
   Link the Cortex-M33 `thumb/v8-m.main/nofp/libgcc.a` multilib, not the
   default ARM-state archive (which faults on M33).
