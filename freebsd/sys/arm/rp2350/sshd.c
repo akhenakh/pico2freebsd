@@ -214,6 +214,10 @@ extern int rp_vfs_mkdir(const char *path);
 extern int rp_vfs_unlink(const char *path);
 extern int rp_vfs_rename(const char *from, const char *to);
 extern int rp_vfs_df(char *out, size_t cap);
+extern int rp_eth_route_add(uint32_t net, uint32_t mask, uint32_t gw);
+extern int rp_eth_route_del(uint32_t net, uint32_t mask, uint32_t gw);
+extern int rp_dns_resolve(const char *name, char *out, size_t cap);
+extern int tcp_sendspace, tcp_recvspace;
 extern int rp_ssh_auth_seed(void);
 extern int rp_sched_list_threads(char *buf, size_t cap);
 extern uint32_t rp_vm_total_pages(void);
@@ -1221,6 +1225,75 @@ ssh_out_append(char *out, size_t cap, size_t *len, const char *s)
 }
 
 static int
+ssh_parse_ipv4(const char *s, uint32_t *out, const char **endp)
+{
+	uint32_t v = 0;
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		unsigned oct = 0;
+		int digits = 0;
+
+		while (*s >= '0' && *s <= '9') {
+			oct = oct * 10 + (unsigned)(*s - '0');
+			if (oct > 255)
+				return (-1);
+			digits++;
+			s++;
+		}
+		if (digits == 0)
+			return (-1);
+		v = (v << 8) | oct;
+		if (i < 3) {
+			if (*s != '.')
+				return (-1);
+			s++;
+		}
+	}
+	if (endp != NULL)
+		*endp = s;
+	*out = v;
+	return (0);
+}
+
+static int
+ssh_parse_dest(const char *s, uint32_t *net, uint32_t *mask,
+    const char **endp)
+{
+	const char *p;
+	uint32_t addr;
+	int plen = 32;
+
+	if (strncmp(s, "default", 7) == 0 &&
+	    (s[7] == '\0' || s[7] == ' ' || s[7] == '\t')) {
+		*net = 0;
+		*mask = 0;
+		if (endp != NULL)
+			*endp = s + 7;
+		return (0);
+	}
+	if (ssh_parse_ipv4(s, &addr, &p) != 0)
+		return (-1);
+	if (*p == '/') {
+		p++;
+		plen = 0;
+		if (*p < '0' || *p > '9')
+			return (-1);
+		while (*p >= '0' && *p <= '9') {
+			plen = plen * 10 + (*p - '0');
+			if (plen > 32)
+				return (-1);
+			p++;
+		}
+	}
+	*mask = plen == 0 ? 0 : (0xffffffffu << (32 - plen));
+	*net = addr & *mask;
+	if (endp != NULL)
+		*endp = p;
+	return (0);
+}
+
+static int
 ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 {
 	size_t len = 0;
@@ -1280,11 +1353,60 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 	} else if (strcmp(cmd, "route") == 0) {
 		int n = rp_eth_route_dump(out, cap);
 		len = n > 0 ? (size_t)n : 0;
+	} else if (strncmp(cmd, "route add ", 10) == 0 ||
+	    strncmp(cmd, "route del ", 10) == 0) {
+		const char *p = cmd + 10;
+		const char *next;
+		uint32_t net, mask, gw = 0;
+		int adding = cmd[6] == 'a';
+		int rc;
+
+		while (*p == ' ')
+			p++;
+		if (ssh_parse_dest(p, &net, &mask, &next) != 0) {
+			ssh_out_append(out, cap, &len, "route: bad destination\n");
+			*out_len = len;
+			return (1);
+		}
+		p = next;
+		while (*p == ' ')
+			p++;
+		if (*p != '\0') {
+			if (ssh_parse_ipv4(p, &gw, &next) != 0 ||
+			    *next != '\0') {
+				ssh_out_append(out, cap, &len, "route: bad gateway\n");
+				*out_len = len;
+				return (1);
+			}
+		} else if (!adding) {
+			gw = rp_eth_get_gateway();
+		}
+		if (adding && gw == 0) {
+			ssh_out_append(out, cap, &len, "route: missing gateway\n");
+			*out_len = len;
+			return (1);
+		}
+		rc = adding ? rp_eth_route_add(net, mask, gw) :
+		    rp_eth_route_del(net, mask, gw);
+		if (rc != 0) {
+			ssh_out_append(out, cap, &len, "route: operation failed\n");
+			*out_len = len;
+			return (1);
+		}
 	} else if (strcmp(cmd, "netstat") == 0) {
 		int n = rp_eth_stats_dump(out, cap);
 		len = n > 0 ? (size_t)n : 0;
 	} else if (strcmp(cmd, "ntp") == 0) {
 		int n = rp_eth_ntp_query(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	} else if (strncmp(cmd, "dns ", 4) == 0 ||
+	    strncmp(cmd, "nslookup ", 9) == 0) {
+		const char *arg = cmd + (cmd[0] == 'd' ? 4 : 9);
+		int n;
+
+		while (*arg == ' ')
+			arg++;
+		n = rp_dns_resolve(arg, out, cap);
 		len = n > 0 ? (size_t)n : 0;
 	} else if (strcmp(cmd, "sysctl") == 0) {
 		snprintf(out, cap,
@@ -1302,7 +1424,9 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		    "kern.bootverbose=%d\n"
 		    "kern.unprivileged_userland=1\n"
 		    "hw.mpu=on\n"
-		    "net.inet.ip.forwarding=0\n",
+		    "net.inet.ip.forwarding=0\n"
+		    "net.inet.tcp.sendspace=%d\n"
+		    "net.inet.tcp.recvspace=%d\n",
 		    hz, (unsigned)rp_vm_total_pages(),
 		    (unsigned)rp_vm_free_pages(),
 		    (unsigned)rp2350_systick_ticks,
@@ -1310,7 +1434,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		    (unsigned)rp2350_softclock_runs,
 		    (unsigned)rp2350_preempts,
 		    (unsigned)rp2350_preempt_pending,
-		    bootverbose);
+		    bootverbose, tcp_sendspace, tcp_recvspace);
 		len = strlen(out);
 	} else if (strcmp(cmd, "verbose") == 0) {
 		bootverbose = bootverbose ? 0 : 1;
@@ -1335,7 +1459,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 	} else if (strcmp(cmd, "labs") == 0) {
 		snprintf(out, cap,
 		    "Teaching labs:\n"
-		    "  labs -> uname/ps/sysctl/vmstat/ifconfig/route/arp/netstat/ntp/usb\n"
+		    "  labs -> uname/ps/sysctl/vmstat/ifconfig/route/arp/netstat/ntp/dns/usb\n"
 		    "  dmesg/trace/verbose -> boot log, syscall trace, SYSINIT verbose switch\n"
 		    "  cat, ls, mkdir, rm, mv, df, echo > -> FreeBSD VFS syscalls\n"
 		    "  userland: unprivileged PSP + MPU + copyin checks\n"
@@ -1349,8 +1473,9 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		ssh_out_append(out, cap, &len,
 		    "FreeBSD/RP2350 shell: uname, cat PATH, ls [PATH], "
 		    "mkdir PATH, rm PATH, mv FROM TO, echo TEXT [> PATH], df, "
-		    "pwd, whoami, ifconfig, ps, vmstat, sysctl, arp, route, "
-		    "netstat, ntp, usb, verbose, dmesg, trace, labs\n");
+		    "pwd, whoami, ifconfig [-a|lo0|et0], ps, vmstat, sysctl, "
+		    "arp, route [add|del], netstat, ntp, dns NAME, usb, "
+		    "verbose, dmesg, trace, labs\n");
 	} else if (strncmp(cmd, "mkdir ", 6) == 0) {
 		int rc = rp_vfs_mkdir(cmd + 6);
 		if (rc != 0) {
@@ -1435,7 +1560,12 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 				return (1);
 			}
 		}
+	} else if (strcmp(cmd, "ifconfig lo0") == 0) {
+		ssh_out_append(out, cap, &len,
+		    "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\n"
+		    "\tinet 127.0.0.1 netmask 0xff000000\n");
 	} else if (strcmp(cmd, "ifconfig") == 0 ||
+	    strcmp(cmd, "ifconfig -a") == 0 ||
 	    strcmp(cmd, "ifconfig et0") == 0) {
 		uint8_t mac[6];
 		char *line = ssh_bufs->shell_line2;
@@ -1463,6 +1593,10 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		    rp_eth_link_up() ? "up" : "down", rp_eth_ssid(),
 		    rp_eth_dhcp_configured() ? "leased" : "pending");
 		ssh_out_append(out, cap, &len, line);
+		if (strcmp(cmd, "ifconfig et0") != 0)
+			ssh_out_append(out, cap, &len,
+			    "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> "
+			    "mtu 16384\n\tinet 127.0.0.1 netmask 0xff000000\n");
 	} else {
 		ssh_out_append(out, cap, &len, "sh: ");
 		ssh_out_append(out, cap, &len, cmd);

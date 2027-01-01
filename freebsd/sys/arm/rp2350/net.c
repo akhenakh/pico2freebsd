@@ -311,12 +311,22 @@ static struct rp_net_rxent rp_net_rxq[RP_NET_RXQ_SIZE];
 static u_int rp_net_rxq_head, rp_net_rxq_tail;
 static volatile int rp_net_rxq_draining;
 static const struct netisr_handler *rp_netisr_handlers[16];
+/* Deterministic single-packet loss hook for the TCP retransmit selftest. */
+static volatile int rp_net_drop_next_ip;
+static volatile int rp_net_dropped_ip;
 
 static void
 rp_net_rxq_enqueue(u_int proto, struct mbuf *m)
 {
 	u_int next = (rp_net_rxq_tail + 1) % RP_NET_RXQ_SIZE;
 
+	if ((proto == NETISR_IP || proto == NETISR_IP_DIRECT) &&
+	    rp_net_drop_next_ip > 0) {
+		rp_net_drop_next_ip--;
+		rp_net_dropped_ip++;
+		m_freem(m);
+		return;
+	}
 	if (next == rp_net_rxq_head) {
 		m_freem(m);
 		return;
@@ -644,7 +654,8 @@ rp_route_del_prefix(if_t ifp, uint32_t net, uint32_t mask)
 }
 
 int
-rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw)
+rp_route_add_gateway_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net,
+    uint32_t mask, uint32_t gw)
 {
 	struct sockaddr_in dst, nm, gate;
 	struct rt_addrinfo info;
@@ -655,11 +666,11 @@ rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw)
 	bzero(&dst, sizeof(dst));
 	dst.sin_len = sizeof(dst);
 	dst.sin_family = AF_INET;
-	dst.sin_addr.s_addr = INADDR_ANY;
+	dst.sin_addr.s_addr = htonl(net & mask);
 	bzero(&nm, sizeof(nm));
 	nm.sin_len = sizeof(nm);
 	nm.sin_family = AF_INET;
-	nm.sin_addr.s_addr = INADDR_ANY;
+	nm.sin_addr.s_addr = htonl(mask);
 	bzero(&gate, sizeof(gate));
 	gate.sin_len = sizeof(gate);
 	gate.sin_family = AF_INET;
@@ -667,9 +678,11 @@ rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw)
 	bzero(&info, sizeof(info));
 	info.rti_ifp = ifp;
 	info.rti_ifa = ifa;
-	info.rti_flags = RTF_UP | RTF_GATEWAY | RTF_STATIC;
+	info.rti_flags = RTF_UP | RTF_GATEWAY | RTF_STATIC |
+	    (mask == 0xffffffffu ? RTF_HOST : 0);
 	info.rti_info[RTAX_DST] = (struct sockaddr *)&dst;
-	info.rti_info[RTAX_NETMASK] = (struct sockaddr *)&nm;
+	info.rti_info[RTAX_NETMASK] =
+	    mask == 0xffffffffu ? NULL : (struct sockaddr *)&nm;
 	info.rti_info[RTAX_GATEWAY] = (struct sockaddr *)&gate;
 	NET_EPOCH_ENTER(et);
 	error = rib_add_route(ifp->if_fib, &info, &rc);
@@ -678,26 +691,46 @@ rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw)
 }
 
 int
-rp_route_del_gateway(if_t ifp, uint32_t gw)
+rp_route_del_gateway_prefix(if_t ifp, uint32_t net, uint32_t mask,
+    uint32_t gw)
 {
 	struct sockaddr_in dst, gate;
 	struct rib_cmd_info rc;
 	struct epoch_tracker et;
-	int error;
+	int error, plen;
 
 	bzero(&dst, sizeof(dst));
 	dst.sin_len = sizeof(dst);
 	dst.sin_family = AF_INET;
-	dst.sin_addr.s_addr = INADDR_ANY;
+	dst.sin_addr.s_addr = htonl(net & mask);
+	plen = __builtin_popcount(mask);
 	bzero(&gate, sizeof(gate));
 	gate.sin_len = sizeof(gate);
 	gate.sin_family = AF_INET;
 	gate.sin_addr.s_addr = htonl(gw);
 	NET_EPOCH_ENTER(et);
-	error = rib_del_route_px_gw(ifp->if_fib, (struct sockaddr *)&dst, 0,
-	    (const struct sockaddr *)&gate, RTM_F_FORCE, &rc);
+	if (gw != 0)
+		error = rib_del_route_px_gw(ifp->if_fib,
+		    (struct sockaddr *)&dst, plen,
+		    (const struct sockaddr *)&gate, RTM_F_FORCE, &rc);
+	else
+		error = rib_del_route_px(ifp->if_fib,
+		    (struct sockaddr *)&dst, plen, NULL, NULL,
+		    RTM_F_FORCE, &rc);
 	NET_EPOCH_EXIT(et);
 	return (error == ESRCH || error == ENOENT ? 0 : error);
+}
+
+int
+rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw)
+{
+	return (rp_route_add_gateway_prefix(ifp, ifa, 0, 0, gw));
+}
+
+int
+rp_route_del_gateway(if_t ifp, uint32_t gw)
+{
+	return (rp_route_del_gateway_prefix(ifp, 0, 0, gw));
 }
 
 int
@@ -988,7 +1021,15 @@ rp_net_init(void *arg __unused)
 
 	extern void (*rp2350_net_poll)(void);
 	extern void rp_netisr_drain(void);
+	extern int tcp_sendspace, tcp_recvspace;
+	extern u_long sb_max;
+
 	rp_net_cred_init();
+	/* RP2350 socket buffers: keep TCP memory bounded in the 520 KiB
+	 * SRAM budget while leaving room for interactive SSH and shells. */
+	sb_max = 65536;
+	tcp_sendspace = 16384;
+	tcp_recvspace = 32768;
 	rp2350_net_poll = rp_netisr_drain;
 	thread0.td_ucred = &rp_net_cred;
 	thread0.td_realucred = &rp_net_cred;
@@ -1065,6 +1106,10 @@ SYSINIT(rp2350_net_epoch, SI_SUB_EPOCH, SI_ORDER_ANY, rp_net_epoch_init, NULL);
 static const char rp_net_tcp_msg[] = "FreeBSD mbuf/netinet loopback TCP ok";
 static const char rp_net_tcp_reply[] = "accepted over lo0";
 static const char rp_net_udp_msg[] = "FreeBSD mbuf/netinet loopback UDP ok";
+static const char rp_net_retx_msg[] = "FreeBSD TCP retransmit probe";
+#define	RP_NET_STRESS_LEN	4096
+static uint8_t rp_net_stress_tx[RP_NET_STRESS_LEN];
+static uint8_t rp_net_stress_rx[RP_NET_STRESS_LEN];
 
 static void
 rp_net_uio_init(struct uio *uio, struct iovec *iov, void *buf, size_t n,
@@ -1110,9 +1155,22 @@ rp_net_tcp_test(void)
 	struct socket *lso = NULL, *cso = NULL, *aso = NULL;
 	char rbuf[64];
 	uint16_t cport;
-	int error, i;
+	unsigned old_mtu;
+	int old_rexmit, error, i;
 
 	printf("rp2350: TCP loopback self-test starting\n");
+	{
+		extern int tcp_rexmit_initial;
+
+		old_mtu = loif->if_mtu;
+		old_rexmit = tcp_rexmit_initial;
+		/* Smaller segments for the stress path and a short RTO so the
+		 * packet-loss retransmit test stays quick in virtual time. */
+		loif->if_mtu = 1500;
+		tcp_rexmit_initial = hz / 10;
+		if (tcp_rexmit_initial < 1)
+			tcp_rexmit_initial = 1;
+	}
 	error = socreate(PF_INET, &lso, SOCK_STREAM, IPPROTO_TCP,
 	    &rp_net_cred, curthread);
 	if (error != 0) {
@@ -1215,8 +1273,166 @@ rp_net_tcp_test(void)
 	}
 	printf("rp2350: TCP loopback self-test passed (%u bytes)\n",
 	    (unsigned)sizeof(rp_net_tcp_msg));
+
+	/* Stream stress: 4 KiB over a 1500 MTU loopback, multiple segments. */
+	for (i = 0; i < RP_NET_STRESS_LEN; i++)
+		rp_net_stress_tx[i] = (uint8_t)((i * 7 + 3) & 0xff);
+	bzero(rp_net_stress_rx, sizeof(rp_net_stress_rx));
+	{
+		struct uio suio;
+		struct iovec siov;
+		size_t sent = 0, gotbytes = 0;
+		int spins = 0;
+
+		rp_net_uio_init(&suio, &siov, rp_net_stress_tx,
+		    RP_NET_STRESS_LEN, UIO_WRITE);
+		while (sent < RP_NET_STRESS_LEN && spins++ < 20000) {
+			size_t want = RP_NET_STRESS_LEN - sent;
+			int flags = MSG_DONTWAIT;
+
+			siov.iov_base = rp_net_stress_tx + sent;
+			siov.iov_len = want;
+			suio.uio_iov = &siov;
+			suio.uio_iovcnt = 1;
+			suio.uio_resid = (ssize_t)want;
+			error = sosend(cso, NULL, &suio, NULL, NULL,
+			    flags, curthread);
+			if (error == 0) {
+				size_t n = want - (size_t)suio.uio_resid;
+				sent += n;
+				if (n == 0)
+					break;
+			} else if (error != EWOULDBLOCK && error != EAGAIN) {
+				break;
+			}
+			rp_netisr_drain();
+		}
+		if (error != 0 || sent != RP_NET_STRESS_LEN) {
+			printf("rp2350: TCP stress send failed sent=%u err=%d\n",
+			    (unsigned)sent, error);
+			error = EIO;
+			goto done;
+		}
+		spins = 0;
+		while (gotbytes < RP_NET_STRESS_LEN && spins++ < 20000) {
+			struct uio ruio;
+			struct iovec riov;
+			size_t want = RP_NET_STRESS_LEN - gotbytes;
+			int flags = MSG_DONTWAIT;
+
+			rp_netisr_drain();
+			rp_net_uio_init(&ruio, &riov,
+			    rp_net_stress_rx + gotbytes, want, UIO_READ);
+			flags = MSG_DONTWAIT;
+			error = soreceive(aso, NULL, &ruio, NULL, NULL,
+			    &flags);
+			if (error == 0) {
+				gotbytes += want - (size_t)ruio.uio_resid;
+			} else if (error == EWOULDBLOCK || error == EAGAIN) {
+				DELAY(100);
+			} else {
+				break;
+			}
+		}
+		if (error != 0 && error != EWOULDBLOCK && error != EAGAIN) {
+			printf("rp2350: TCP stress recv failed err=%d\n",
+			    error);
+			error = EIO;
+			goto done;
+		}
+		if (gotbytes != RP_NET_STRESS_LEN ||
+		    memcmp(rp_net_stress_tx, rp_net_stress_rx,
+		    RP_NET_STRESS_LEN) != 0) {
+			printf("rp2350: TCP stress mismatch got=%u\n",
+			    (unsigned)gotbytes);
+			error = EIO;
+			goto done;
+		}
+		rp_netisr_drain();
+	}
+	/* Retransmit: drop the first data segment and wait for RTO recovery. */
+	{
+		extern counter_u64_t tcpstat[];
+		counter_u64_t *rexp;
+		uint64_t rex_before = 0, rex_after = 0;
+		int dropped_before = rp_net_dropped_ip;
+		int got = 0;
+		int flags;
+
+		rexp = &tcpstat[offsetof(struct tcpstat, tcps_sndrexmitpack) /
+		    sizeof(uint64_t)];
+		if (*rexp != 0)
+			rex_before = counter_u64_fetch(*rexp);
+		rp_net_drop_next_ip = 1;
+		error = rp_net_send(cso, rp_net_retx_msg,
+		    sizeof(rp_net_retx_msg), NULL, MSG_DONTWAIT);
+		if (error != 0) {
+			printf("rp2350: TCP retransmit send failed err=%d\n",
+			    error);
+			error = EIO;
+			goto done;
+		}
+		rp_netisr_drain();
+		for (i = 0; i < 1000; i++) {
+			struct uio ruio;
+			struct iovec riov;
+
+			rp_netisr_drain();
+			bzero(rbuf, sizeof(rbuf));
+			rp_net_uio_init(&ruio, &riov, rbuf, sizeof(rbuf),
+			    UIO_READ);
+			flags = MSG_DONTWAIT;
+			error = soreceive(aso, NULL, &ruio, NULL, NULL,
+			    &flags);
+			if (error == 0) {
+				got = (int)(sizeof(rbuf) - (size_t)ruio.uio_resid);
+				break;
+			}
+			if (error != EWOULDBLOCK && error != EAGAIN) {
+				printf("rp2350: TCP retransmit recv err=%d\n",
+				    error);
+				error = EIO;
+				goto done;
+			}
+			tsleep(&rp_net_rxq, PNOLOCK, "tcprtx", 1);
+		}
+		rp_net_drop_next_ip = 0;
+		if (got != (int)sizeof(rp_net_retx_msg) ||
+		    memcmp(rbuf, rp_net_retx_msg, sizeof(rp_net_retx_msg)) != 0) {
+			printf("rp2350: TCP retransmit timeout got=%d drop=%d\n",
+			    got, rp_net_dropped_ip - dropped_before);
+			error = ETIMEDOUT;
+			goto done;
+		}
+		if (rp_net_dropped_ip == dropped_before) {
+			printf("rp2350: TCP retransmit drop hook missed\n");
+			error = EIO;
+			goto done;
+		}
+		if (rexp != NULL && *rexp != 0) {
+			rex_after = counter_u64_fetch(*rexp);
+			if (rex_after <= rex_before) {
+				printf("rp2350: TCP retransmit counter "
+				    "did not advance (%llu)\n",
+				    (unsigned long long)rex_after);
+				error = EIO;
+				goto done;
+			}
+		}
+		rp_netisr_drain();
+		printf("rp2350: TCP retransmit/stress self-test passed "
+		    "(%u bytes, 1 drop, rexmit %llu)\n",
+		    RP_NET_STRESS_LEN,
+		    (unsigned long long)(rex_after - rex_before));
+	}
 	error = 0;
 done:
+	rp_net_drop_next_ip = 0;
+	loif->if_mtu = old_mtu;
+	{
+		extern int tcp_rexmit_initial;
+		tcp_rexmit_initial = old_rexmit;
+	}
 	if (lso != NULL)
 		soclose(lso);
 	if (cso != NULL)

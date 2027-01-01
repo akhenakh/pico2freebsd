@@ -151,7 +151,14 @@ def main():
                 port,
                 "echo interactive-ok\n"
                 "ps\nvmstat\nsysctl\narp\nroute\nnetstat\n"
-                "ntp\nverbose\ndmesg\ntrace\nlabs\nexit\n", askpass)
+                "ntp\nverbose\ndmesg\ntrace\nlabs\n"
+                "ifconfig -a\nifconfig lo0\n"
+                "dns app.lan\n"
+                "echo mv-ok > /mvsrc\ndf\nmv /mvsrc /mvdst\n"
+                "cat /mvdst\n"
+                "route add 10.9.0.0/16 10.0.2.2\nroute\n"
+                "route del 10.9.0.0/16 10.0.2.2\n"
+                "exit\n", askpass)
             key_src = HERE / "scripts" / "ssh_test_key"
             key_tmp = Path("/tmp/opencode/ssh_test_key")
             if key_src.exists():
@@ -182,8 +189,16 @@ def main():
                  "ntp: 10.0.2.2:123 reply 48 bytes" in out_i and
                  "inet: ip=" in out_i and
                  "Teaching labs:" in out_i and "execve(59)" in out_i and
-                 "kern.bootverbose=" in out_i and "rp2350: SysTick" in out_i,
-                 f"rc={rc_i} out={out_i[-1000:]!r} err={err_i[-300:]!r}"),
+                 "kern.bootverbose=" in out_i and "rp2350: SysTick" in out_i and
+                 "lo0: flags=8049" in out_i and "127.0.0.1" in out_i and
+                 "dns: app.lan -> 10.0.2.2" in out_i and
+                 "10.9.0.0/16 via 10.0.2.2 et0" in out_i and
+                 "ramfs:" in out_i and "namemax 255" in out_i and
+                 "mv-ok" in out_i and
+                 "net.inet.tcp.sendspace=16384" in out_i and
+                 "net.inet.tcp.recvspace=32768" in out_i and
+                 "tcp_rexmit=" in out_i,
+                 f"rc={rc_i} out={out_i[-1500:]!r} err={err_i[-300:]!r}"),
                 ("ssh publickey auth", rc_k == 0 and "root" in out_k and
                  "hello from FreeBSD ramfs" in out_k,
                  f"rc={rc_k} out={out_k[-300:]!r} err={err_k[-300:]!r}"),
@@ -205,6 +220,7 @@ def main():
             "rp2350: SysTick/PendSV ticks=",
             "rp2350: sshd listening on 10.0.2.15:22",
             "rp2350: usb: CDC ACM console attached",
+            "rp2350: TCP retransmit/stress self-test passed",
         ]:
             good = needle in console
             print(f"{'ok' if good else 'FAIL'}: console contains {needle!r}")

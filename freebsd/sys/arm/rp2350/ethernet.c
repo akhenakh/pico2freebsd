@@ -70,6 +70,10 @@ extern int rp_route_add_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net, uint3
 extern int rp_route_del_prefix(if_t ifp, uint32_t net, uint32_t mask);
 extern int rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw);
 extern int rp_route_del_gateway(if_t ifp, uint32_t gw);
+extern int rp_route_add_gateway_prefix(if_t ifp, struct ifaddr *ifa,
+    uint32_t net, uint32_t mask, uint32_t gw);
+extern int rp_route_del_gateway_prefix(if_t ifp, uint32_t net,
+    uint32_t mask, uint32_t gw);
 void rp_eth_poll(void);
 
 static inline void
@@ -144,6 +148,27 @@ rp_eth_wait_arp(uint32_t ip_host, struct ether_header *eh)
 		DELAY(100);
 	}
 	return (-1);
+}
+
+int
+rp_eth_arp_resolve(uint32_t ip_host)
+{
+	struct ether_header eh;
+
+	return (rp_eth_wait_arp(ip_host, &eh));
+}
+
+int
+rp_eth_route_add(uint32_t net, uint32_t mask, uint32_t gw)
+{
+	return (rp_route_add_gateway_prefix(&rp_eth_if,
+	    &rp_eth_ia.ia_ifa, net, mask, gw));
+}
+
+int
+rp_eth_route_del(uint32_t net, uint32_t mask, uint32_t gw)
+{
+	return (rp_route_del_gateway_prefix(&rp_eth_if, net, mask, gw));
 }
 
 static void
@@ -421,8 +446,9 @@ int
 rp_eth_stats_dump(char *out, size_t cap)
 {
 	uint32_t ip = rp_eth_ip, gw = rp_eth_gateway, dns = rp_eth_dns;
-	uint64_t ips = 0, tcps = 0, udps = 0;
+	uint64_t ips = 0, tcps = 0, udps = 0, rexmit = 0, rexmtto = 0;
 	counter_u64_t *ipsp = NULL, *tcpsp = NULL, *udpsp = NULL;
+	counter_u64_t *rexp = NULL, *ttop = NULL;
 	int n;
 
 	if (cap == 0)
@@ -435,17 +461,26 @@ rp_eth_stats_dump(char *out, size_t cap)
 		    sizeof(uint64_t)];
 		udpsp = &udpstat[offsetof(struct udpstat, udps_ipackets) /
 		    sizeof(uint64_t)];
+		rexp = &tcpstat[offsetof(struct tcpstat, tcps_sndrexmitpack) /
+		    sizeof(uint64_t)];
+		ttop = &tcpstat[offsetof(struct tcpstat, tcps_rexmttimeo) /
+		    sizeof(uint64_t)];
 		if (*ipsp != 0)
 			ips = counter_u64_fetch(*ipsp);
 		if (*tcpsp != 0)
 			tcps = counter_u64_fetch(*tcpsp);
 		if (*udpsp != 0)
 			udps = counter_u64_fetch(*udpsp);
+		if (*rexp != 0)
+			rexmit = counter_u64_fetch(*rexp);
+		if (*ttop != 0)
+			rexmtto = counter_u64_fetch(*ttop);
 	}
 	n = snprintf(out, cap,
 	    "et0: in=%u out=%u tx_drop=%u rx_drop=%u link=%s\n"
 	    "ip %u.%u.%u.%u/24 gw %u.%u.%u.%u dns %u.%u.%u.%u dhcp=%s\n"
-	    "inet: ip=%llu tcp_conn=%llu udp_in=%llu (FreeBSD counters)\n",
+	    "inet: ip=%llu tcp_conn=%llu tcp_rexmit=%llu tcp_timeouts=%llu "
+	    "udp_in=%llu (FreeBSD counters)\n",
 	    (unsigned)rp_rb->rx_frames, (unsigned)rp_rb->tx_frames,
 	    (unsigned)rp_rb->tx_dropped, (unsigned)rp_rb->rx_dropped,
 	    rp_rb->link_up ? "up" : "down",
@@ -457,6 +492,7 @@ rp_eth_stats_dump(char *out, size_t cap)
 	    (dns >> 8) & 0xff, dns & 0xff,
 	    rp_eth_dhcp_bound ? "bound" : "pending",
 	    (unsigned long long)ips, (unsigned long long)tcps,
+	    (unsigned long long)rexmit, (unsigned long long)rexmtto,
 	    (unsigned long long)udps);
 	if (n < 0)
 		n = 0;
@@ -585,6 +621,10 @@ extern int rp_route_add_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net, uint3
 extern int rp_route_del_prefix(if_t ifp, uint32_t net, uint32_t mask);
 extern int rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw);
 extern int rp_route_del_gateway(if_t ifp, uint32_t gw);
+extern int rp_route_add_gateway_prefix(if_t ifp, struct ifaddr *ifa,
+    uint32_t net, uint32_t mask, uint32_t gw);
+extern int rp_route_del_gateway_prefix(if_t ifp, uint32_t net,
+    uint32_t mask, uint32_t gw);
 void rp_eth_poll(void);
 
 	if (rp_rb->magic != RB_MAGIC) {
