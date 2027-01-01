@@ -131,6 +131,10 @@ void (*rp2350_net_poll)(void);
  * is still consumed at cooperative scheduler/callout polling points. */
 volatile uint32_t rp2350_systick_ticks;
 volatile uint32_t rp2350_pendsv_count;
+volatile uint32_t rp2350_statclock_ticks;
+volatile uint32_t rp2350_hardclock_ticks;
+volatile uint32_t rp2350_softclock_runs;
+volatile uint32_t rp2350_preempts;
 static uint32_t rp_last_systick_ticks;
 static int rp2350_systick_enabled;
 
@@ -166,6 +170,8 @@ rp2350_systick_init(void)
 static void
 rp2350_poll_time(void)
 {
+	extern void rp_console_poll(void);
+	rp_console_poll();
 	if (rp2350_systick_enabled) {
 		uint32_t st = rp2350_systick_ticks;
 		int n = (int)(st - rp_last_systick_ticks);
@@ -173,6 +179,8 @@ rp2350_poll_time(void)
 		if (n > 0) {
 			rp_last_systick_ticks = st;
 			ticks += n;
+			rp2350_hardclock_ticks += (uint32_t)n;
+			rp2350_statclock_ticks += (uint32_t)n;
 			if (curthread != NULL && curthread->td_proc != NULL)
 				sched_clock(curthread, n);
 		}
@@ -188,7 +196,26 @@ rp2350_poll_time(void)
 				sched_clock(curthread, n);
 		}
 	}
+	if (curthread != NULL && !TD_IS_IDLETHREAD(curthread)) {
+		if (rp2350_systick_enabled && rp2350_hardclock_ticks != 0)
+			rp2350_softclock_runs++;
+	}
 	callout_process(sbinuptime());
+}
+
+/* Syscall-boundary preemption point: advance the hardware clock and let ULE
+ * choose another runnable thread when a tick elapsed since the last poll. */
+void
+rp2350_preempt_point(void)
+{
+	uint32_t before = rp2350_hardclock_ticks;
+
+	rp2350_poll_time();
+	if (curthread != NULL && !TD_IS_IDLETHREAD(curthread) &&
+	    rp2350_hardclock_ticks != before && sched_runnable() > 0) {
+		rp2350_preempts++;
+		kern_yield(PRI_USER);
+	}
 }
 
 /* Offsets chosen by the compiler for the two entries in set_pcpu that
@@ -235,7 +262,12 @@ struct rp_kthread {
 	void *arg;
 } __attribute__((aligned(32)));
 
-static struct rp_kthread rp_kthreads[8] __attribute__((aligned(32)));
+#ifdef RP2350_M5_NET
+#define	RP_KTHREAD_MAX	6
+#else
+#define	RP_KTHREAD_MAX	8
+#endif
+static struct rp_kthread rp_kthreads[RP_KTHREAD_MAX] __attribute__((aligned(32)));
 static struct proc rp_procs[4] __attribute__((aligned(16)));
 static struct pstats rp_pstats[4];
 static int rp_next_proc = 1;
@@ -247,7 +279,7 @@ rp_kthread_of(struct thread *td)
 {
 	int i;
 
-	for (i = 0; i < 8; i++)
+	for (i = 0; i < RP_KTHREAD_MAX; i++)
 		if (&rp_kthreads[i].td == td)
 			return (&rp_kthreads[i]);
 	return (NULL);
@@ -478,7 +510,7 @@ rp_kthread_setup(void (*func)(void *), void *arg, struct proc *p,
 	struct thread *td, *oldtd;
 	int i;
 
-	for (i = 0; i < 8; i++) {
+	for (i = 0; i < RP_KTHREAD_MAX; i++) {
 		if (!rp_kthreads[i].used) {
 			kt = &rp_kthreads[i];
 			break;
@@ -715,6 +747,32 @@ rp_m3_worker(void *arg)
 	}
 	for (;;)
 		tsleep(&rp_m3_done, PNOLOCK, "worker", 0);
+}
+
+
+int
+rp_m3_list_threads(char *buf, size_t cap)
+{
+	size_t used = 0;
+	int i;
+
+	if (cap == 0)
+		return (0);
+	buf[0] = '\0';
+	for (i = 0; i < RP_KTHREAD_MAX; i++) {
+		struct thread *td = &rp_kthreads[i].td;
+		int n;
+		if (!rp_kthreads[i].used)
+			continue;
+		n = snprintf(buf + used, cap - used,
+		    "%2d %-10s state=%d pri=%d wmesg=%s\n", i,
+		    td->td_name, TD_GET_STATE(td), td->td_priority,
+		    td->td_wmesg ? td->td_wmesg : "-");
+		if (n < 0 || (size_t)n >= cap - used)
+			break;
+		used += (size_t)n;
+	}
+	return ((int)used);
 }
 
 static void

@@ -393,6 +393,102 @@ rp_m6b_get_dns(void)
 	return (rp_m6b_dns);
 }
 
+
+uint32_t
+rp_m6b_get_lease(void)
+{
+	return (rp_m6b_lease);
+}
+
+int
+rp_m6b_arp_dump(char *out, size_t cap)
+{
+	size_t used = 0;
+	int i;
+
+	if (cap == 0)
+		return (0);
+	out[0] = '\0';
+	for (i = 0; i < RP_M6B_ARP_CACHE; i++) {
+		uint32_t ip;
+		int n;
+		if (!rp_m6b_arp[i].valid)
+			continue;
+		ip = ntohl(rp_m6b_arp[i].ip_nbo);
+		n = snprintf(out + used, cap - used,
+		    "%u.%u.%u.%u %02x:%02x:%02x:%02x:%02x:%02x\n",
+		    (ip >> 24) & 0xff, (ip >> 16) & 0xff,
+		    (ip >> 8) & 0xff, ip & 0xff,
+		    rp_m6b_arp[i].mac[0], rp_m6b_arp[i].mac[1],
+		    rp_m6b_arp[i].mac[2], rp_m6b_arp[i].mac[3],
+		    rp_m6b_arp[i].mac[4], rp_m6b_arp[i].mac[5]);
+		if (n < 0 || (size_t)n >= cap - used)
+			break;
+		used += (size_t)n;
+	}
+	return ((int)used);
+}
+
+int
+rp_m6b_route_dump(char *out, size_t cap)
+{
+	uint32_t net = rp_m6b_ip & rp_m6b_mask;
+	uint32_t bcast = net | (rp_m6b_mask ^ 0xffffffffu);
+	uint32_t gw = rp_m6b_gateway;
+	int n;
+
+	if (cap == 0)
+		return (0);
+	if (rp_m6b_dhcp_bound)
+		n = snprintf(out, cap,
+		    "destination        gateway            netmask\n"
+		    "%u.%u.%u.%u/24   link#2            0x%08x\n"
+		    "%u.%u.%u.%u      link#2            broadcast\n"
+		    "default            %u.%u.%u.%u      et0 (dhcp)\n",
+		    (net >> 24) & 0xff, (net >> 16) & 0xff,
+		    (net >> 8) & 0xff, net & 0xff,
+		    (unsigned)rp_m6b_mask,
+		    (bcast >> 24) & 0xff, (bcast >> 16) & 0xff,
+		    (bcast >> 8) & 0xff, bcast & 0xff,
+		    (gw >> 24) & 0xff, (gw >> 16) & 0xff,
+		    (gw >> 8) & 0xff, gw & 0xff);
+	else
+		n = snprintf(out, cap, "no IPv4 routes (DHCP pending)\n");
+	if (n < 0)
+		n = 0;
+	if ((size_t)n >= cap)
+		n = (int)cap - 1;
+	return (n);
+}
+
+int
+rp_m6b_stats_dump(char *out, size_t cap)
+{
+	uint32_t ip = rp_m6b_ip, gw = rp_m6b_gateway, dns = rp_m6b_dns;
+	int n;
+
+	if (cap == 0)
+		return (0);
+	n = snprintf(out, cap,
+	    "et0: in=%u out=%u tx_drop=%u rx_drop=%u link=%s\n"
+	    "ip %u.%u.%u.%u/24 gw %u.%u.%u.%u dns %u.%u.%u.%u dhcp=%s\n",
+	    (unsigned)rp_rb->rx_frames, (unsigned)rp_rb->tx_frames,
+	    (unsigned)rp_rb->tx_dropped, (unsigned)rp_rb->rx_dropped,
+	    rp_rb->link_up ? "up" : "down",
+	    (ip >> 24) & 0xff, (ip >> 16) & 0xff,
+	    (ip >> 8) & 0xff, ip & 0xff,
+	    (gw >> 24) & 0xff, (gw >> 16) & 0xff,
+	    (gw >> 8) & 0xff, gw & 0xff,
+	    (dns >> 24) & 0xff, (dns >> 16) & 0xff,
+	    (dns >> 8) & 0xff, dns & 0xff,
+	    rp_m6b_dhcp_bound ? "bound" : "pending");
+	if (n < 0)
+		n = 0;
+	if ((size_t)n >= cap)
+		n = (int)cap - 1;
+	return (n);
+}
+
 int
 rp_m6b_dhcp_configured(void)
 {

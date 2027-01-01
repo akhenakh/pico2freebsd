@@ -218,6 +218,20 @@ extern int rp_m4_write_file(const char *path, const char *data, size_t len);
 extern int rp_m4_mkdir(const char *path);
 extern int rp_m4_unlink(const char *path);
 extern int rp_m7c_auth_seed(void);
+extern int rp_m3_list_threads(char *buf, size_t cap);
+extern uint32_t rp_vm_total_pages(void);
+extern uint32_t rp_vm_free_pages(void);
+extern uint32_t rp_m6b_get_lease(void);
+extern int rp_m6b_arp_dump(char *out, size_t cap);
+extern int rp_m6b_route_dump(char *out, size_t cap);
+extern int rp_m6b_stats_dump(char *out, size_t cap);
+extern int rp_console_dmesg(char *out, size_t cap);
+extern int rp_m4_trace_dump(char *out, size_t cap);
+extern volatile uint32_t rp2350_systick_ticks;
+extern volatile uint32_t rp2350_hardclock_ticks;
+extern volatile uint32_t rp2350_softclock_runs;
+extern volatile uint32_t rp2350_preempts;
+extern int hz;
 extern int rp_m7c_authorized_key_matches(const uint8_t *keyblob,
     size_t keyblob_len);
 extern int rp_m7c_verify_pubkey(const uint8_t *keyblob, size_t keyblob_len,
@@ -1068,6 +1082,64 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		} else {
 			len = (size_t)n;
 		}
+	} else if (strcmp(cmd, "ps") == 0) {
+		int n = rp_m3_list_threads(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	} else if (strcmp(cmd, "vmstat") == 0) {
+		snprintf(out, cap,
+		    "pages total=%u free=%u\n"
+		    "clock systick=%u hardclock=%u softclock=%u pendsv=%u preempts=%u\n",
+		    (unsigned)rp_vm_total_pages(),
+		    (unsigned)rp_vm_free_pages(),
+		    (unsigned)rp2350_systick_ticks,
+		    (unsigned)rp2350_hardclock_ticks,
+		    (unsigned)rp2350_softclock_runs,
+		    (unsigned)rp2350_systick_ticks,
+		    (unsigned)rp2350_preempts);
+		len = strlen(out);
+	} else if (strcmp(cmd, "arp") == 0) {
+		int n = rp_m6b_arp_dump(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	} else if (strcmp(cmd, "route") == 0) {
+		int n = rp_m6b_route_dump(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	} else if (strcmp(cmd, "netstat") == 0) {
+		int n = rp_m6b_stats_dump(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	} else if (strcmp(cmd, "sysctl") == 0) {
+		snprintf(out, cap,
+		    "kern.osrelease=15.2-RELEASE-p0\n"
+		    "hw.machine=arm\n"
+		    "hw.ncpu=1\n"
+		    "kern.hz=%d\n"
+		    "vm.stats.vm.v_page_count=%u\n"
+		    "vm.stats.vm.v_free_count=%u\n"
+		    "kern.systick=%u\n"
+		    "kern.hardclock=%u\n"
+		    "kern.softclock=%u\n"
+		    "kern.preempts=%u\n"
+		    "net.inet.ip.forwarding=0\n",
+		    hz, (unsigned)rp_vm_total_pages(),
+		    (unsigned)rp_vm_free_pages(),
+		    (unsigned)rp2350_systick_ticks,
+		    (unsigned)rp2350_hardclock_ticks,
+		    (unsigned)rp2350_softclock_runs,
+		    (unsigned)rp2350_preempts);
+		len = strlen(out);
+	} else if (strcmp(cmd, "dmesg") == 0) {
+		int n = rp_console_dmesg(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	} else if (strcmp(cmd, "trace") == 0) {
+		int n = rp_m4_trace_dump(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	} else if (strcmp(cmd, "labs") == 0) {
+		snprintf(out, cap,
+		    "Teaching labs:\n"
+		    "  labs -> uname/ps/sysctl/vmstat/ifconfig/route/arp/netstat\n"
+		    "  dmesg/trace -> boot log and recent syscall trace\n"
+		    "  cat, ls, mkdir, rm, echo > -> FreeBSD VFS syscalls\n"
+		    "  source map: freebsd/TEACHING.md\n");
+		len = strlen(out);
 	} else if (strcmp(cmd, "pwd") == 0) {
 		ssh_out_append(out, cap, &len, "/\n");
 	} else if (strcmp(cmd, "whoami") == 0) {
@@ -1075,7 +1147,8 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 	} else if (strcmp(cmd, "help") == 0) {
 		ssh_out_append(out, cap, &len,
 		    "FreeBSD/RP2350 " RP_M6_LABEL " shell: uname, cat PATH, ls [PATH], "
-		    "mkdir PATH, rm PATH, echo TEXT [> PATH], pwd, whoami, ifconfig\n");
+		    "mkdir PATH, rm PATH, echo TEXT [> PATH], pwd, whoami, ifconfig, "
+		    "ps, vmstat, sysctl, arp, route, netstat, dmesg, trace, labs\n");
 	} else if (strncmp(cmd, "mkdir ", 6) == 0) {
 		int rc = rp_m4_mkdir(cmd + 6);
 		if (rc != 0) {
@@ -1201,7 +1274,7 @@ shell_rpc_exec(const char *cmd, char *out, size_t cap, size_t *out_len,
 				c[--cl] = '\0';
 			rc = ssh_shell_one(c, tmp, SSH_OUT_MAX, &one_len);
 		}
-		if (one_len > 0 && total + one_len + 1 < cap) {
+		if (one_len > 0 && total + one_len + 1 <= cap) {
 			memcpy(out + total, tmp, one_len);
 			total += one_len;
 			out[total] = '\0';

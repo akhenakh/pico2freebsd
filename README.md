@@ -21,7 +21,8 @@ a raw CYW43439 Ethernet bridge on core 1:
   interactive shell, ramfs file commands).
 - **Core 1:** Pico SDK CYW43439 Wi-Fi driver plus a raw Ethernet frame bridge
   (`CYW43_LWIP=0`); no lwIP, mbedTLS or SSH on core 1 in the final image.
-- **Hardware timer:** Cortex-M33 SysTick 100 Hz tick + PendSV reschedule hook;
+- **Hardware timer:** Cortex-M33 SysTick 100 Hz tick + PendSV reschedule hook,
+  hardclock/softclock accounting and a syscall-boundary preemption point;
   kernel thread switching remains cooperative at safe points.
 
 No GPL code is used; everything is BSD/MIT/Apache-2.0 permissive (see
@@ -66,6 +67,15 @@ echo TEXT > PATH
 mkdir PATH
 rm PATH
 ifconfig
+ps
+vmstat
+sysctl
+route
+arp
+netstat
+dmesg
+trace
+labs
 pwd
 whoami
 help
@@ -101,8 +111,9 @@ and builds unmodified FreeBSD 15.2-RELEASE sources from an external source
 tree together with Cortex-M33 port glue:
 
 - **M1–M4:** real SYSINIT boot; no-MMU VM/UMA/malloc; locks, sleepqueue,
-  callouts and ULE scheduler; VFS ramfs, FreeBSD-ABI syscalls and flat Thumb
-  userland (10 inodes, 1 KiB files, 768-byte userland file test).
+  callouts and ULE scheduler; VFS ramfs (18 inodes, 1 KiB files), FreeBSD
+  `sysent` syscall table and ELF32 loader for `/bin/hello`, `/dev` character
+  vnodes (`null`, `zero`, `console`), and flat Thumb userland.
 - **M5 (legacy):** dual-core FreeBSD core 0 + Pico SDK CYW43439/lwIP/SSH core 1
   mailbox prototype.  Still buildable and tested as a legacy compatibility
   image; M5's `0x20048000` memory split is preserved.
@@ -121,6 +132,12 @@ tree together with Cortex-M33 port glue:
 - **M7c:** Cortex-M33 SysTick 100 Hz hardware timer + PendSV hook, and SSH RSA
   public-key authentication (`rsa-sha2-256`/`rsa-sha2-512`/`ssh-rsa`) with
   `/etc/authorized_keys` seeded from `freebsd/include/m7c_authorized_key.h`.
+- **M8 teaching/fidelity pass:** FreeBSD `struct sysent`/`sysentvec` syscall
+  dispatch, ELF32 exec loader, real `struct proc` backing for the userland
+  process, `/dev` character vnodes, kernel clock/preemption counters, and
+  shell observability commands (`ps`, `vmstat`, `sysctl`, `route`, `arp`,
+  `netstat`, `dmesg`, `trace`, `labs`). Source map and labs are in
+  `freebsd/TEACHING.md`.
 
 ### FreeBSD port commands
 

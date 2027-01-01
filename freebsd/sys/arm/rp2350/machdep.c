@@ -30,7 +30,40 @@ const char compiler_version[] = "clang (RP2350 bare-metal target)";
 #define RP2350_PADS_BANK0 ((volatile uint32_t *)0x40038000)
 #define RP2350_RESETS ((volatile uint32_t *)0x40020000)
 
-void rp2350_console_init(void)
+#define RP_CONSOLE_RX_RING 128
+static volatile uint8_t rp_console_rx[RP_CONSOLE_RX_RING];
+static volatile uint32_t rp_console_rx_head;
+static volatile uint32_t rp_console_rx_tail;
+
+void
+rp_console_poll(void)
+{
+	/* PL011 UARTFR.RXFE (bit 4) is set when the receive FIFO is empty. */
+	while ((RP2350_UART0[0x18 / 4] & (1u << 4)) == 0) {
+		uint8_t c = (uint8_t)(RP2350_UART0[0] & 0xff);
+		uint32_t next = (rp_console_rx_tail + 1) %
+		    RP_CONSOLE_RX_RING;
+		if (next != rp_console_rx_head) {
+			rp_console_rx[rp_console_rx_tail] = c;
+			rp_console_rx_tail = next;
+		}
+	}
+}
+
+int
+rp_console_getc(char *out)
+{
+	rp_console_poll();
+	if (rp_console_rx_head == rp_console_rx_tail)
+		return (0);
+	*out = (char)rp_console_rx[rp_console_rx_head];
+	rp_console_rx_head = (rp_console_rx_head + 1) %
+	    RP_CONSOLE_RX_RING;
+	return (1);
+}
+
+void
+rp2350_console_init(void)
 {
 	/* Release UART0, IO_BANK0 and PADS_BANK0 resets via RESETS_RESET_CLR. */
 	RP2350_RESETS[0x3000 / 4] = (1u << 26) | (1u << 6) | (1u << 9);
@@ -43,11 +76,44 @@ void rp2350_console_init(void)
 	RP2350_UART0[0x30 / 4] |= (1u << 0) | (1u << 8) | (1u << 9);
 }
 
+#define RP_DMESG_RING 4096
+static char rp_dmesg_ring[RP_DMESG_RING];
+static size_t rp_dmesg_len;
+
 static void rp2350_putc(int c)
 {
+	static int dmesg_depth;
 	while (RP2350_UART0[0x18 / 4] & (1u << 5))
 		;
 	RP2350_UART0[0] = (uint32_t)(c & 0xff);
+	if (dmesg_depth == 0) {
+		dmesg_depth = 1;
+		rp_dmesg_ring[rp_dmesg_len % RP_DMESG_RING] = (char)c;
+		rp_dmesg_len++;
+		dmesg_depth = 0;
+	}
+}
+
+int
+rp_console_dmesg(char *out, size_t cap)
+{
+	size_t n;
+
+	if (cap == 0)
+		return (0);
+	if (rp_dmesg_len < RP_DMESG_RING)
+		n = rp_dmesg_len;
+	else
+		n = RP_DMESG_RING;
+	if (n >= cap)
+		n = cap - 1;
+	for (size_t i = 0; i < n; i++) {
+		size_t pos = rp_dmesg_len >= RP_DMESG_RING ?
+		    (rp_dmesg_len - n + i) % RP_DMESG_RING : i;
+		out[i] = rp_dmesg_ring[pos];
+	}
+	out[n] = '\0';
+	return ((int)n);
 }
 
 void cnputc(int c)

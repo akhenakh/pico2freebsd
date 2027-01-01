@@ -87,6 +87,11 @@ clang "${ul_flags[@]}" -c "$here/userland/user_syscall.S" -o "$out/userland/user
 ld.lld -T "$here/userland/user.ld" -o "$out/userland/user.elf" \
 	"$out/userland/user.o" "$out/userland/user_syscall.o"
 arm-none-eabi-objcopy -O binary "$out/userland/user.elf" "$out/userland/user.bin"
+clang "${ul_flags[@]}" -c "$here/userland/hello.S" -o "$out/userland/hello.o"
+ld.lld -Ttext=0x20078000 -o "$out/userland/hello.elf" "$out/userland/hello.o"
+arm-none-eabi-objcopy -O binary "$out/userland/hello.elf" "$out/userland/hello.bin"
+python3 "$here/userland/mkelf.py" "$out/userland/hello.bin" \
+	"$out/userland/hello.elf32" 0x20078000
 cat > "$out/obj/userland_blob.S" <<EOF
 	.section .userland, "a"
 	.global rp_user_blob_start
@@ -94,6 +99,11 @@ cat > "$out/obj/userland_blob.S" <<EOF
 rp_user_blob_start:
 	.incbin "$out/userland/user.bin"
 rp_user_blob_end:
+	.global rp_hello_blob_start
+	.global rp_hello_blob_end
+rp_hello_blob_start:
+	.incbin "$out/userland/hello.elf32"
+rp_hello_blob_end:
 EOF
 
 CFLAGS=(
@@ -223,7 +233,10 @@ fi
 
 linker="$here/sys/arm/rp2350/linker.ld"
 if [ "${M5_NET:-0}" = 1 ]; then
-	sed 's/ORIGIN = 0x10000000/ORIGIN = 0x10100000/' "$linker" > "$out/linker-m5.ld"
+	# Keep the M5 combined image's 0x20048000 SRAM split intact.
+	sed -e 's/ORIGIN = 0x10000000/ORIGIN = 0x10100000/' \
+	    -e 's/ORIGIN = 0x20000000, LENGTH = 0x7f000/ORIGIN = 0x20048000, LENGTH = 0x37000/' \
+	    "$linker" > "$out/linker-m5.ld"
 	linker="$out/linker-m5.ld"
 fi
 if [ "${M6_NET:-0}" = 1 ]; then
@@ -237,8 +250,7 @@ if [ "${M6B_NET:-0}" = 1 ]; then
 	# Combined core-1 raw bridge + FreeBSD core 0: core 1 SRAM/heap is
 	# reserved below 0x20020000, FreeBSD kernel starts there.
 	sed -e 's/ORIGIN = 0x10000000/ORIGIN = 0x10100000/' \
-	    -e 's/ORIGIN = 0x20048000/ORIGIN = 0x20008000/' \
-	    -e 's/LENGTH = 0x37000/LENGTH = 0x77000/' \
+	    -e 's/ORIGIN = 0x20000000, LENGTH = 0x7f000/ORIGIN = 0x20008000, LENGTH = 0x77000/' \
 	    "$linker" > "$out/linker-m6b.ld"
 	linker="$out/linker-m6b.ld"
 fi

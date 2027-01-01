@@ -30,6 +30,7 @@
 #include <vm/vm.h>
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
+#include <vm/vm_pagequeue.h>
 #include <vm/vm_pager.h>
 #include <vm/vm_phys.h>
 #include <vm/vm_param.h>
@@ -437,6 +438,19 @@ SYSINIT(rp2350_vm, SI_SUB_VM, SI_ORDER_FIRST, rp2350_vm_init, NULL);
 void
 tunable_int_init(const void *arg __unused)
 {
+}
+
+
+uint32_t
+rp_vm_total_pages(void)
+{
+	return ((uint32_t)vm_cnt.v_page_count);
+}
+
+uint32_t
+rp_vm_free_pages(void)
+{
+	return ((uint32_t)vm_dom[0].vmd_free_count);
 }
 
 static void

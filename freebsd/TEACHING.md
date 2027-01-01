@@ -1,0 +1,122 @@
+# Teaching and observability guide
+
+This port is a teaching vehicle: it boots real FreeBSD 15.2 kernel source on a
+bare-metal Cortex-M33, with a small, explicitly documented RP2350 port layer.
+Use this guide to separate **upstream FreeBSD code** from **RP2350 glue**, run
+the labs from the kernel shell, and inspect what the kernel is doing.
+
+## Source map: upstream FreeBSD vs RP2350 glue
+
+Everything under `freebsd/patches/` is a small, auditable change to upstream
+source; the external 15.2-RELEASE tree itself is never edited.
+
+### Unmodified upstream FreeBSD 15.2 files compiled by `freebsd/build.sh`
+
+- **Boot / console / libkern:** `kern/init_main.c` (two port patches under
+  `freebsd/patches/`), `kern/subr_prf.c`, `kern/subr_sbuf.c`,
+  `kern/subr_msgbuf.c`, `libkern/{bcd,strlen,strlcpy,strncpy,strncmp,strdup,strsep,strcmp,memcmp,memchr,memset,strchr,strcpy}.c`
+- **VM / allocator:** `vm/{uma_core,vm_phys,vm_page,vm_domainset,vm_radix}.c`,
+  `kern/{kern_malloc,subr_pctrie}.c`
+- **Locks / scheduler / time:** `kern/{kern_mutex,kern_rwlock,kern_sx,kern_condvar,subr_sleepqueue,subr_turnstile,kern_timeout,kern_context,subr_lock,kern_synch,sched_ule,kern_switch,kern_idle}.c`
+- **VFS interfaces:** generated `vnode_if.c`/`vnode_if.h` from
+  `sys/kern/vnode_if.src`; `kern/subr_uio.c`
+- **Networking:** `kern/{uipc_mbuf,uipc_mbuf2,uipc_sockbuf,uipc_domain,uipc_socket,kern_mbuf,subr_epoch,subr_hash,subr_unit}.c`,
+  `crypto/siphash/siphash.c`, `contrib/ck/src/ck_epoch.c`, and the `netinet/`
+  TCP/UDP/IPv4 files listed in `freebsd/README.md` (M6a).
+
+### RP2350 port glue (new code in `freebsd/sys/arm/rp2350/`)
+
+- `start.S`, `start_m3.S`, `linker.ld`, `include/pcpu.h`: Cortex-M33 vector
+  table, reset, SVC/PendSV/SysTick stubs, cortex context switch, no-MMU linker
+  map.
+- `machdep.c`: UART0 console, dmesg ring (`dmesg` shell command), UART RX ring,
+  panic, M1 SYSINIT.
+- `m1_stubs.c`, `m2_stubs.c`: minimal FreeBSD service shims not yet ported
+  (sysctl/msgbuf/identity pmap/counter helpers, tunables).
+- `m3_arch.c`: RP2350 timer, DPCPU copy, critical sections, `kthread_add` /
+  `kproc_kthread_add` pools, ULE hooks, SysTick/PendSV clock accounting and
+  syscall-boundary preemption point.
+- `m4_vfs.c`: in-memory ramfs over FreeBSD `vnode`/`vop_vector`/`VOP_*`/`uio`,
+  `/dev/{null,zero,console}` character vnodes, SVC syscall dispatcher driven by
+  a `struct sysent`/`struct sysentvec` table, ELF32 loader for `/bin/*`, and
+  the flat userland harness.
+- `m5_net.c`: legacy dual-core mailbox glue.
+- `m6_net.c`, `m6_stubs.c`: loopback `ifnet`/FIB4/netisr/checksum/tunable glue
+  around the imported `netinet` stack.
+- `m6b_bridge.c`: minimal `et0` Ethernet/ARP cache/nexthop edge, core-1 raw
+  frame ring consumer, `route`/`arp`/`netstat` dump helpers.
+- `m7_dhcp.c`: UDP-socket DHCPv4 client and `et0` reconfiguration.
+- `m6c_ssh.c`, `m7c_auth.c`: kernel SSH-2 server, shell commands, password and
+  RSA public-key authentication, mbedTLS config in `include/mbedtls-compat/`.
+
+### Userland and build glue
+
+- `freebsd/userland/user.c`, `user_syscall.S`, `user.ld`: tiny FreeBSD-ABI
+  Thumb test program exercising `open/read/write/close/mkdir/unlink/unlink/
+  getdirentries/getpid/execve` and `/dev` vnodes.
+- `freebsd/userland/hello.S`, `mkelf.py`: `/bin/hello` ELF32 test executable.
+- `freebsd/build.sh`: imports upstream `.c` files, applies only
+  `freebsd/patches/*.patch`, generates FreeBSD headers, links the image.
+
+## Shell labs (final image, SSH on `10.0.2.15:22`)
+
+The kernel SSH shell exposes the port's observability tools:
+
+| Command | What it shows |
+| --- | --- |
+| `labs` | Lab menu and source-map pointer |
+| `uname`, `whoami`, `pwd` | Image identity and credentials |
+| `ls [PATH]`, `cat PATH`, `echo TEXT > PATH`, `mkdir PATH`, `rm PATH` | FreeBSD VFS/ramfs syscalls |
+| `ps` | Port thread table: state, priority, wait message |
+| `vmstat` | VM page counts, SysTick/PendSV, hardclock/softclock, preempt count |
+| `sysctl` | `kern.osrelease`, `hw.*`, `kern.hz`, `vm.stats.*`, clock counters |
+| `ifconfig` | `et0` MAC, DHCP ifaddr/mask/broadcast/gateway/DNS, Wi-Fi status |
+| `route`, `arp`, `netstat` | IPv4 route edge, ARP cache, `et0`/DHCP counters |
+| `dmesg` | Boot/console ring captured by the UART console layer |
+| `trace` | Ring of recent FreeBSD-ABI syscalls with number, return, errno |
+
+Useful boot markers to follow in the console/WASM log:
+
+- `M1 SYSINIT` -> real `mi_startup()` ran
+- `FreeBSD VM: ... pages; UMA ready`, `UMA malloc/free selftest OK`
+- `M4 ramfs mounted`, `M4 loaded ... userland image`
+- `M6 FreeBSD mbuf/socket/netinet loopback selftest OK`
+- `M7a DHCP lease ...`
+- `M6b raw Ethernet UDP/NTP selftest OK`
+- `M7c SysTick/PendSV ticks=...`
+- `M6d sshd listening on 10.0.2.15:22`
+
+## Lab exercises
+
+1. **Boot path:** run `dmesg` and identify which lines come from upstream
+   FreeBSD (`kprintf` copyright, `init_main`) versus the RP2350 machine layer.
+   Explain why SYSINIT ordering matters.
+2. **Syscalls:** run `trace` after a few `ls`/`cat` commands; compare syscall
+   numbers and return conventions with FreeBSD's `sys/syscall.h` and
+   `sys/sysent.h`. Note that the port uses a FreeBSD `struct sysent` table.
+3. **ELF loader:** inspect `/bin/hello` (a tiny ELF32 EM_ARM PT_LOAD image);
+   trace `execve("/bin/hello")` and the syscall return path that rewrites the
+   SVC frame PC to the ELF entry point.
+4. **VFS/device layer:** create a file, list `/dev`, and read/write
+   `/dev/null`, `/dev/zero`, and `/dev/console`; follow `VOP_LOOKUP`,
+   `VOP_READ`, `VOP_WRITE` in `m4_vfs.c`.
+5. **Clock/preemption:** compare `vmstat` hardclock/softclock/preempt counters
+   with `kern.hz`; note that syscalls call `rp2350_preempt_point()` and that
+   kernel scheduling still switches cooperatively at safe points.
+6. **Network edge:** run `ifconfig`, `route`, `arp`, `netstat` after DHCP and
+   compare with the simulator NTP/ARP exchange; identify which layers are
+   upstream `netinet` and which are `m6b_bridge.c`/`m7_dhcp.c` glue.
+7. **Porting discipline:** pick a file in the source map and inspect only its
+   `freebsd/patches/` diff (if any); document what had to change for
+   Cortex-M33/no-MMU.
+
+## Current teaching boundary
+
+The port deliberately stays honest about two areas still under construction:
+there is no MMU/MPU so userland is privileged and shares the kernel address
+space, and fork/wait/vfork are not implemented yet (the userland process is a
+real FreeBSD `struct proc`/`thread` with a real ELF loader and sysent table,
+but a single address space). Ramfs is in-memory, kernel scheduling preemption
+is at syscall/safe points, and the Ethernet/ARP/route edge is a focused port
+layer rather than full `sys/net/if_ethersubr` + LLTABLE/route. See
+`freebsd/README.md` "Current limitations" for the up-to-date list.

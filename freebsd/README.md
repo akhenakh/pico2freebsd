@@ -233,6 +233,28 @@ working board image remains available as a test oracle.
     the legacy target (`build_m5.sh`, `run_m5.sh`, `test_m5.sh`,
     `freebsd:m5:*`), but the FreeBSD-core M6d/M7 image is the primary
     network/SSH deliverable.
+- **M8 — DONE (teaching/fidelity pass):** real syscall table, ELF loader,
+  device vnodes, clock/preemption accounting, and observability tooling.
+  - The SVC dispatcher now calls through a FreeBSD `struct sysent` table
+    (`SYS_exit/read/write/open/close/unlink/getpid/getuid/geteuid/getppid/
+    execve/mkdir/getdirentries`) using `struct sysentvec`, with errno returned
+    via the carry convention. `/bin/hello` is built as a real ELF32 EM_ARM
+    PT_LOAD executable by `freebsd/userland/mkelf.py` and loaded by
+    `rp_elf_load()` (flat payloads remain accepted as a fallback).
+  - `init`/`m4user` now runs in its own FreeBSD `struct proc` (allocated via
+    `kproc_kthread_add`, alongside the imported idle/softclock kprocs), and
+    `getpid`/`getppid` read the real `p_pid`/`p_pptr` fields.
+  - Ramfs grew to 18 inodes and gained `/dev/{null,zero,console}` character
+    vnodes with device read/write handling through `VOP_READ`/`VOP_WRITE`;
+    the userland test opens, reads and writes them.
+  - SysTick accounting now exposes hardclock/statclock/softclock counters, and
+    `rp_svc_dispatch` calls `rp2350_preempt_point()` before each syscall to
+    advance callouts and yield to another runnable ULE thread at a safe
+    boundary.
+  - The kernel SSH shell adds `ps`, `vmstat`, `sysctl`, `route`, `arp`,
+    `netstat`, `dmesg`, `trace`, and `labs`. `dmesg` reads a console ring in
+    `machdep.c`; `trace` shows the recent syscall ring. The source map and lab
+    exercises are in `freebsd/TEACHING.md`.
 
 ## Current limitations
 
@@ -241,9 +263,13 @@ working board image remains available as a test oracle.
   and a deferred reschedule hook, but kernel threads still switch
   cooperatively at safe points; preemptive kernel switching and unprivileged
   MPU userland isolation remain future work.
-- No full `vfs_subr.c`/`namei`/namecache, no `vfork`/`execve` loader yet; the
-  flat userland blob is loaded at boot.  Ramfs is static/in-memory (10
-  inodes, 1 KiB per file) with no flash-backed persistence.
+- No full `vfs_subr.c`/`namei`/namecache, and no `fork`/`vfork`/`wait4`
+  yet: `execve` uses the new ELF32 loader, but the port remains a single
+  address space and the boot userland is copied at SYSINIT. Ramfs is
+  in-memory (18 inodes, 1 KiB per file) with no flash-backed persistence.
+- Userland still runs privileged without MMU/MPU isolation; preemption is
+  checked at syscall boundaries and kernel threads switch cooperatively at
+  safe points.
 - The SSH host key is still the demo RSA key in `src/ssh_host_key.h`; public
   key auth is verified against the demo fixture `scripts/m7c_ssh_test_key`
   and `/etc/authorized_keys` is seeded from `m7c_authorized_key.h`.  Persisted
@@ -338,8 +364,9 @@ rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)
 - `m1_stubs.c`/`m2_stubs.c` retain minimal sysctl/msgbuf/copyin/uiomove-adjacent
   helpers and `sched_*`/pcpu glue; VM/UMA/malloc and locks/sleepqueues are real
   FreeBSD code from M2/M3.
-- Process/credential/fork/exec and most BSD syscalls are not ported yet; the
-  M4 syscall layer is a focused subset for the flat userland.
+- Process/credential/fork/wait and most BSD syscalls are not ported yet; the
+  M8 syscall layer is a focused `sysent` subset with an ELF32 loader for
+  single-address-space userland. See `freebsd/TEACHING.md` for the source map.
 - Interrupts/MPU are not used by the FreeBSD core; exceptions are limited to
   SVCall for syscalls plus fault diagnostics.
 - ELF is loaded directly by rp2350sim; real-hardware picobin/boot2 wrapping is

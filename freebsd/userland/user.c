@@ -16,6 +16,11 @@ extern long user_syscall(long num, long a1, long a2, long a3, long a4);
 #define SYS_write		4
 #define SYS_open		5
 #define SYS_close		6
+#define SYS_getpid		20
+#define SYS_getuid		24
+#define SYS_geteuid		25
+#define SYS_getppid		39
+#define SYS_execve		59
 #define SYS_unlink		10
 #define SYS_mkdir		136
 #define SYS_getdirentries	554
@@ -79,6 +84,24 @@ static long
 sys_unlink(const char *path)
 {
 	return (user_syscall(SYS_unlink, (long)path, 0, 0, 0));
+}
+
+static long
+sys_execve(const char *path)
+{
+	return (user_syscall(SYS_execve, (long)path, 0, 0, 0));
+}
+
+static long
+sys_getpid(void)
+{
+	return (user_syscall(SYS_getpid, 0, 0, 0, 0));
+}
+
+static long
+sys_getuid(void)
+{
+	return (user_syscall(SYS_getuid, 0, 0, 0, 0));
 }
 
 static long
@@ -233,8 +256,57 @@ user_main(void)
 	puts("\n");
 	if (n < 0)
 		return (5);
-	puts("userland: all syscalls ok, calling exit(0)\n");
-	sys_exit(0);
+	{
+		char zbuf[16];
+		long i2, rr;
+		fd = sys_open("/dev/zero", O_RDONLY, 0);
+		if (fd < 0) {
+			puts("userland: open /dev/zero failed\n");
+			return (17);
+		}
+		rr = sys_read(fd, zbuf, sizeof(zbuf));
+		sys_close(fd);
+		for (i2 = 0; i2 < (long)sizeof(zbuf); i2++)
+			if (zbuf[i2] != 0)
+				break;
+		if (rr != (long)sizeof(zbuf) || i2 != (long)sizeof(zbuf)) {
+			puts("userland: /dev/zero read failed\n");
+			return (18);
+		}
+		fd = sys_open("/dev/null", O_WRONLY, 0);
+		if (fd < 0) {
+			puts("userland: open /dev/null failed\n");
+			return (19);
+		}
+		if (sys_write(fd, "discard", 7) != 7) {
+			puts("userland: /dev/null write failed\n");
+			return (20);
+		}
+		sys_close(fd);
+		fd = sys_open("/dev/console", O_WRONLY, 0);
+		if (fd < 0) {
+			puts("userland: open /dev/console failed\n");
+			return (21);
+		}
+		if (sys_write(fd, "userland: /dev/console write ok\n", 32) != 32) {
+			puts("userland: /dev/console write failed\n");
+			return (22);
+		}
+		sys_close(fd);
+		puts("userland: /dev/zero, /dev/null and /dev/console vnodes ok\n");
+	}
+	puts("userland: all syscalls ok, calling execve(/bin/hello)\n");
+	if (sys_getpid() <= 0 || sys_getuid() != 0) {
+		puts("userland: getpid/getuid failed\n");
+		return (15);
+	}
+	if (sys_execve("/bin/hello") != 0) {
+		puts("userland: execve /bin/hello failed\n");
+		return (16);
+	}
+	/* On success the kernel redirects the SVC return frame to /bin/hello. */
+	for (;;)
+		;
 	return (0);
 }
 

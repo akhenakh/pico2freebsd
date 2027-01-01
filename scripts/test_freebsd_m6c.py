@@ -154,7 +154,10 @@ def main():
                 "mkdir /tmp; echo ok > /tmp/f; cat /tmp/f; "
                 "rm /tmp/f; cat /tmp/f", askpass)
             rc_i, out_i, err_i = run_ssh_interactive(
-                port, "echo interactive-ok\nexit\n", askpass)
+                port,
+                "echo interactive-ok\n"
+                "ps\nvmstat\nsysctl\narp\nroute\nnetstat\n"
+                "dmesg\ntrace\nlabs\nexit\n", askpass)
             key_src = HERE / "scripts" / "m7c_ssh_test_key"
             key_tmp = Path("/tmp/opencode/m7c_ssh_test_key")
             if key_src.exists():
@@ -177,6 +180,12 @@ def main():
                 ("shell mkdir/rm", "ok" in out and "cat: /tmp/f" in out, out),
                 ("ssh interactive shell", rc_i == 0 and "interactive-ok" in out_i,
                  f"rc={rc_i} out={out_i[-300:]!r} err={err_i[-300:]!r}"),
+                ("shell teaching commands", rc_i == 0 and
+                 "kern.osrelease=15.2-RELEASE-p0" in out_i and
+                 "10.0.2.2" in out_i and "et0: in=" in out_i and
+                 "Teaching labs:" in out_i and "execve(59)" in out_i and
+                 "rp2350: FreeBSD" in out_i,
+                 f"rc={rc_i} out={out_i[-1000:]!r} err={err_i[-300:]!r}"),
                 ("ssh publickey auth", rc_k == 0 and "root" in out_k and
                  "hello from FreeBSD ramfs" in out_k,
                  f"rc={rc_k} out={out_k[-300:]!r} err={err_k[-300:]!r}"),
