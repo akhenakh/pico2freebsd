@@ -20,12 +20,20 @@ Waveshare RP2350B-Plus-W.
   with `RP2350_INIT_NO_PROC0`; other boot sources are unmodified FreeBSD
   `subr_prf.c`, `subr_sbuf.c`, `subr_msgbuf.c`, and `libkern/*`.
 - Real `SYSINIT` linker sets and `mi_startup()` execute the FreeBSD copyright,
-  trademark, 32-bit warning and machine SYSINITs over RP2350 UART0 via
-  `kprintf`.
-- `start.S` provides the Cortex-M33 vector table and reset path, `machdep.c`
-  the UART0 console, panic, dmesg ring and machine SYSINIT, and `start.S`/
-  `include/*` the no-MMU `pcpu.h`/`atomic.h`/`vmparam.h`/`sf_buf.h` port
-  headers. `kernel_stubs.c` supplies the remaining small kernel service stubs.
+  trademark, 32-bit warning and machine SYSINITs via `kprintf`.
+- `start.S` provides the Cortex-M33 vector table and reset path (copying the
+  flash-loaded `.data` image into SRAM and zeroing `.bss`),
+  `machdep.c` the UART0 console, panic, dmesg ring and machine SYSINIT,
+  `usb_cdc.c` a polled RP2350 USB device controller CDC ACM console (EP0
+  enumeration descriptors, standard/CDC class requests, EP2 bulk IN/OUT),
+  `trng.c` the RP2350 hardware TRNG helper, and `include/*` the no-MMU
+  `pcpu.h`/`atomic.h`/`vmparam.h`/`sf_buf.h` port headers. `kernel_stubs.c`
+  supplies the remaining small kernel service stubs.
+- Console output uses UART0 until the USB host enumerates the CDC ACM device,
+  then switches to USB CDC without duplicating bytes; both UART0 and USB input
+  feed the same console receive ring. Boot `.data` is stored in flash at its
+  VMA/LMA pair (`__data_load_start`), so the merged image boots from both the
+  simulator ELF loader and a standalone RP2350 UF2.
 
 ### VM, UMA and allocator
 
@@ -69,9 +77,13 @@ Waveshare RP2350B-Plus-W.
   character vnodes. The ramfs holds 18 inodes with 1 KiB files.
 - The SVC dispatcher calls a focused FreeBSD `struct sysent`/`sysentvec` table
   (`exit`, `fork`, `vfork`, `wait4`, `read`, `write`, `open`, `close`,
-  `unlink`, `lseek`, `fstat`, `fstatat`, `getpid`, `getuid`, `geteuid`,
-  `getppid`, `execve`, `mkdir`, `getdirentries`, `kill`, `sigaction`,
+  `unlink`, `rename`, `truncate`, `ftruncate`, `statfs`, `fstatfs`, `lseek`,
+  `fstat`, `fstatat`, `getpid`, `getuid`, `geteuid`, `getppid`, `getpgrp`,
+  `setpgid`, `getpgid`, `setsid`, `getsid`, `execve`, `mkdir`,
+  `getdirentries`, `kill` (including negative-pid groups), `sigaction`,
   `sigprocmask`, `sigreturn`) with carry-on-error return convention.
+  `vfs.c` implements `VOP_RENAME`, `VOP_SETATTR` truncation and `struct statfs`
+  reporting over the ramfs inodes.
 - `/bin/hello` is a real ELF32 EM_ARM `PT_LOAD` executable loaded by
   `rp_elf_load()`; `execve` copies `argv`/`envp` into the user arg area.
   `fork` allocates FreeBSD proc/thread state, copies the parent user stack and
@@ -80,8 +92,9 @@ Waveshare RP2350B-Plus-W.
   semantics are implemented.
 - `freebsd/userland/user.c`, `user_syscall.S`, `user.ld` build a flat Thumb
   image linked at `0x20078000`, embedded in the kernel flash and copied into
-  reserved SRAM. It exercises VFS, `/dev`, `fork`/`wait4`, signals, `vfork`,
-  `execve` and copyin validation, ending with
+  reserved SRAM. It exercises VFS, rename/truncate/ftruncate/statfs, process
+  groups/sessions, `/dev`, `fork`/`wait4`, signals, `vfork`, `execve` and
+  copyin validation, ending with
   `rp2350: VFS/ramfs/syscall/userland self-test passed`.
 - Userland runs unprivileged (`CONTROL.nPRIV=1`) on a dedicated PSP stack.
   Cortex-M33 PMSAv8 MPU regions map only the shared user code/arg pages, the
@@ -104,14 +117,20 @@ Waveshare RP2350B-Plus-W.
   `ip_output`, `ip_icmp`, `ip_id`, `ip_options`, `ip_reass`, `raw_ip`,
   `tcp_*`, `udp_usrreq`, `in_mcast`, `igmp`, `cc/*`). `opt_inet.h` enables
   `INET`; CK builds with `CK_USE_CC_BUILTINS=1` for Cortex-M33 `dmb`/`ldrex`.
-- `net.c` supplies the minimal dataplane edge: a static `lo0` ifnet/in_ifaddr,
-  one `fib4_lookup()` nexthop for `127/8`, minimal `if_*`/`ifa_*` helpers,
-  portable internet checksums, kernel credentials, a deferred `netisr_queue()`
-  RX ring drained from `cpu_idle`, and a TCP/UDP loopback kthread self-test.
-  `net_stubs.c` covers optional hooks not needed by the path (kqueue/select,
-  AIO/sendfile, jail, link-layer tables, taskqueues, sysctl, wall-clock).
+- `net.c` supplies the remaining dataplane edge: `lo0` ifnet/in_ifaddr,
+  minimal `if_*`/`ifa_*` helpers, portable internet checksums, kernel
+  credentials, a deferred `netisr_queue()` RX ring drained from `cpu_idle`, and
+  a TCP/UDP loopback kthread self-test. `net_stubs.c` covers optional hooks not
+  needed by the path (kqueue/select, AIO/sendfile, jail, taskqueues, sysctl,
+  wall-clock). TCP socket buffers are tuned for the RP2350 SRAM budget
+  (`sb_max` 64 KiB, `tcp_sendspace` 16 KiB, `tcp_recvspace` 32 KiB).
+- The loopback selftest also runs a 4 KiB stream over 1500-byte MTU loopback
+  segments and a deterministic one-packet drop test that waits for the real
+  FreeBSD TCP retransmission timer to recover and verifies `tcps_sndrexmitpack`
+  advanced.
 - Boot output: `lo0: up...`, `TCP loopback self-test passed`,
-  `UDP loopback self-test passed`, `mbuf/socket/netinet loopback self-test passed`.
+  `TCP retransmit/stress self-test passed`, `UDP loopback self-test passed`,
+  `mbuf/socket/netinet loopback self-test passed`.
 
 ### Raw CYW43439 Ethernet and `et0`
 
@@ -122,35 +141,46 @@ Waveshare RP2350B-Plus-W.
   receives them in `cyw43_cb_process_ethernet()`, and exposes a 4-slot TX/RX
   shared-SRAM ring (`struct rb_shared`, address extracted into
   `build/generated/rawbridge_addrs.h` as `RP_RAWBRIDGE_ADDR`).
-- `ethernet.c` adds a minimal `et0` Ethernet ifnet (MAC from CYW43439,
-  bootstrap `10.0.2.15/24`), an ARP cache/responder, on-link/default-gateway
-  `fib4_lookup()` nexthops and a deferred RX poll combined with the loopback
-  netisr drain. The boot selftest resolves `10.0.2.2` over ARP and sends a
-  48-byte NTP UDP request through the real FreeBSD `udp_send`/`ip_output`/mbuf
-  stack, verifying the echoed reply.
+- `ethernet.c` is now the driver edge only: it registers `et0` via FreeBSD
+  `ether_ifattach()`, hands RX frames to `ether_input()`, connects
+  `if_transmit` to the raw CYW43439 bridge rings, waits on real LLTABLE ARP
+  resolution for boot traffic, and exposes stats/accessors to the shell.
+- The real FreeBSD Ethernet/ARP/route stack is compiled from unmodified 15.2
+  sources: `net/if_llatbl.c`, `net/if_ethersubr.c`, `netinet/if_ether.c`,
+  `net/radix.c`, `net/route.c`, the standard `net/route/*.c` files
+  (`nhop`, `nhop_ctl`, `nhop_utils`, `route_ctl`, `route_helpers`,
+  `route_ifaddrs`, `route_rtentry`, `route_subscription`, `route_tables`,
+  `route_temporal`), `netinet/in_fib.c`, `kern/kern_rmlock.c` and
+  `libkern/inet_ntop.c`. `net.c` installs prefix/gateway routes through
+  `rib_add_route()`/`rib_del_route_px()` and dumps routes with `rib_walk()`;
+  ARP entries live in the LLTABLE. `net/if.c` (`if_attach`, `ifaddr`
+  management) remains minimal port glue.
 - `dhcp.c` opens a FreeBSD UDP socket bound to port 68, sends
   DHCPDISCOVER/DHCPREQUEST via broadcast, parses OFFER/ACK options (address,
   mask, router, DNS, lease, server id), and rewrites the `et0` ifaddr,
-  broadcast, hash bucket and default-gateway nexthop via
-  `rp_eth_configure()`. `ifconfig` reports address/mask/broadcast/gateway/
-  DNS/DHCP state.
+  broadcast, hash bucket and default-gateway route via `rp_eth_configure()`.
+  `ifconfig` reports address/mask/broadcast/gateway/DNS/DHCP state, and
+  `ifconfig -a`/`ifconfig lo0` include the loopback interface.
+- `dns.c` resolves A records through a real FreeBSD UDP socket to the
+  DHCP-provided resolver (`dns NAME` shell command), and the shell route
+  command supports adding/deleting CIDR/default gateway routes through the
+  real RIB.
 - Memory layout: raw core 1 ends at SRAM `0x200062a8` and is bounded by
   `HEAP_LIMIT=0x20008000`; the FreeBSD combined kernel starts at `0x20008000`
   (`0x77000` aperture), userland loads at `0x20078000`, stack is
   `0x2007b000-0x2007f000`. The kthread pool has 8 slots with 4 KiB stacks.
-- Full FreeBSD `if_ethersubr`/`netinet/if_ether`/LLTABLE/route remain replaced
-  by the minimal `ethernet.c` edge.
 
 ### Kernel SSH-2 and flash keys
 
 - `sshd.c` implements the SSH-2 server inside the FreeBSD kernel on core 0
   using the FreeBSD socket API (`socreate`/`sobind`/`solisten`/
-  `solisten_dequeue`/`sosend`/`soreceive`): Curve25519-SHA256, RSA-2048 host
-  key, AES-128-CTR, HMAC-SHA2-256, password auth, session/pty/exec/shell
-  channels, and a local ramfs/observability shell (`uname`, `cat`, `ls`, `pwd`,
-  `echo`, `whoami`, `ifconfig`, `ps`, `vmstat`, `sysctl`, `route`, `arp`,
-  `netstat`, `ntp`, `verbose`, `dmesg`, `trace`, `labs`). It listens on
-  `10.0.2.15:22`.
+  `solisten_dequeue`/`sosend`/`soreceive`): Curve25519-SHA256, per-device
+  ECDSA P-256 host key (or a provisioned RSA host key), AES-128-CTR,
+  HMAC-SHA2-256, password auth, session/pty/exec/shell channels, and a local
+  ramfs/observability shell (`uname`, `cat`, `ls`, `mv`, `df`, `pwd`, `echo`,
+  `whoami`, `ifconfig`, `ps`, `vmstat`, `sysctl`, `route [add|del]`, `arp`,
+  `netstat`, `ntp`, `dns`, `usb`, `verbose`, `dmesg`, `trace`, `labs`). It
+  listens on `10.0.2.15:22`.
 - mbedTLS is compiled into the kernel with allocator/platform hooks
   (`rp2350_mbedtls_config.h`, `freebsd/include/mbedtls-compat/`), AES ROM
   tables and reduced context/buffer sizes. Network tunables are sized for the
@@ -163,18 +193,26 @@ Waveshare RP2350B-Plus-W.
   auth remains enabled. The demo fixture is `scripts/ssh_test_key`.
 - `rp_flash.c` implements a flash-backed key store via the RP2350 boot ROM
   `flash_op` service in two reserved 4 KiB sectors (`0x3fe000`/`0x3ff000`).
-  `/etc/authorized_keys` and the SSH host key DER persist across boots
-  (`-flash` verifies writes=7 first boot, writes=0 reload). The host key is
-  still the demo key from `src/ssh_host_key.h` on first boot.
+  On first boot with an empty host-key slot, `sshd.c` generates an ECDSA
+  P-256 key with `mbedtls_ecp_gen_key()` using RP2350 TRNG entropy
+  (`trng.c`) and saves its DER in slot 1; later boots reuse it with no flash
+  write. `/etc/authorized_keys` is loaded from slot 0 if provisioned,
+  otherwise the demo RSA fixture seeds it. `scripts/provision_keys.py`
+  creates/updates raw 4 MiB/16 MiB flash images with `--authorized-key`,
+  `--host-key` (RSA or ECDSA DER) and `--clear-host-key`.
 
 ### Teaching and observability
 
-- `scripts/build_uf2.sh` (`task uf2`) wraps the final merged ELF as an RP2350
-  UF2 via `picotool`.
-- The kernel shell exposes `ps`, `vmstat`, `sysctl`, `route`, `arp`, `netstat`,
-  `ntp`, `verbose`, `dmesg`, `trace` and `labs`; `dmesg` reads the console
-  ring, `trace` shows recent syscalls, and `ntp` runs an on-demand UDP NTP
-  query. The source map and lab exercises are in `freebsd/TEACHING.md`.
+- `scripts/build_uf2.sh` (`task uf2`) wraps the final merged ELF flash
+  segments (including the `.data` load image) as an RP2350 UF2 via `picotool`;
+  `scripts/test_freebsd_flash.py` validates provisioned key auth and host-key
+  persistence across reboots with `-flash`.
+- The kernel shell exposes `ps`, `vmstat`, `sysctl`, `route [add|del]`, `arp`,
+  `netstat`, `ntp`, `dns NAME`, `usb`, `mv`, `df`/`statfs`, `ifconfig
+  [-a|lo0|et0]`, `verbose`, `dmesg`, `trace` and `labs`; `dmesg` reads the
+  console ring, `trace` shows recent syscalls, `ntp`/`dns` run on-demand UDP
+  queries and `usb` reports CDC ACM counters. The source map and lab exercises
+  are in `freebsd/TEACHING.md`.
 
 ## Current limitations
 
@@ -184,21 +222,27 @@ Waveshare RP2350B-Plus-W.
   blocking. Unprivileged userland threads are timer-preempted via
   SysTick/PendSV; kernel threads still switch cooperatively at safe points.
 - No full `vfs_subr.c`/`namei`; the port uses a small VFS name cache over
-  `VOP_LOOKUP`. Ramfs is in-memory (18 inodes, 1 KiB per file); `/etc/authorized_keys`
-  and the SSH host key persist in two reserved flash sectors.
-- The SSH host key is still the demo RSA key in `src/ssh_host_key.h` on first
-  boot; it and `/etc/authorized_keys` are loaded from flash on later boots.
-  Per-device key generation and a user-facing provisioning tool remain future
-  work.
-- The FreeBSD network stack is a real mbuf/socket/netinet stack over a minimal
-  port Ethernet/ARP/route edge, not full FreeBSD `sys/net/if.c`,
-  `if_ethersubr`, `netinet/if_ether`, LLTABLE or route code. IPv4 is
-  configured by the DHCP client from `dhcp.c` (bootstrap address is rewritten
-  from the lease); on-link and default-gateway nexthops remain minimal port
-  glue.
-- Real-hardware USB CDC console on the FreeBSD core is not implemented; the
-  simulator loads the ELF directly and `task uf2` wraps the merged ELF with
-  `picotool`.
+  `VOP_LOOKUP` and a focused `sysent` subset (now with rename/truncate/
+  statfs and process groups). Ramfs is in-memory (18 inodes, 1 KiB per file);
+  `/etc/authorized_keys` and the SSH host key persist in two reserved flash
+  sectors. `statfs` is fixed-size and the userland selftest places its large
+  `struct statfs` in the shared RW user page at `0x2007a000`.
+- The default host key is generated per device as ECDSA P-256; RSA host keys
+  are accepted only when provisioned in the flash host-key slot. Without
+  provisioning, authorized_keys seeds the demo RSA fixture from
+  `freebsd/include/authorized_key.h`.
+- Ethernet/ARP/LLTABLE/route/rmlock code is imported from FreeBSD 15.2, but
+  `net/if.c`/`if_attach`/ifaddr management remains minimal port glue; DHCP is
+  a custom client in `dhcp.c` over real FreeBSD UDP sockets.
+- The USB CDC console is a polled EP0/EP2 device driver (no USB interrupts or
+  DMA). Output switches from UART0 to USB CDC when a host enumerates the
+  device; input accepts both. The final image depends on the Pico SDK core-1
+  startup for RP2350 PLL/clock setup; standalone base/loopback images are
+  teaching/simulator targets. Pre-provisioned keys are in raw flash sectors
+  outside the UF2 image.
+- The simulator loads ELF directly or boots a UF2 flash image; `task uf2`
+  packages the merged ELF with `picotool` (the boot flow was verified by
+  loading `build/pico2bsd.uf2` in rp2350sim).
 
 ## Build and run
 
@@ -210,7 +254,7 @@ Requires FreeBSD 15.2 source. The build looks for it at:
 
 ```sh
 ./freebsd/build.sh           # standalone base kernel -> build/freebsd-rp2350.elf
-./freebsd/run.sh             # boot standalone on rp2350sim, UART0 console
+./freebsd/run.sh             # boot standalone on rp2350sim (USB CDC/UART0 console)
 ./freebsd/test.sh            # build + assert base boot/VM/scheduler/VFS selftests
 
 RP2350_NET_LOOPBACK=1 ./freebsd/build.sh  # loopback stack -> build/freebsd-rp2350-loopback.elf
@@ -228,6 +272,7 @@ RP2350_NET_LOOPBACK=1 ./freebsd/build.sh  # loopback stack -> build/freebsd-rp23
 ./freebsd/build_final.sh      # final image -> build/freebsd.elf
 ./freebsd/run_final.sh        # boot final image with CYW43439 board
 ./freebsd/test_final.sh       # build + assert final SSH/VFS/DHCP/key-auth/et0 test
+python3 scripts/test_freebsd_flash.py  # provisioned key auth + host-key persistence
 ```
 
 Top-level `./build.sh`, `./run.sh`, and `task build/run/test/ui` use this
@@ -275,10 +320,13 @@ rp2350: Cortex-M33 machine dependent initialization complete
   ethernet/SSH/final), SRAM at `0x20048000` for the standalone base kernel,
   `0x20000000` (length `0x7f000`) for the standalone loopback image, or
   `0x20008000` (length `0x77000`, after raw CYW43439 core 1) for combined
-  images, with a 16 KiB stack at top. Loader uses ELF physical addresses, so
-  `.data` is linked with physical = virtual SRAM address.
-  Link the Cortex-M33 `thumb/v8-m.main/nofp/libgcc.a` multilib, not the
-  default ARM-state archive (which faults on M33).
+  images, with a 16 KiB stack at top. `.data` has SRAM VMA and a flash LMA in
+  the XIP flash region; `start.S` copies it from `__data_load_start` into
+  `__data_start..__data_end` at reset before zeroing `.bss`. The merge script
+  preserves ELF physical/virtual addresses and `build_uf2.sh` packs every
+  flash-address segment (including `.data`) into the UF2. Link the
+  Cortex-M33 `thumb/v8-m.main/nofp/libgcc.a` multilib, not the default
+  ARM-state archive (which faults on M33).
 - Headers: a build-time `machine/` overlay symlinks all of
   `sys/arm/include/*`, replacing only the files the Cortex-M33 port owns
   (currently `pcpu.h`). `freebsd/include/stdint.h` redirects kernel
@@ -301,5 +349,5 @@ rp2350: Cortex-M33 machine dependent initialization complete
 - The FreeBSD core uses SVCall for syscalls, SysTick/PendSV for timer ticks and
   user preemption, and the Cortex-M33 MPU for unprivileged userland stack
   isolation; there is no MMU.
-- ELF is loaded directly by rp2350sim; UF2 packaging is available through
-  `scripts/build_uf2.sh` (`task uf2`).
+- rp2350sim loads ELF directly or boots a UF2; `scripts/build_uf2.sh`
+  (`task uf2`) packages the final merged ELF as an RP2350 UF2.
