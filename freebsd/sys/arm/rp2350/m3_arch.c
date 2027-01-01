@@ -267,13 +267,13 @@ struct rp_kthread {
 #ifdef RP2350_M5_NET
 #define	RP_KTHREAD_MAX	6
 #else
-#define	RP_KTHREAD_MAX	12
+#define	RP_KTHREAD_MAX	10
 #endif
 static struct rp_kthread rp_kthreads[RP_KTHREAD_MAX] __attribute__((aligned(32)));
 #ifdef RP2350_M5_NET
 #define	RP_KPROC_MAX	4
 #else
-#define	RP_KPROC_MAX	12
+#define	RP_KPROC_MAX	8
 #endif
 static struct proc rp_procs[RP_KPROC_MAX] __attribute__((aligned(16)));
 static struct pstats rp_pstats[RP_KPROC_MAX];

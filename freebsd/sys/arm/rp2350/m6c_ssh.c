@@ -1610,7 +1610,8 @@ static void ssh_run_interactive_shell(void)
 {
 	char *line = ssh_bufs->shell_line;
 	char *out = ssh_bufs->shell_out;
-	size_t line_len = 0;
+	char *echo = ssh_bufs->shell_line2;
+	size_t line_len = 0, echo_len = 0;
 	ssh_send_channel_data("pico2bsd# ", 9);
 	for (;;) {
 		size_t len = 0;
@@ -1636,12 +1637,26 @@ static void ssh_run_interactive_shell(void)
 					c = '\n';
 				}
 				if (c == 0x7f || c == '\b') {
-					if (line_len > 0)
+					if (line_len > 0) {
 						line_len--;
+						if (echo_len + 3 < 320) {
+							echo[echo_len++] = '\b';
+							echo[echo_len++] = ' ';
+							echo[echo_len++] = '\b';
+						}
+					}
 					continue;
 				}
 				if (c == '\n') {
 					line[line_len] = '\0';
+					if (echo_len + 2 < 320) {
+						echo[echo_len++] = '\r';
+						echo[echo_len++] = '\n';
+					}
+					if (echo_len > 0) {
+						ssh_send_channel_data(echo, echo_len);
+						echo_len = 0;
+					}
 					if (strcmp(line, "exit") == 0 ||
 					    strcmp(line, "logout") == 0) {
 						ssh_send_channel_status("exit-status", 0);
@@ -1661,11 +1676,19 @@ static void ssh_run_interactive_shell(void)
 				}
 				if (c == 3) { /* Ctrl-C */
 					line_len = 0;
+					echo_len = 0;
 					ssh_send_channel_data("^C\r\npico2bsd# ", 13);
 					continue;
 				}
-				if (c >= 0x20 && c < 0x7f && line_len < SSH_SHELL_LINE_MAX - 1)
+				if (c >= 0x20 && c < 0x7f && line_len < SSH_SHELL_LINE_MAX - 1) {
 					line[line_len++] = c;
+					if (echo_len + 1 < 320)
+						echo[echo_len++] = c;
+				}
+			}
+			if (echo_len > 0) {
+				ssh_send_channel_data(echo, echo_len);
+				echo_len = 0;
 			}
 		} else if (msg == SSH_MSG_CHANNEL_EOF ||
 		    msg == SSH_MSG_CHANNEL_CLOSE) {
