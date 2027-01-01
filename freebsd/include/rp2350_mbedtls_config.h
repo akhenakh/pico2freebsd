@@ -43,5 +43,4 @@ void rp_mbedtls_exit(int);
 #undef MBEDTLS_PEM_WRITE_C
 #undef MBEDTLS_PKCS5_C
 #undef MBEDTLS_PKCS12_C
-#undef MBEDTLS_PK_WRITE_C
 #endif

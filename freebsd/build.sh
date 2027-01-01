@@ -198,7 +198,7 @@ if [ "${RP2350_NET_LOOPBACK:-0}" = 1 ] || [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; t
 			aes.c asn1parse.c asn1write.c base64.c bignum.c bignum_core.c
 			constant_time.c ctr_drbg.c ecdh.c ecdsa.c ecp.c
 			ecp_curves.c hmac_drbg.c md.c md5.c oid.c pk.c
-			pk_ecc.c pk_wrap.c pkparse.c platform.c platform_util.c
+			pk_ecc.c pk_wrap.c pkparse.c pkwrite.c platform.c platform_util.c
 			ripemd160.c rsa.c rsa_alt_helpers.c sha1.c sha256.c sha3.c sha512.c
 		)
 		for f in "${mbedtls_files[@]}"; do

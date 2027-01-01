@@ -7,7 +7,8 @@
  *
  * Kernel SSH-2 algorithm profile:
  *   kex:      curve25519-sha256 (RFC 8731)
- *   host key: RSA-2048, rsa-sha2-256 / rsa-sha2-512
+ *   host key: ecdsa-sha2-nistp256 (generated on first boot, flash-persisted)
+ *             or a provisioned RSA host key (rsa-sha2-256 / rsa-sha2-512)
  *   cipher:   aes128-ctr
  *   mac:      hmac-sha2-256
  *   auth:     password (root)
@@ -35,6 +36,7 @@
 #include <mbedtls/aes.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/ecdh.h>
+#include <mbedtls/ecdsa.h>
 #include <mbedtls/ecp.h>
 #include <mbedtls/md.h>
 #include <mbedtls/pk.h>
@@ -42,7 +44,6 @@
 #include <mbedtls/sha256.h>
 #include <mbedtls/sha512.h>
 
-#include "ssh_host_key.h"
 
 #define SSH_CMD_MAX 256
 #define SSH_OUT_MAX 1024
@@ -304,6 +305,12 @@ static mbedtls_pk_context ssh_host_pk;
 static uint8_t ssh_host_key_blob[512];
 static size_t ssh_host_key_blob_len;
 static bool ssh_crypto_ready;
+enum ssh_hostkey_type {
+	SSH_HOSTKEY_NONE = 0,
+	SSH_HOSTKEY_RSA,
+	SSH_HOSTKEY_ECDSA,
+};
+static enum ssh_hostkey_type ssh_host_key_type;
 
 struct ssh_crypto_ctx {
 	bool active;
@@ -363,12 +370,16 @@ static const char ssh_v_s[] = SSH_SERVER_VERSION;
 static size_t ssh_i_c_len;
 static size_t ssh_i_s_len;
 
+extern int rp2350_trng_bytes(void *buf, size_t len);
+
 static int rng_entropy(void *ctx, unsigned char *out, size_t len)
 {
 	(void)ctx;
+	if (rp2350_trng_bytes(out, len) == 0)
+		return (0);
 	for (size_t i = 0; i < len; i++)
 		out[i] = (unsigned char)(arc4random() & 0xff);
-	return 0;
+	return (0);
 }
 
 static int ssh_crypto_setup(void)
@@ -382,52 +393,129 @@ static int ssh_crypto_setup(void)
 
 	mbedtls_pk_init(&ssh_host_pk);
 	{
-		const unsigned char *key = ssh_host_key_der;
-		size_t keylen = SSH_HOST_KEY_DER_LEN;
+		size_t keylen = 0;
 		const void *fkey = rp_flash_key_ptr(1, &keylen);
+
+		ret = -1;
 		if (fkey != NULL && keylen != 0) {
-			key = fkey;
-			printf("rp2350: sshd: using flash-persisted host key\n");
-		} else {
-			keylen = SSH_HOST_KEY_DER_LEN;
-			(void)rp_flash_key_save(1, ssh_host_key_der,
-			    SSH_HOST_KEY_DER_LEN);
+			ret = mbedtls_pk_parse_key(&ssh_host_pk, fkey, keylen,
+			    NULL, 0, NULL, NULL);
+			if (ret == 0)
+				printf("rp2350: sshd: using flash-persisted host key\n");
+			else {
+				printf("rp2350: sshd: flash host key invalid "
+				    "(-0x%x), generating new key\n", (unsigned)-ret);
+				mbedtls_pk_free(&ssh_host_pk);
+				mbedtls_pk_init(&ssh_host_pk);
+			}
 		}
-		ret = mbedtls_pk_parse_key(&ssh_host_pk, key, keylen,
-		    NULL, 0, NULL, NULL);
+		if (ret != 0) {
+			ret = mbedtls_pk_setup(&ssh_host_pk,
+			    mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
+			if (ret == 0)
+				ret = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1,
+				    mbedtls_pk_ec(ssh_host_pk),
+				    mbedtls_ctr_drbg_random, &ssh_rng);
+			if (ret == 0) {
+				uint8_t *der = malloc(1024, M_TEMP,
+				    M_WAITOK | M_ZERO);
+				if (der == NULL) {
+					printf("rp2350: sshd: host key DER "
+					    "buffer allocation failed\n");
+					return -1;
+				}
+				int dlen = mbedtls_pk_write_key_der(
+				    &ssh_host_pk, der, 1024);
+				if (dlen > 0) {
+					uint8_t *p = der + 1024 - dlen;
+					if (rp_flash_key_save(1, p,
+					    (size_t)dlen) == 0)
+						printf("rp2350: sshd: generated "
+						    "ECDSA P-256 host key "
+						    "(%d bytes), saved to flash\n",
+						    dlen);
+					else
+						printf("rp2350: sshd: generated "
+						    "host key (%d bytes), flash "
+						    "save failed\n", dlen);
+				} else {
+					printf("rp2350: sshd: host key DER "
+					    "encode failed -0x%x\n",
+					    (unsigned)-dlen);
+				}
+				free(der, M_TEMP);
+			}
+			if (ret != 0) {
+				printf("rp2350: sshd: host key generation "
+				    "failed -0x%x\n", (unsigned)-ret);
+				return -1;
+			}
+		}
 	}
 	if (ret != 0)
 		return -1;
-	mbedtls_rsa_context *rsa = mbedtls_pk_rsa(ssh_host_pk);
-	if (rsa == NULL)
-		return -1;
-	mbedtls_mpi N, E;
-	mbedtls_mpi_init(&N);
-	mbedtls_mpi_init(&E);
-	ret = mbedtls_rsa_export(rsa, &N, NULL, NULL, NULL, &E);
-	if (ret != 0) {
-		mbedtls_mpi_free(&N);
-		mbedtls_mpi_free(&E);
-		return -1;
-	}
-	static uint8_t nbuf[300], ebuf[16];
-	size_t nlen = mbedtls_mpi_size(&N);
-	size_t elen = mbedtls_mpi_size(&E);
-	if (nlen > sizeof(nbuf) || elen > sizeof(ebuf)) {
-		mbedtls_mpi_free(&N);
-		mbedtls_mpi_free(&E);
-		return -1;
-	}
-	mbedtls_mpi_write_binary(&N, nbuf, nlen);
-	mbedtls_mpi_write_binary(&E, ebuf, elen);
-	mbedtls_mpi_free(&N);
-	mbedtls_mpi_free(&E);
-
 	struct writer w = { .p = ssh_host_key_blob,
 	    .cap = sizeof(ssh_host_key_blob) };
-	w_cstring(&w, "ssh-rsa");
-	w_mpint(&w, ebuf, elen);
-	w_mpint(&w, nbuf, nlen);
+	mbedtls_pk_type_t kt = mbedtls_pk_get_type(&ssh_host_pk);
+	if (kt == MBEDTLS_PK_RSA) {
+		mbedtls_rsa_context *rsa = mbedtls_pk_rsa(ssh_host_pk);
+		mbedtls_mpi N, E;
+		mbedtls_mpi_init(&N);
+		mbedtls_mpi_init(&E);
+		ret = mbedtls_rsa_export(rsa, &N, NULL, NULL, NULL, &E);
+		if (ret != 0) {
+			mbedtls_mpi_free(&N);
+			mbedtls_mpi_free(&E);
+			return -1;
+		}
+		static uint8_t nbuf[300], ebuf[16];
+		size_t nlen = mbedtls_mpi_size(&N);
+		size_t elen = mbedtls_mpi_size(&E);
+		if (nlen > sizeof(nbuf) || elen > sizeof(ebuf)) {
+			mbedtls_mpi_free(&N);
+			mbedtls_mpi_free(&E);
+			return -1;
+		}
+		mbedtls_mpi_write_binary(&N, nbuf, nlen);
+		mbedtls_mpi_write_binary(&E, ebuf, elen);
+		mbedtls_mpi_free(&N);
+		mbedtls_mpi_free(&E);
+		w_cstring(&w, "ssh-rsa");
+		w_mpint(&w, ebuf, elen);
+		w_mpint(&w, nbuf, nlen);
+		ssh_host_key_type = SSH_HOSTKEY_RSA;
+	} else if (kt == MBEDTLS_PK_ECKEY || kt == MBEDTLS_PK_ECDSA) {
+		const mbedtls_ecp_keypair *kp = mbedtls_pk_ec(ssh_host_pk);
+		mbedtls_ecp_group grp;
+		mbedtls_mpi d;
+		mbedtls_ecp_point Q;
+		uint8_t q[65];
+		size_t qlen = 0;
+
+		mbedtls_ecp_group_init(&grp);
+		mbedtls_mpi_init(&d);
+		mbedtls_ecp_point_init(&Q);
+		if (kp == NULL ||
+		    mbedtls_ecp_export(kp, &grp, &d, &Q) != 0 ||
+		    grp.id != MBEDTLS_ECP_DP_SECP256R1 ||
+		    mbedtls_ecp_point_write_binary(&grp, &Q,
+		    MBEDTLS_ECP_PF_UNCOMPRESSED, &qlen, q, sizeof(q)) != 0 ||
+		    qlen != sizeof(q)) {
+			mbedtls_ecp_group_free(&grp);
+			mbedtls_mpi_free(&d);
+			mbedtls_ecp_point_free(&Q);
+			return -1;
+		}
+		mbedtls_ecp_group_free(&grp);
+		mbedtls_mpi_free(&d);
+		mbedtls_ecp_point_free(&Q);
+		w_cstring(&w, "ecdsa-sha2-nistp256");
+		w_cstring(&w, "nistp256");
+		w_string(&w, q, qlen);
+		ssh_host_key_type = SSH_HOSTKEY_ECDSA;
+	} else {
+		return -1;
+	}
 	if (w.overflow)
 		return -1;
 	ssh_host_key_blob_len = w.len;
@@ -771,8 +859,17 @@ static bool parse_kexinit(const uint8_t *p, size_t len, char *hostkey_alg,
 		while (end < hk_len && hostkey[end] != ',')
 			end++;
 		size_t n = end - off;
-		if ((n == 12 && memcmp(hostkey + off, "rsa-sha2-512", 12) == 0) ||
-		    (n == 12 && memcmp(hostkey + off, "rsa-sha2-256", 12) == 0)) {
+		bool match = false;
+		if (ssh_host_key_type == SSH_HOSTKEY_ECDSA) {
+			match = (n == 19 &&
+			    memcmp(hostkey + off, "ecdsa-sha2-nistp256", 19) == 0);
+		} else {
+			match = ((n == 12 &&
+			    memcmp(hostkey + off, "rsa-sha2-512", 12) == 0) ||
+			    (n == 12 &&
+			    memcmp(hostkey + off, "rsa-sha2-256", 12) == 0));
+		}
+		if (match) {
 			if (n < hostkey_alg_cap) {
 				memcpy(hostkey_alg, hostkey + off, n);
 				hostkey_alg[n] = '\0';
@@ -781,8 +878,14 @@ static bool parse_kexinit(const uint8_t *p, size_t len, char *hostkey_alg,
 		}
 		off = end + 1;
 	}
-	if (hostkey_alg[0] == '\0')
-		strncpy(hostkey_alg, "rsa-sha2-256", hostkey_alg_cap - 1);
+	if (hostkey_alg[0] == '\0') {
+		if (ssh_host_key_type == SSH_HOSTKEY_ECDSA)
+			strncpy(hostkey_alg, "ecdsa-sha2-nistp256",
+			    hostkey_alg_cap - 1);
+		else
+			strncpy(hostkey_alg, "rsa-sha2-256",
+			    hostkey_alg_cap - 1);
+	}
 	/* Require our cipher and MAC. */
 	bool have_cipher = false, have_mac = false;
 	for (size_t i = 0; i + 12 <= c2s_len; i++) {
@@ -837,7 +940,10 @@ static bool ssh_do_kex(void)
 	for (int i = 0; i < 16; i++)
 		w_u8(&w, (uint8_t)(arc4random() & 0xff));
 	w_cstring(&w, "curve25519-sha256,curve25519-sha256@libssh.org");
-	w_cstring(&w, "rsa-sha2-512,rsa-sha2-256");
+	if (ssh_host_key_type == SSH_HOSTKEY_ECDSA)
+		w_cstring(&w, "ecdsa-sha2-nistp256");
+	else
+		w_cstring(&w, "rsa-sha2-512,rsa-sha2-256");
 	w_cstring(&w, "aes128-ctr");
 	w_cstring(&w, "aes128-ctr");
 	w_cstring(&w, "hmac-sha2-256");
@@ -944,29 +1050,82 @@ static bool ssh_do_kex(void)
 	memcpy(ssh_exchange_hash, H, 32);
 	memcpy(ssh_session_id, H, 32);
 
-	/* Sign H with the negotiated RSA host key algorithm. */
-	uint8_t digest[64];
-	size_t digest_len;
-	mbedtls_md_type_t md_type;
-	if (strcmp(hostkey_alg, "rsa-sha2-512") == 0) {
-		mbedtls_sha512(H, 32, digest, 0);
-		digest_len = 64;
-		md_type = MBEDTLS_MD_SHA512;
-	} else {
-		mbedtls_sha256(H, 32, digest, 0);
-		digest_len = 32;
-		md_type = MBEDTLS_MD_SHA256;
-	}
-	uint8_t sig[256];
-	size_t sig_len = 0;
-	if (mbedtls_pk_sign(&ssh_host_pk, md_type, digest, digest_len, sig,
-	    sizeof(sig), &sig_len, mbedtls_ctr_drbg_random,
-	    &ssh_rng) != 0)
-		goto out;
+	/* Sign H with the negotiated host key algorithm. */
 	uint8_t sig_blob[320];
 	struct writer sw = { .p = sig_blob, .cap = sizeof(sig_blob) };
-	w_cstring(&sw, hostkey_alg);
-	w_string(&sw, sig, sig_len);
+	if (ssh_host_key_type == SSH_HOSTKEY_ECDSA) {
+		const mbedtls_ecp_keypair *kp = mbedtls_pk_ec(ssh_host_pk);
+		mbedtls_ecdsa_context ecdsa;
+		mbedtls_ecp_group grp;
+		mbedtls_mpi d, r, s;
+		mbedtls_ecp_point Q;
+		uint8_t digest[32], rbuf[40], sbuf[40], inner[96];
+		size_t rlen, slen;
+		struct writer iw = { .p = inner, .cap = sizeof(inner) };
+		int err;
+
+		mbedtls_ecdsa_init(&ecdsa);
+		mbedtls_ecp_group_init(&grp);
+		mbedtls_mpi_init(&d);
+		mbedtls_mpi_init(&r);
+		mbedtls_mpi_init(&s);
+		mbedtls_ecp_point_init(&Q);
+		mbedtls_sha256(H, 32, digest, 0);
+		err = mbedtls_ecdsa_from_keypair(&ecdsa, kp);
+		if (err == 0)
+			err = mbedtls_ecp_export(&ecdsa, &grp, &d, &Q);
+		if (err == 0)
+			err = mbedtls_ecdsa_sign(&grp, &r, &s, &d,
+			    digest, sizeof(digest), mbedtls_ctr_drbg_random,
+			    &ssh_rng);
+		rlen = err == 0 ? mbedtls_mpi_size(&r) : 0;
+		slen = err == 0 ? mbedtls_mpi_size(&s) : 0;
+		if (err != 0 || rlen > sizeof(rbuf) || slen > sizeof(sbuf) ||
+		    mbedtls_mpi_write_binary(&r, rbuf, rlen) != 0 ||
+		    mbedtls_mpi_write_binary(&s, sbuf, slen) != 0) {
+			mbedtls_ecdsa_free(&ecdsa);
+			mbedtls_ecp_group_free(&grp);
+			mbedtls_mpi_free(&d);
+			mbedtls_mpi_free(&r);
+			mbedtls_mpi_free(&s);
+			mbedtls_ecp_point_free(&Q);
+			goto out;
+		}
+		w_mpint(&iw, rbuf, rlen);
+		w_mpint(&iw, sbuf, slen);
+		mbedtls_ecdsa_free(&ecdsa);
+		mbedtls_ecp_group_free(&grp);
+		mbedtls_mpi_free(&d);
+		mbedtls_mpi_free(&r);
+		mbedtls_mpi_free(&s);
+		mbedtls_ecp_point_free(&Q);
+		if (iw.overflow)
+			goto out;
+		w_cstring(&sw, "ecdsa-sha2-nistp256");
+		w_string(&sw, iw.p, iw.len);
+	} else {
+		uint8_t digest[64];
+		size_t digest_len;
+		mbedtls_md_type_t md_type;
+		uint8_t sig[256];
+		size_t sig_len = 0;
+
+		if (strcmp(hostkey_alg, "rsa-sha2-512") == 0) {
+			mbedtls_sha512(H, 32, digest, 0);
+			digest_len = 64;
+			md_type = MBEDTLS_MD_SHA512;
+		} else {
+			mbedtls_sha256(H, 32, digest, 0);
+			digest_len = 32;
+			md_type = MBEDTLS_MD_SHA256;
+		}
+		if (mbedtls_pk_sign(&ssh_host_pk, md_type, digest,
+		    digest_len, sig, sizeof(sig), &sig_len,
+		    mbedtls_ctr_drbg_random, &ssh_rng) != 0)
+			goto out;
+		w_cstring(&sw, hostkey_alg);
+		w_string(&sw, sig, sig_len);
+	}
 	if (sw.overflow)
 		goto out;
 
