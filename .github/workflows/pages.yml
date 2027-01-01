@@ -12,6 +12,7 @@ on:
       - "boards/**"
       - "src/**"
       - "freebsd/**"
+      - "annotations/**"
       - "scripts/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -36,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: akhenakh/rp2350sim
-          ref: 49d9d917016c3e1f65fe7e255e32a28b6ca61125
+          ref: 0f4a7474b22d714f831d8cab18ecef69e12f72b4
           path: .rp2350sim
 
       - uses: actions/setup-go@v5

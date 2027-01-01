@@ -8,7 +8,7 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$here/.." && pwd)
 src=${RP2350SIM_SRC:-"$root/../rp2350sim"}
-ref=${RP2350SIM_REF:-49d9d917016c3e1f65fe7e255e32a28b6ca61125}
+ref=${RP2350SIM_REF:-0f4a7474b22d714f831d8cab18ecef69e12f72b4}
 fw=${FIRMWARE:-"$root/build/freebsd.elf"}
 dist=${DIST_DIR:-"$root/dist"}
 work=${WASM_WORK:-"$root/build/wasm-src"}
@@ -50,9 +50,14 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text()
 s = s.replace("<title>shirei</title>", "<title>FreeBSD/RP2350 (Pico2BSD) — rp2350sim</title>")
+wasm_tag = '<script src="wasm_exec.js"></script>'
+inject = ""
+if "rp2350simDefaults" not in s:
+    inject += '<script>globalThis.rp2350simDefaults = {board: "pico2bsd", fw: "../firmware/pico2bsd.elf", tab: "console"};</script>\n  '
 if "webframe.js" not in s:
-    tag = '<script src="wasm_exec.js"></script>'
-    s = s.replace(tag, '<script src="webframe.js"></script>\n  ' + tag, 1)
+    inject += '<script src="webframe.js"></script>\n  '
+if inject:
+    s = s.replace(wasm_tag, inject + wasm_tag, 1)
 p.write_text(s)
 PY
 
