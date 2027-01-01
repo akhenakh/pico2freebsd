@@ -50,6 +50,7 @@
 #define	USB_BUF_CTRL_FULL		(1u << 15)
 #define	USB_BUF_CTRL_LAST		(1u << 14)
 #define	USB_BUF_CTRL_DATA1		(1u << 13)
+#define	USB_BUF_CTRL_SEL		(1u << 12)
 #define	USB_BUF_CTRL_AVAIL		(1u << 10)
 #define	USB_BUF_CTRL_STALL		(1u << 11)
 #define	USB_BUF_CTRL_LEN_MASK		0x3ffu
@@ -189,15 +190,17 @@ usb_bufctrl_write(int ep, int in, uint32_t val)
 	uint32_t off = USB_DPRAM_EP_BUF_CTRL(ep, in);
 
 	p = &RP2350_USB_DPRAM32[off / 4];
+	val |= USB_BUF_CTRL_SEL;
 	__asm volatile("dsb" ::: "memory");
 	if ((val & USB_BUF_CTRL_AVAIL) != 0) {
 		/* RP2350 datasheet 4.1.2.5.1: clear AVAIL, wait 12 cycles,
 		 * then publish the armed buffer. */
 		*p = val & ~USB_BUF_CTRL_AVAIL;
-		for (volatile int i = 0; i < 12; i++)
+		for (volatile int i = 0; i < 32; i++)
 			__asm volatile("nop");
 	}
 	*p = val;
+	__asm volatile("dsb" ::: "memory");
 }
 
 static uint32_t
