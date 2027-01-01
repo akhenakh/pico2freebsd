@@ -780,6 +780,10 @@ rp2350_sched_early_init(void)
 		*(volatile uint32_t *)(0xe000e280 + 4 * i) = 0xffffffffu;
 	}
 	*(volatile uint32_t *)0xe000ed08 = (uint32_t)(uintptr_t)__vector_table;
+	{
+		extern void rp_usb_cdc_enable_irq(void);
+		rp_usb_cdc_enable_irq();
+	}
 	/* Let SysTick preempt SVC Handler mode (e.g. while idle is reached from
 	 * a parked syscall); SVC/PendSV use lower configurable priority. */
 	*(volatile uint32_t *)0xe000ed1c =

@@ -21,8 +21,12 @@
 #define	USB_SIE_CTRL		0x04c
 #define	USB_SIE_STATUS		0x050
 #define	USB_BUFF_STATUS		0x058
+#define	USB_INTR		0x08c
+#define	USB_INTE		0x090
 #define	USB_MUXING		0x074
 #define	USB_PWR			0x078
+
+#define	USB_INTE_MASK		((1u << 4) | (1u << 12) | (1u << 16))
 
 #define	USB_MAIN_CTRL_CONTROLLER_EN	(1u << 0)
 #define	USB_SIE_CTRL_EP0_INT_1BUF	(1u << 29)
@@ -67,7 +71,6 @@
 #define	USB_TX_RING			4096
 
 static int usb_inited;
-static int usb_in_poll;
 static int usb_configured;
 static int usb_attach_reported;
 static int usb_attach_message;
@@ -116,6 +119,7 @@ static uint8_t usb_line_coding[7] = {
 };
 
 extern void rp_console_rx_push(uint8_t c);
+void rp_usb_cdc_poll(void);
 
 static const uint8_t usb_device_desc[18] = {
 	18, 0x01,		/* bLength, DEVICE */
@@ -185,6 +189,7 @@ usb_bufctrl_write(int ep, int in, uint32_t val)
 	uint32_t off = USB_DPRAM_EP_BUF_CTRL(ep, in);
 
 	p = &RP2350_USB_DPRAM32[off / 4];
+	__asm volatile("dsb" ::: "memory");
 	if ((val & USB_BUF_CTRL_AVAIL) != 0) {
 		/* RP2350 datasheet 4.1.2.5.1: clear AVAIL, wait 12 cycles,
 		 * then publish the armed buffer. */
@@ -565,11 +570,12 @@ usb_cdc_reset_state(void)
 void
 rp_usb_cdc_poll(void)
 {
-	uint32_t sie, bs;
+	uint32_t primask, sie, bs;
 
-	if (!usb_inited || usb_in_poll)
+	if (!usb_inited)
 		return;
-	usb_in_poll = 1;
+	__asm volatile("mrs %0, primask\n\tcpsid i" : "=r" (primask)
+	    : : "memory");
 
 	sie = RP2350_USB[USB_SIE_STATUS / 4];
 	if ((sie & USB_SIE_STATUS_BUS_RESET) != 0) {
@@ -613,8 +619,7 @@ rp_usb_cdc_poll(void)
 		RP2350_USB[USB_SIE_STATUS / 4] = USB_SIE_STATUS_ACK_REC;
 
 	usb_cdc_tx_next();
-
-	usb_in_poll = 0;
+	__asm volatile("msr primask, %0" : : "r" (primask) : "memory");
 }
 
 void
@@ -654,14 +659,19 @@ rp_usb_cdc_init(void)
 	volatile uint32_t *usb = RP2350_USB;
 	volatile uint32_t *dpw = RP2350_USB_DPRAM32;
 
-	/* Assert then release the USB controller reset. */
+	/* Assert then release the USB controller reset and wait for done. */
 	RP2350_RESETS[0x2000 / 4] = (1u << 28);
 	for (volatile int i = 0; i < 100; i++)
 		__asm volatile("nop");
 	RP2350_RESETS[0x3000 / 4] = (1u << 28);
+	for (volatile int i = 0; i < 100000; i++) {
+		if ((RP2350_RESETS[0x08 / 4] & (1u << 28)) != 0)
+			break;
+	}
+	__asm volatile("dsb" ::: "memory");
 
-	/* Clear DPRAM control state and setup packet. */
-	for (uint32_t i = 0; i < 0x180 / 4; i++)
+	/* Clear the whole endpoint DPRAM, including setup packet and buffers. */
+	for (uint32_t i = 0; i < 4096 / 4; i++)
 		dpw[i] = 0;
 
 	/* Route the controller to the on-chip PHY and force VBUS detect. */
@@ -670,9 +680,26 @@ rp_usb_cdc_init(void)
 
 	usb[USB_MAIN_CTRL / 4] = USB_MAIN_CTRL_CONTROLLER_EN;
 	usb[USB_SIE_CTRL / 4] = USB_SIE_CTRL_EP0_INT_1BUF;
+	usb[USB_INTE / 4] = USB_INTE_MASK;
 	usb[USB_SIE_CTRL / 4] |= USB_SIE_CTRL_PULLUP_EN;
+	__asm volatile("dsb\n\tisb" ::: "memory");
 
 	usb_inited = 1;
+}
+
+void
+rp_usb_cdc_enable_irq(void)
+{
+	if (!usb_inited)
+		return;
+	*(volatile uint32_t *)0xe000e100 = (1u << 14);
+	__asm volatile("dsb\n\tisb" ::: "memory");
+}
+
+void
+rp_usb_cdc_irq(void)
+{
+	rp_usb_cdc_poll();
 }
 
 void

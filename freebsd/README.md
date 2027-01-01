@@ -24,7 +24,7 @@ Waveshare RP2350B-Plus-W.
 - `start.S` provides the Cortex-M33 vector table and reset path (copying the
   flash-loaded `.data` image into SRAM and zeroing `.bss`),
   `machdep.c` the UART0 console, panic, dmesg ring and machine SYSINIT,
-  `usb_cdc.c` a polled RP2350 USB device controller CDC ACM console (EP0
+  `usb_cdc.c` an RP2350 USB device controller CDC ACM console (USBCTRL IRQ with polled fallback) (EP0
   enumeration descriptors, standard/CDC class requests, EP2 bulk IN/OUT),
   `trng.c` the RP2350 hardware TRNG helper, and `include/*` the no-MMU
   `pcpu.h`/`atomic.h`/`vmparam.h`/`sf_buf.h` port headers. `kernel_stubs.c`
@@ -234,8 +234,8 @@ Waveshare RP2350B-Plus-W.
 - Ethernet/ARP/LLTABLE/route/rmlock code is imported from FreeBSD 15.2, but
   `net/if.c`/`if_attach`/ifaddr management remains minimal port glue; DHCP is
   a custom client in `dhcp.c` over real FreeBSD UDP sockets.
-- The USB CDC console is a polled EP0/EP2 device driver (no USB interrupts or
-  DMA). Output switches from UART0 to USB CDC when a host enumerates the
+- The USB CDC console is an EP0/EP2 device driver serviced by the USBCTRL IRQ
+  (with polled fallback during early boot); no DMA. Output switches from UART0 to USB CDC when a host enumerates the
   device; input accepts both. The final image depends on the Pico SDK core-1
   startup for RP2350 PLL/clock setup; standalone base/loopback images are
   teaching/simulator targets. Pre-provisioned keys are in raw flash sectors

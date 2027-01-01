@@ -33,8 +33,7 @@ source; the external 15.2-RELEASE tree itself is never edited.
 - `start.S`, `context.S`, `linker.ld`, `include/pcpu.h`: Cortex-M33 vector
   table, reset with `.data` flash-to-RAM copy and `.bss` zeroing,
   SVC/PendSV/SysTick stubs, cortex context switch, no-MMU linker map.
-- `machdep.c`, `usb_cdc.c`, `trng.c`: UART0/USB CDC console (polled RP2350
-  USB device controller EP0/EP2 CDC ACM), dmesg ring, console RX ring, panic,
+- `machdep.c`, `usb_cdc.c`, `trng.c`: UART0/USB CDC console (RP2350 USB device controller EP0/EP2 CDC ACM (USBCTRL IRQ plus polled fallback)), dmesg ring, console RX ring, panic,
   machine SYSINIT and hardware TRNG entropy helper.
 - `kernel_stubs.c`, `vm_stubs.c`: minimal FreeBSD service shims not yet ported
   (sysctl/msgbuf/identity pmap/counter helpers, tunables).
@@ -148,5 +147,5 @@ FreeBSD code, but `net/if.c`/`if_attach`/ifaddr management and the DHCP client
 remain port glue. SSH keys persist in two reserved flash sectors via the RP2350
 ROM `flash_op` service; the host key is generated per device as ECDSA P-256
 (verify with rp2350sim `-flash` or `scripts/test_freebsd_flash.py`), and the
-USB CDC console is a polled device-mode driver in the FreeBSD core. See
+USB CDC console is a device-mode driver in the FreeBSD core, serviced by the USBCTRL IRQ with polled fallback during early boot. See
 `freebsd/README.md` "Current limitations" for the up-to-date list.

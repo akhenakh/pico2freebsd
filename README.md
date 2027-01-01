@@ -31,7 +31,7 @@ raw CYW43439 Ethernet bridge on core 1:
   public-key auth, exec and interactive shell, ramfs/observability shell).
 - **Core 1:** Pico SDK CYW43439 Wi-Fi driver plus a raw Ethernet frame bridge
   (`CYW43_LWIP=0`); no lwIP, mbedTLS or SSH on core 1 in the final image.
-- **Console and boot:** polled USB CDC ACM console implemented directly on the
+- **Console and boot:** USB CDC ACM console (USBCTRL IRQ with polled fallback) implemented directly on the
   RP2350 USB device controller in the FreeBSD core (UART0 is used until USB
   enumerates, then output switches to USB CDC; input accepts both). The
   kernel copies its initialized `.data` load image from flash at reset, so
@@ -188,7 +188,7 @@ from an external source tree together with Cortex-M33 port glue:
 - **Boot and kernel core:** real SYSINIT boot; no-MMU VM/UMA/malloc; locks,
   sleepqueue, callouts and ULE scheduler; SysTick/PendSV hardware tick and
   userland preemption; flash-to-RAM `.data` copy and zeroed `.bss`.
-- **Console:** UART0 early console and polled USB CDC ACM device driver
+- **Console:** UART0 early console and USB CDC ACM device driver (USBCTRL IRQ with polled fallback)
   (`usb_cdc.c`) in the FreeBSD core; `/dev/console`, dmesg ring and `usb`
   counters.
 - **VFS and userland:** VFS ramfs (18 inodes, 1 KiB files) with rename,
@@ -288,7 +288,7 @@ src/                       core-1 raw bridge: main.c, rawbridge.c/.h,
   `net/if.c`/`if_attach`/ifaddr management remains minimal port glue, and
   DHCP configuration is a custom client in `dhcp.c` over real FreeBSD UDP
   sockets.
-- USB CDC console is a polled EP0/EP2 device driver without interrupts or DMA.
+- USB CDC console is an EP0/EP2 device driver serviced by the USBCTRL IRQ (with polled fallback during early boot); no DMA.
   Both UART0 and USB input feed the console ring, but output moves to USB CDC
   once a host enumerates the device and falls back to UART0 when it is not
   configured. The final image relies on the Pico SDK core-1 startup for RP2350

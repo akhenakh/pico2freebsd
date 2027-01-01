@@ -169,3 +169,14 @@ pendsv_handler:
 	cpsie	i
 	bx	lr
 	.size pendsv_handler, .-pendsv_handler
+
+/* RP2350 USBCTRL_IRQ (NVIC IRQ 14): service setup/buffer events promptly so
+ * the host sees a responsive device even while a kernel thread busy-waits. */
+	.global usbctrl_irq_handler
+	.type usbctrl_irq_handler, %function
+	.thumb_func
+usbctrl_irq_handler:
+	push	{r4, lr}
+	bl	rp_usb_cdc_irq
+	pop	{r4, pc}
+	.size usbctrl_irq_handler, .-usbctrl_irq_handler

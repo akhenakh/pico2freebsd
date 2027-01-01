@@ -20,8 +20,12 @@
 	.word 0
 	.word pendsv_handler		/* PendSV */
 	.word systick_handler		/* SysTick */
-	.rept 64
-	.word fault_handler	/* IRQ 0..63 */
+	.rept 14
+	.word fault_handler	/* IRQ 0..13 */
+	.endr
+	.word usbctrl_irq_handler	/* IRQ 14: USBCTRL_IRQ */
+	.rept 49
+	.word fault_handler	/* IRQ 15..63 */
 	.endr
 
 	.section .text
