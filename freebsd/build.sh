@@ -180,6 +180,7 @@ cc "$out/obj/userland_blob.S" userland_blob
 cc "$here/sys/arm/rp2350/vfs.c" vfs
 cc "$here/sys/arm/rp2350/rp_flash.c" rp_flash
 cc "$here/sys/arm/rp2350/trng.c" trng
+cc "$here/sys/arm/rp2350/usb_cdc.c" usb_cdc
 cc "$here/sys/arm/rp2350/sched.c" sched
 if [ "${RP2350_NET_LOOPBACK:-0}" = 1 ] || [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; then
 	cc "$here/sys/arm/rp2350/net.c" net

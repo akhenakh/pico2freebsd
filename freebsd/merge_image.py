@@ -14,7 +14,8 @@ def load(path):
             if ph["p_type"] != "PT_LOAD" or ph["p_filesz"] == 0:
                 continue
             off = ph["p_offset"]
-            segs.append((ph["p_paddr"], data[off:off + ph["p_filesz"]]))
+            segs.append((ph["p_paddr"], ph["p_vaddr"],
+                         data[off:off + ph["p_filesz"]]))
         return segs, elf.header["e_entry"]
 
 def main():
@@ -23,12 +24,12 @@ def main():
     pseg, entry = load(sys.argv[1])
     fseg, _ = load(sys.argv[2])
     segs = []
-    for addr, buf in pseg + fseg:
-        start, end = addr, addr + len(buf)
-        for a2, b2 in segs:
+    for paddr, vaddr, buf in pseg + fseg:
+        start, end = paddr, paddr + len(buf)
+        for a2, v2, b2 in segs:
             if start < a2 + len(b2) and a2 < end:
                 raise SystemExit(f"overlapping segments {start:#x} and {a2:#x}")
-        segs.append((addr, buf))
+        segs.append((paddr, vaddr, buf))
     segs.sort(key=lambda s: s[0])
 
     phoff = 52
@@ -37,8 +38,8 @@ def main():
     off = (phoff + phentsize * phnum + 0xfff) & ~0xfff
     phdrs = []
     payload = bytearray()
-    for addr, buf in segs:
-        phdrs.append(struct.pack("<IIIIIIII", 1, off, addr, addr,
+    for paddr, vaddr, buf in segs:
+        phdrs.append(struct.pack("<IIIIIIII", 1, off, vaddr, paddr,
                                  len(buf), len(buf), 7, 0x1000))
         payload += buf
         pad = (-len(buf)) & 0xfff

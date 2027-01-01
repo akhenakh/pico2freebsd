@@ -222,6 +222,8 @@ extern int rp_eth_route_dump(char *out, size_t cap);
 extern int rp_eth_stats_dump(char *out, size_t cap);
 extern int rp_eth_ntp_query(char *out, size_t cap);
 extern int rp_console_dmesg(char *out, size_t cap);
+extern void rp_usb_cdc_stats(uint32_t *tx, uint32_t *tx_drop, uint32_t *rx,
+    int *configured);
 extern int rp_vfs_trace_dump(char *out, size_t cap);
 extern volatile uint32_t rp2350_systick_ticks;
 extern volatile uint32_t rp2350_hardclock_ticks;
@@ -1312,6 +1314,16 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		bootverbose = bootverbose ? 0 : 1;
 		snprintf(out, cap, "kern.bootverbose=%d\n", bootverbose);
 		len = strlen(out);
+	} else if (strcmp(cmd, "usb") == 0) {
+		uint32_t tx, drop, rx;
+		int configured;
+
+		rp_usb_cdc_stats(&tx, &drop, &rx, &configured);
+		snprintf(out, cap,
+		    "usb: cdc-acm configured=%d tx=%u rx=%u dropped=%u\n",
+		    configured, (unsigned)tx, (unsigned)rx,
+		    (unsigned)drop);
+		len = strlen(out);
 	} else if (strcmp(cmd, "dmesg") == 0) {
 		int n = rp_console_dmesg(out, cap);
 		len = n > 0 ? (size_t)n : 0;
@@ -1321,7 +1333,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 	} else if (strcmp(cmd, "labs") == 0) {
 		snprintf(out, cap,
 		    "Teaching labs:\n"
-		    "  labs -> uname/ps/sysctl/vmstat/ifconfig/route/arp/netstat/ntp\n"
+		    "  labs -> uname/ps/sysctl/vmstat/ifconfig/route/arp/netstat/ntp/usb\n"
 		    "  dmesg/trace/verbose -> boot log, syscall trace, SYSINIT verbose switch\n"
 		    "  cat, ls, mkdir, rm, echo > -> FreeBSD VFS syscalls\n"
 		    "  userland: unprivileged PSP + MPU + copyin checks\n"
@@ -1335,7 +1347,8 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		ssh_out_append(out, cap, &len,
 		    "FreeBSD/RP2350 shell: uname, cat PATH, ls [PATH], "
 		    "mkdir PATH, rm PATH, echo TEXT [> PATH], pwd, whoami, ifconfig, "
-		    "ps, vmstat, sysctl, arp, route, netstat, ntp, verbose, dmesg, trace, labs\n");
+		    "ps, vmstat, sysctl, arp, route, netstat, ntp, usb, verbose, "
+		    "dmesg, trace, labs\n");
 	} else if (strncmp(cmd, "mkdir ", 6) == 0) {
 		int rc = rp_vfs_mkdir(cmd + 6);
 		if (rc != 0) {

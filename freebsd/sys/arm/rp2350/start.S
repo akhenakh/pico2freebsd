@@ -37,14 +37,23 @@ fault_handler:
 reset:
 	ldr	r0, =__stack_top
 	msr	msp, r0
-	ldr	r0, =__bss_start
-	ldr	r1, =__bss_end
-	movs	r2, #0
+	/* Copy initialized .data from its flash load image into SRAM. */
+	ldr	r0, =__data_start
+	ldr	r1, =__data_end
+	ldr	r2, =__data_load_start
 1:	cmp	r0, r1
 	bhs	2f
-	str	r2, [r0], #4
+	ldr	r3, [r2], #4
+	str	r3, [r0], #4
 	b	1b
-2:	bl	rp2350_console_init
+2:	ldr	r0, =__bss_start
+	ldr	r1, =__bss_end
+	movs	r2, #0
+3:	cmp	r0, r1
+	bhs	4f
+	str	r2, [r0], #4
+	b	3b
+4:	bl	rp2350_console_init
 	bl	rp2350_sched_early_init
 	bl	mi_startup
 3:	b	3b

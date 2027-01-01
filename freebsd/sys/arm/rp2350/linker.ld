@@ -37,9 +37,12 @@ SECTIONS {
 	} > FLASH
 
 	.data : {
+		__data_start = .;
 		*(.data .data.*)
 		. = ALIGN(4);
-	} > RAM
+		__data_end = .;
+	} > RAM AT > FLASH
+	__data_load_start = LOADADDR(.data);
 
 	.bss (NOLOAD) : {
 		__bss_start = .;

@@ -35,19 +35,34 @@ static volatile uint8_t rp_console_rx[RP_CONSOLE_RX_RING];
 static volatile uint32_t rp_console_rx_head;
 static volatile uint32_t rp_console_rx_tail;
 
+void rp_usb_cdc_poll(void);
+void rp_usb_cdc_putc(int c);
+void rp_usb_cdc_init(void);
+int rp_usb_cdc_configured(void);
+int rp_usb_cdc_take_attach_message(void);
+
+void
+rp_console_rx_push(uint8_t c)
+{
+	uint32_t next = (rp_console_rx_tail + 1) % RP_CONSOLE_RX_RING;
+
+	if (next != rp_console_rx_head) {
+		rp_console_rx[rp_console_rx_tail] = c;
+		rp_console_rx_tail = next;
+	}
+}
+
 void
 rp_console_poll(void)
 {
 	/* PL011 UARTFR.RXFE (bit 4) is set when the receive FIFO is empty. */
 	while ((RP2350_UART0[0x18 / 4] & (1u << 4)) == 0) {
 		uint8_t c = (uint8_t)(RP2350_UART0[0] & 0xff);
-		uint32_t next = (rp_console_rx_tail + 1) %
-		    RP_CONSOLE_RX_RING;
-		if (next != rp_console_rx_head) {
-			rp_console_rx[rp_console_rx_tail] = c;
-			rp_console_rx_tail = next;
-		}
+		rp_console_rx_push(c);
 	}
+	rp_usb_cdc_poll();
+	if (rp_usb_cdc_take_attach_message())
+		cnputs("rp2350: usb: CDC ACM console attached\n");
 }
 
 int
@@ -74,6 +89,7 @@ rp2350_console_init(void)
 	RP2350_PADS_BANK0[0x0c / 4] = 0x56;
 	/* Enable UART, TX and RX (baud defaults are fine at 115200). */
 	RP2350_UART0[0x30 / 4] |= (1u << 0) | (1u << 8) | (1u << 9);
+	rp_usb_cdc_init();
 }
 
 #define RP_DMESG_RING 2048
@@ -83,9 +99,15 @@ static size_t rp_dmesg_len;
 static void rp2350_putc(int c)
 {
 	static int dmesg_depth;
-	while (RP2350_UART0[0x18 / 4] & (1u << 5))
-		;
-	RP2350_UART0[0] = (uint32_t)(c & 0xff);
+
+	rp_usb_cdc_poll();
+	if (rp_usb_cdc_configured()) {
+		rp_usb_cdc_putc(c);
+	} else {
+		while (RP2350_UART0[0x18 / 4] & (1u << 5))
+			;
+		RP2350_UART0[0] = (uint32_t)(c & 0xff);
+	}
 	if (dmesg_depth == 0) {
 		dmesg_depth = 1;
 		rp_dmesg_ring[rp_dmesg_len % RP_DMESG_RING] = (char)c;
