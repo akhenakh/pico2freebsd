@@ -5,6 +5,7 @@ set -euo pipefail
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$here/.." && pwd)
+. "$here/pico_netraw_config.sh"
 sdk=${PICO_SDK_PATH:-/usr/share/pico-sdk}
 board=${PICO_BOARD:-pico2_w}
 if [ "$board" = pico2_w ]; then
@@ -20,19 +21,7 @@ pico_elf="$bdir/pico2bsd_netraw.elf"
 gen="$root/build/generated"
 mkdir -p "$gen"
 
-if [ ! -f "$bdir/CMakeCache.txt" ]; then
-	if [ ! -d "$sdk" ]; then
-		echo "Pico SDK not found at $sdk (set PICO_SDK_PATH)" >&2
-		exit 1
-	fi
-	cmake -S "$root" -B "$bdir" -G Ninja \
-		-DPICO_SDK_PATH="$sdk" -DPICO_BOARD="$board" \
-		-DPICO_BOARD_HEADER_DIRS="$root/boards" \
-		-DCMAKE_BUILD_TYPE=Release \
-		-DPICO2BSD_WIFI_SSID="${WIFI_SSID-Test Network}" \
-		-DPICO2BSD_WIFI_PASS="${WIFI_PASS-secret123}" \
-		-DPICO2BSD_ROOT_PASSWORD="${ROOT_PASSWORD-freebsd}"
-fi
+configure_pico_netraw "$root" "$bdir" "$board" "$sdk"
 cmake --build "$bdir" --target pico2bsd_netraw
 
 addr() {
