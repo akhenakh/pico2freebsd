@@ -744,12 +744,15 @@ rp_eth_selftest_thread(void *arg __unused)
 		printf("rp2350: et0: self-test failed: bridge missing\n");
 		goto done;
 	}
-	for (i = 0; i < 5000 && !rp_rb->link_up; i++) {
+	for (i = 0; i < 20000 && !rp_rb->link_up; i++) {
 		rp_eth_poll();
 		DELAY(100);
 	}
 	if (!rp_rb->link_up) {
-		printf("rp2350: et0: self-test failed: link down\n");
+		printf("rp2350: et0: self-test failed: link down (wifi init=%d "
+		    "join=%d status=%d ssid \"%s\")\n",
+		    (int)rp_rb->wifi_init_rc, (int)rp_rb->wifi_join_rc,
+		    (int)rp_rb->wifi_status, (const char *)rp_rb->ssid);
 		goto done;
 	}
 

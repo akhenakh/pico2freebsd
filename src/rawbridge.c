@@ -60,6 +60,16 @@ rawbridge_set_ssid(const char *ssid)
 }
 
 void
+rawbridge_set_wifi_status(int init_rc, int join_rc)
+{
+	rb_shared.wifi_init_rc = init_rc;
+	rb_shared.wifi_join_rc = join_rc;
+	rb_shared.wifi_status = cyw43_wifi_link_status(&cyw43_state,
+	    CYW43_ITF_STA);
+	rb_dmb();
+}
+
+void
 rawbridge_set_ready(void)
 {
 	rb_dmb();
@@ -146,6 +156,8 @@ rawbridge_poll(void)
 {
 	struct rb_ring *tx = &rb_shared.tx;
 
+	rb_shared.wifi_status = cyw43_wifi_link_status(&cyw43_state,
+	    CYW43_ITF_STA);
 	rb_dmb();
 	while (tx->head != tx->tail) {
 		uint32_t idx = tx->head % RB_RING_SLOTS;

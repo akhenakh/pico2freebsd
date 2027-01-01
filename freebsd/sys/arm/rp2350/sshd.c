@@ -2176,7 +2176,7 @@ rp_sshd_thread(void *arg __unused)
 	if (rp_ssh_auth_seed() != 0)
 		printf("rp2350: sshd: authorized key seed failed\n");
 
-	for (i = 0; i < 5000 && !rp_eth_link_up(); i++) {
+	for (i = 0; i < 20000 && !rp_eth_link_up(); i++) {
 		rp_eth_poll();
 		DELAY(100);
 	}

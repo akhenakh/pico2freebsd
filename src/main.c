@@ -36,9 +36,10 @@ __wrap_sleep_ms(uint32_t ms)
 static void
 core1_main(void)
 {
-	int rc = cyw43_arch_init();
+	int init_rc = cyw43_arch_init();
+	int join_rc = 0;
 
-	if (rc == 0) {
+	if (init_rc == 0) {
 		uint32_t auth = PICO2BSD_WIFI_PASS[0] != '\0' ?
 		    CYW43_AUTH_WPA2_AES_PSK : CYW43_AUTH_OPEN;
 
@@ -46,12 +47,13 @@ core1_main(void)
 		rawbridge_init();
 		rawbridge_set_ssid(PICO2BSD_WIFI_SSID);
 		if (PICO2BSD_WIFI_SSID[0] != '\0') {
-			rc = cyw43_arch_wifi_connect_timeout_ms(
+			join_rc = cyw43_arch_wifi_connect_timeout_ms(
 			    PICO2BSD_WIFI_SSID, PICO2BSD_WIFI_PASS, auth, 15000);
-			if (rc == 0)
+			if (join_rc == 0)
 				rawbridge_set_ssid(PICO2BSD_WIFI_SSID);
 		}
 	}
+	rawbridge_set_wifi_status(init_rc, join_rc);
 	rawbridge_set_ready();
 
 	for (;;) {
