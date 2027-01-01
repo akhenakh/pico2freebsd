@@ -98,7 +98,7 @@ rp_dns_resolve(const char *name, char *out, size_t cap)
 	struct socket *so = NULL;
 	struct uio uio;
 	struct iovec iov;
-	uint8_t query[512], reply[512];
+	static uint8_t query[512], reply[512];
 	uint32_t server;
 	uint16_t id, flags, qdcount, ancount;
 	size_t qlen, off, got;

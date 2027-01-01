@@ -1108,8 +1108,11 @@ static const char rp_net_tcp_reply[] = "accepted over lo0";
 static const char rp_net_udp_msg[] = "FreeBSD mbuf/netinet loopback UDP ok";
 static const char rp_net_retx_msg[] = "FreeBSD TCP retransmit probe";
 #define	RP_NET_STRESS_LEN	4096
-static uint8_t rp_net_stress_tx[RP_NET_STRESS_LEN];
-static uint8_t rp_net_stress_rx[RP_NET_STRESS_LEN];
+static inline uint8_t
+rp_net_stress_byte(size_t i)
+{
+	return ((uint8_t)((i * 7 + 3) & 0xff));
+}
 
 static void
 rp_net_uio_init(struct uio *uio, struct iovec *iov, void *buf, size_t n,
@@ -1156,6 +1159,7 @@ rp_net_tcp_test(void)
 	char rbuf[64];
 	uint16_t cport;
 	unsigned old_mtu;
+	uint8_t *stress_chunk = NULL;
 	int old_rexmit, error, i;
 
 	printf("rp2350: TCP loopback self-test starting\n");
@@ -1275,26 +1279,24 @@ rp_net_tcp_test(void)
 	    (unsigned)sizeof(rp_net_tcp_msg));
 
 	/* Stream stress: 4 KiB over a 1500 MTU loopback, multiple segments. */
-	for (i = 0; i < RP_NET_STRESS_LEN; i++)
-		rp_net_stress_tx[i] = (uint8_t)((i * 7 + 3) & 0xff);
-	bzero(rp_net_stress_rx, sizeof(rp_net_stress_rx));
 	{
 		struct uio suio;
 		struct iovec siov;
+		uint8_t *buf;
 		size_t sent = 0, gotbytes = 0;
-		int spins = 0;
+		int spins = 0, mismatch = 0;
 
-		rp_net_uio_init(&suio, &siov, rp_net_stress_tx,
-		    RP_NET_STRESS_LEN, UIO_WRITE);
+		stress_chunk = malloc(RP_NET_STRESS_LEN, M_TEMP,
+		    M_WAITOK | M_ZERO);
+		buf = stress_chunk;
+		for (i = 0; i < RP_NET_STRESS_LEN; i++)
+			buf[i] = rp_net_stress_byte((size_t)i);
 		while (sent < RP_NET_STRESS_LEN && spins++ < 20000) {
 			size_t want = RP_NET_STRESS_LEN - sent;
 			int flags = MSG_DONTWAIT;
 
-			siov.iov_base = rp_net_stress_tx + sent;
-			siov.iov_len = want;
-			suio.uio_iov = &siov;
-			suio.uio_iovcnt = 1;
-			suio.uio_resid = (ssize_t)want;
+			rp_net_uio_init(&suio, &siov, buf + sent, want,
+			    UIO_WRITE);
 			error = sosend(cso, NULL, &suio, NULL, NULL,
 			    flags, curthread);
 			if (error == 0) {
@@ -1321,13 +1323,18 @@ rp_net_tcp_test(void)
 			int flags = MSG_DONTWAIT;
 
 			rp_netisr_drain();
-			rp_net_uio_init(&ruio, &riov,
-			    rp_net_stress_rx + gotbytes, want, UIO_READ);
+			rp_net_uio_init(&ruio, &riov, buf, want, UIO_READ);
 			flags = MSG_DONTWAIT;
 			error = soreceive(aso, NULL, &ruio, NULL, NULL,
 			    &flags);
 			if (error == 0) {
-				gotbytes += want - (size_t)ruio.uio_resid;
+				size_t n = want - (size_t)ruio.uio_resid;
+				for (size_t j = 0; j < n; j++) {
+					if (buf[j] !=
+					    rp_net_stress_byte(gotbytes + j))
+						mismatch = 1;
+				}
+				gotbytes += n;
 			} else if (error == EWOULDBLOCK || error == EAGAIN) {
 				DELAY(100);
 			} else {
@@ -1340,9 +1347,7 @@ rp_net_tcp_test(void)
 			error = EIO;
 			goto done;
 		}
-		if (gotbytes != RP_NET_STRESS_LEN ||
-		    memcmp(rp_net_stress_tx, rp_net_stress_rx,
-		    RP_NET_STRESS_LEN) != 0) {
+		if (gotbytes != RP_NET_STRESS_LEN || mismatch) {
 			printf("rp2350: TCP stress mismatch got=%u\n",
 			    (unsigned)gotbytes);
 			error = EIO;
@@ -1427,6 +1432,8 @@ rp_net_tcp_test(void)
 	}
 	error = 0;
 done:
+	if (stress_chunk != NULL)
+		free(stress_chunk, M_TEMP);
 	rp_net_drop_next_ip = 0;
 	loif->if_mtu = old_mtu;
 	{

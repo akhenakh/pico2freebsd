@@ -605,10 +605,11 @@ ssh_tcp_flush(void)
 		SOCKBUF_UNLOCK(&ssh_so->so_snd);
 		if (cc == 0)
 			break;
-		if ((uint32_t)(ssh_now_ms() - start) > 2000)
+		if ((ssh_so->so_rcv.sb_state & SBS_CANTRCVMORE) != 0)
+			break;
+		if ((uint32_t)(ssh_now_ms() - start) > 100)
 			break;
 		rp_eth_poll();
-		kern_yield(PRI_USER);
 		DELAY(100);
 	}
 }
@@ -2137,6 +2138,7 @@ static void ssh_session_data(void)
 
 static ssh_handle_connection(struct socket *so)
 {
+	uma_reclaim(UMA_RECLAIM_DRAIN);
 	ssh_bufs = malloc(sizeof(*ssh_bufs), M_TEMP, M_WAITOK | M_ZERO);
 	ssh_in_session = true;
 	ssh_so = so;
