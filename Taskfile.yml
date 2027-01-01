@@ -100,7 +100,7 @@ tasks:
       - ./freebsd/test.sh
 
   freebsd:m5:build:
-    desc: Build the combined M5 image (FreeBSD core0 + Pico SDK network core1)
+    desc: Build the legacy M5 image (FreeBSD core0 + Pico SDK lwIP/SSH core1)
     cmds:
       - ./freebsd/build_m5.sh
 
@@ -111,7 +111,7 @@ tasks:
       - ./freebsd/run_m5.sh {{.CLI_ARGS}}
 
   freebsd:m5:test:
-    desc: Build and run M5 SSH/VFS/core1 mailbox end-to-end test
+    desc: Build and run legacy M5 SSH/VFS/core1 mailbox end-to-end test
     cmds:
       - ./freebsd/test_m5.sh
 
@@ -162,6 +162,22 @@ tasks:
     desc: Build and run M6c kernel SSH/VFS/et0 end-to-end test
     cmds:
       - ./freebsd/test_m6c.sh
+
+  freebsd:m6d:build:
+    desc: Build final M6d FreeBSD SSH image (build/freebsd.elf)
+    cmds:
+      - ./freebsd/build_m6d.sh
+
+  freebsd:m6d:run:
+    desc: Boot final M6d FreeBSD SSH image on rp2350sim
+    deps: [freebsd:m6d:build]
+    cmds:
+      - ./freebsd/run_m6d.sh {{.CLI_ARGS}}
+
+  freebsd:m6d:test:
+    desc: Build and run final M6d kernel SSH/VFS/et0 end-to-end test
+    cmds:
+      - ./freebsd/test_m6d.sh
 
   ui:
     desc: Run FreeBSD/RP2350 in rp2350sim-ui on the console tab (live reload)

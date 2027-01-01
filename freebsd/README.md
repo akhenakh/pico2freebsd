@@ -149,9 +149,9 @@ working board image remains available as a test oracle.
   - Memory rebalance: raw core 1 ends at SRAM `0x200062a8` and is bounded by
     `HEAP_LIMIT=0x20008000`; the FreeBSD M6b kernel starts at `0x20008000`
     (`0x77000` aperture, userland still at `0x20078000`, stack
-    `0x2007b000-0x2007f000`, 76 free VM pages).  The M3 kthread pool was
-    rebalanced to 8 threads with 3 KiB stacks to make room for the network
-    stack while keeping M5's `0x20048000` split unchanged.
+    `0x2007b000-0x2007f000`, 78 free VM pages after the M6c tunable/stack
+    changes below).  The M3 kthread pool has 8 threads with 4 KiB stacks;
+    M5's `0x20048000` split is unchanged.
   - Full FreeBSD `if_ethersubr`/`netinet/if_ether`/LLTABLE/route are still
     replaced by the minimal `m6b_bridge.c` edge; IPv4 is statically
     configured (no DHCP client yet), and core 1 has no SSH.
@@ -171,12 +171,23 @@ working board image remains available as a test oracle.
     so the cooperative scheduler still runs M3/network threads.
   - The port sizes FreeBSD network tunables for the 520 KiB SRAM (`ipq`
     reassembly, TCP syncache/hostcache/tcb hash tables) through built-in
-    `getenv_int()` defaults and shrinks the imported sleep-queue table to 32
-    chains.  The M6c boot selftests still run M1–M6b; `./freebsd/test_m6c.sh`
-    asserts them plus an OpenSSH exec session over the simulator's
+    `getenv_int()` defaults, shrinks the imported sleep-queue table to 32
+    chains, and uses 4 KiB kthread stacks so mbedTLS handshake work does not
+    overflow the sshd thread stack (77 VM pages in the M6c/M6d image).  The
+    M6c boot selftests still run M1–M6b; `./freebsd/test_m6c.sh` asserts them
+    plus OpenSSH exec and interactive sessions over the simulator's
     `127.0.0.1:2222 -> 10.0.2.15:22` forward (`M6c OK`).
-  - M6d remains final consolidation: promote the FreeBSD SSH image as the
-    primary target and relegate the M5 lwIP/core-1 path to legacy.
+- **M6d — DONE:** final FreeBSD SSH image (FreeBSD-core primary target).
+  - `M6D_NET=1 ./freebsd/build.sh` builds the final `M6d` variant from the
+    same M6c kernel/SSH sources; `build_m6d.sh` merges it with the raw
+    CYW43439 core-1 bridge into `build/freebsd.elf` (`build/freebsd-m6d.elf`
+    is an identical copy).  The M6d boot/SSH log tag is `M6d`.
+  - The M5 lwIP/SSH core-1 image remains buildable and regression-tested as
+    the legacy target (`build_m5.sh`, `run_m5.sh`, `test_m5.sh`,
+    `freebsd:m5:*`), but the FreeBSD-core M6d image is the primary
+    network/SSH deliverable and the recommended target.  `./freebsd/test_m6d.sh`
+    asserts M1–M6b selftests plus OpenSSH exec and interactive sessions and
+    prints `M6d OK`.
 
 ## Current limitations
 
@@ -196,8 +207,8 @@ working board image remains available as a test oracle.
   minimal port Ethernet/ARP edge, not full FreeBSD `sys/net/if.c`,
   `if_ethersubr`, `netinet/if_ether`, LLTABLE or route code.  IPv4 is
   statically configured (10.0.2.15/24, gateway 10.0.2.2); there is no DHCP
-  client yet.  SSH now runs on the FreeBSD core; the M5 lwIP/core-1 image is
-  kept as the legacy compatibility target.
+  client yet.  SSH now runs on the FreeBSD core in the final M6d image; the
+  M5 lwIP/core-1 image is kept as the legacy compatibility target.
 
 ## Build and run
 
@@ -227,6 +238,10 @@ M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack -> build/freebsd
 ./freebsd/build_m6c.sh       # raw CYW43439 core1 + FreeBSD core0 SSH -> build/freebsd-m6c.elf
 ./freebsd/run_m6c.sh         # boot M6c with CYW43439 board (SSH on 10.0.2.15:22)
 ./freebsd/test_m6c.sh        # build + assert M6c SSH/VFS/et0 end-to-end
+
+./freebsd/build_m6d.sh       # final M6d image -> build/freebsd.elf (+ freebsd-m6d.elf)
+./freebsd/run_m6d.sh         # boot final M6d image with CYW43439 board
+./freebsd/test_m6d.sh        # build + assert final SSH/VFS/et0 end-to-end (M6d OK)
 ```
 
 Expected M1 output on UART0:

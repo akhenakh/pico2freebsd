@@ -165,7 +165,7 @@ real board on a network.
 ## Real FreeBSD kernel port (`freebsd/`)
 
 Alongside this working prototype, `freebsd/` contains the staged port of the
-actual FreeBSD 15.2 kernel to Cortex-M33. **Milestones M1–M6c are working**:
+actual FreeBSD 15.2 kernel to Cortex-M33. **Milestones M1–M6d are working**:
 real FreeBSD `init_main`/SYSINIT, no-MMU `vm_page`/UMA/malloc, real FreeBSD
 mutex/sx/rwlock/sleepqueue/callout and ULE scheduler, a FreeBSD vnode/VOP
 ramfs with a flat FreeBSD-ABI Thumb userland, a dual-core M5 image where
@@ -174,8 +174,10 @@ stays on core 1 behind SRAM mailboxes, an M6a standalone core-0 image with
 the real FreeBSD `mbuf`/socket/`netinet` TCP+UDP stack running over `lo0`, and
 an M6b dual-core image where core 1 is a raw CYW43439 Ethernet bridge (no
 lwIP) and core 0 drives a FreeBSD `et0`/ARP/IP/UDP stack over it, and an
-M6c dual-core image where SSH-2 runs inside the FreeBSD kernel on core 0 over
-the FreeBSD TCP socket stack and that same raw Ethernet bridge.
+M6c/M6d dual-core image where SSH-2 runs inside the FreeBSD kernel on core 0
+over the FreeBSD TCP socket stack and that same raw Ethernet bridge.  M6d is
+the final FreeBSD image (`build/freebsd.elf`); the M5 lwIP/SSH core-1 image
+remains as the legacy regression target.
 
 ```sh
 ./freebsd/build.sh      # standalone M1-M4 kernel -> build/freebsd-rp2350.elf
@@ -193,6 +195,9 @@ M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack
 ./freebsd/build_m6c.sh       # kernel SSH + raw core1 -> build/freebsd-m6c.elf
 ./freebsd/run_m6c.sh         # boot M6c with CYW43439 board
 ./freebsd/test_m6c.sh        # build + SSH/VFS/et0 end-to-end test
+./freebsd/build_m6d.sh       # final M6d image -> build/freebsd.elf
+./freebsd/run_m6d.sh         # boot final M6d FreeBSD SSH image
+./freebsd/test_m6d.sh        # build + final SSH/VFS/et0 end-to-end test
 ```
 
 Details, memory layout and limitations are in `freebsd/README.md`. The
@@ -212,10 +217,11 @@ existing Pico2BSD image above remains the single-image network/SSH prototype.
 | `size` | `arm-none-eabi-size` of the ELF |
 | `ssh` | connect to a running board's `127.0.0.1:2222` forward (`root`/`freebsd`) |
 | `freebsd:build`, `freebsd:run`, `freebsd:test` | real FreeBSD 15.2 kernel M1–M4 target |
-| `freebsd:m5:build`, `freebsd:m5:run`, `freebsd:m5:test` | M5 dual-core FreeBSD core0 + Pico SDK network core1 |
+| `freebsd:m5:build`, `freebsd:m5:run`, `freebsd:m5:test` | legacy M5 dual-core FreeBSD core0 + Pico SDK lwIP/SSH network core1 |
 | `freebsd:m6:build`, `freebsd:m6:run`, `freebsd:m6:test` | M6a standalone FreeBSD mbuf/netinet loopback TCP/UDP selftest |
 | `freebsd:m6b:build`, `freebsd:m6b:run`, `freebsd:m6b:test` | M6b raw CYW43439 core 1 + FreeBSD `et0` ARP/UDP over raw Ethernet |
 | `freebsd:m6c:build`, `freebsd:m6c:run`, `freebsd:m6c:test` | M6c FreeBSD-kernel SSH + raw CYW43439 core 1 end-to-end |
+| `freebsd:m6d:build`, `freebsd:m6d:run`, `freebsd:m6d:test` | final M6d FreeBSD SSH image (`build/freebsd.elf`) |
 | `ui` | run `rp2350sim-ui --board pico2bsd --tab console --watch` |
 | `ui:snapshot` | render a headless UI frame to `build/ui-console.png` (uses `xvfb-run` without a display) |
 

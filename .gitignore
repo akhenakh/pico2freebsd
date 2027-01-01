@@ -4,3 +4,5 @@ build/
 *.bin
 *.dis
 *.map
+__pycache__/
+*.pyc

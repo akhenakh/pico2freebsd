@@ -5,6 +5,9 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$here/.." && pwd)
 out=${BUILD_DIR:-"$root/build/freebsd-rp2350"}
+if [ "${M6D_NET:-0}" = 1 ]; then
+	M6C_NET=1
+fi
 if [ "${M6C_NET:-0}" = 1 ]; then
 	M6B_NET=1
 fi
@@ -12,6 +15,8 @@ if [ "${M5_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m5.elf"
 elif [ "${M6_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m6.elf"
+elif [ "${M6D_NET:-0}" = 1 ]; then
+	elf="$root/build/freebsd-rp2350-m6d.elf"
 elif [ "${M6C_NET:-0}" = 1 ]; then
 	elf="$root/build/freebsd-rp2350-m6c.elf"
 elif [ "${M6B_NET:-0}" = 1 ]; then
@@ -124,6 +129,9 @@ if [ "${M6C_NET:-0}" = 1 ]; then
 		-DRP2350_M6C_NET -DMBEDTLS_CONFIG_FILE=\"rp2350_mbedtls_config.h\"
 		-DPICO2BSD_ROOT_PASSWORD=\"${ROOT_PASSWORD:-freebsd}\"
 		-I"$mbedtls/include" -I"$mbedtls/library")
+	if [ "${M6D_NET:-0}" = 1 ]; then
+		CFLAGS+=(-DRP2350_M6D_NET)
+	fi
 fi
 
 # Generate offset.inc (thread field offsets used by critical_enter/exit).

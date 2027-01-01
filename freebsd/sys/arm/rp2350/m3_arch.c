@@ -178,7 +178,7 @@ struct rp_kthread {
 	struct thread td;
 	uint64_t td_sched[10];
 	struct rp_pcb pcb;
-	uint8_t stack[3072];
+	uint8_t stack[4096];
 	uint8_t pad[64];
 	int used;
 	void (*func)(void *);
