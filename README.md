@@ -242,10 +242,13 @@ vendor/freebsd/            FreeBSD 15.2-RELEASE sys/libkern subset (unmodified)
   and a reschedule hook, but kernel threads still switch cooperatively.
 - No full `vfs_subr.c`/`namei`/namecache, no `vfork`/`execve` loader yet; the
   flat userland blob is loaded at boot.
-- Ramfs is static/in-memory (10 inodes, 1 KiB per file); no flash-backed
-  persistent filesystem yet.
-- SSH host key is the demo RSA key in `src/ssh_host_key.h`; per-device
-  persisted host keys and authorized-key provisioning are future work.
+- Ramfs is static/in-memory (18 inodes, 1 KiB per file); no general
+  flash-backed filesystem yet. A small ROM `flash_op`-backed key store does
+  persist `/etc/authorized_keys` and the SSH host key across boots in two
+  reserved flash sectors (works with rp2350sim `-flash` and on hardware).
+- SSH host key is still the demo RSA key from `src/ssh_host_key.h` on first
+  boot, then read back from the flash key store; per-device key generation is
+  future work.
 - M6b/M7 networking still uses the minimal port Ethernet/ARP/route edge rather
   than full FreeBSD `sys/net/if.c`, `if_ethersubr`, LLTABLE and route code;
   DHCP is implemented in `m7_dhcp.c` over real FreeBSD UDP sockets.

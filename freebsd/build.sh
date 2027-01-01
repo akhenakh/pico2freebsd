@@ -192,6 +192,7 @@ cc "$here/sys/arm/rp2350/m2_stubs.c" m2_stubs
 cc "$here/sys/arm/rp2350/start_m3.S" m3_switch
 cc "$out/obj/userland_blob.S" userland_blob
 cc "$here/sys/arm/rp2350/m4_vfs.c" m4_vfs
+cc "$here/sys/arm/rp2350/rp_flash.c" rp_flash
 cc "$here/sys/arm/rp2350/m3_arch.c" m3_arch
 if [ "${M5_NET:-0}" = 1 ]; then
 	cc "$here/sys/arm/rp2350/m5_net.c" m5_net

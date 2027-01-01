@@ -303,12 +303,18 @@ working board image remains available as a test oracle.
     blocks until child exit/exec; child stack is copied like fork rather than
     shared), `fstatat`, and real FreeBSD `ipstat`/`tcpstat`/`udpstat` counters
     in shell `netstat`.
+  - Added a flash-backed key store (`sys/arm/rp2350/rp_flash.c`) using the
+    RP2350 boot ROM `flash_op` service and two reserved 4 KiB sectors at the
+    top of the 4 MiB flash. `/etc/authorized_keys` and the SSH host key DER are
+    persisted and reloaded on subsequent boots; rp2350sim `-flash` verifies
+    writes=7 on first boot and writes=0 on reload. The host key material is
+    still the demo key on first boot (per-device generation remains future).
   - The legacy M5 build keeps its old privileged flat path and tight
     `0x20048000` memory split. Still no MMU/per-process page tables (MPU
     isolation is per-stack over a shared flat image; `vfork` copies the stack
     and only emulates parent blocking), no full FreeBSD
-    `if_ethersubr`/LLTABLE/route import, no USB CDC console and no
-    flash-backed persistent storage/keys.
+    `if_ethersubr`/LLTABLE/route import, and no USB CDC console on the
+    FreeBSD core.
 
 ## Current limitations
 
@@ -325,10 +331,10 @@ working board image remains available as a test oracle.
 - Userland runs unprivileged under MPU/PSP, but there is no MMU/per-process
   address space; userland timer preemption is PendSV-driven and kernel
   threads still switch cooperatively at safe points.
-- The SSH host key is still the demo RSA key in `src/ssh_host_key.h`; public
-  key auth is verified against the demo fixture `scripts/m7c_ssh_test_key`
-  and `/etc/authorized_keys` is seeded from `m7c_authorized_key.h`.  Persisted
-  per-device host keys and user-provisioned authorized keys remain future work.
+- The SSH host key is still the demo RSA key in `src/ssh_host_key.h` on first
+  boot; it and `/etc/authorized_keys` are persisted in flash and reloaded on
+  later boots. Per-device key generation and a user-facing provisioning tool
+  remain future work.
 - M6b/M7's FreeBSD network stack is a real mbuf/socket/netinet stack over a
   minimal port Ethernet/ARP/route edge, not full FreeBSD `sys/net/if.c`,
   `if_ethersubr`, `netinet/if_ether`, LLTABLE or route code.  IPv4 is

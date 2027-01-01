@@ -296,6 +296,9 @@ rand(void)
 	return (rp_kernel_rand());
 }
 
+extern const void *rp_flash_key_ptr(unsigned slot, size_t *lenp);
+extern int rp_flash_key_save(unsigned slot, const void *data, size_t len);
+
 static mbedtls_ctr_drbg_context ssh_rng;
 static mbedtls_pk_context ssh_host_pk;
 static uint8_t ssh_host_key_blob[512];
@@ -378,8 +381,21 @@ static int ssh_crypto_setup(void)
 		return -1;
 
 	mbedtls_pk_init(&ssh_host_pk);
-	ret = mbedtls_pk_parse_key(&ssh_host_pk, ssh_host_key_der,
-	    SSH_HOST_KEY_DER_LEN, NULL, 0, NULL, NULL);
+	{
+		const unsigned char *key = ssh_host_key_der;
+		size_t keylen = SSH_HOST_KEY_DER_LEN;
+		const void *fkey = rp_flash_key_ptr(1, &keylen);
+		if (fkey != NULL && keylen != 0) {
+			key = fkey;
+			printf("rp2350: sshd: using flash-persisted host key\n");
+		} else {
+			keylen = SSH_HOST_KEY_DER_LEN;
+			(void)rp_flash_key_save(1, ssh_host_key_der,
+			    SSH_HOST_KEY_DER_LEN);
+		}
+		ret = mbedtls_pk_parse_key(&ssh_host_pk, key, keylen,
+		    NULL, 0, NULL, NULL);
+	}
 	if (ret != 0)
 		return -1;
 	mbedtls_rsa_context *rsa = mbedtls_pk_rsa(ssh_host_pk);

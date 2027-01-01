@@ -23,6 +23,8 @@
 extern int rp_m4_mkdir(const char *path);
 extern int rp_m4_write_file(const char *path, const char *data, size_t len);
 extern int rp_m4_read_file(const char *path, char *out, size_t cap);
+extern const void *rp_flash_key_ptr(unsigned slot, size_t *lenp);
+extern int rp_flash_key_save(unsigned slot, const void *data, size_t len);
 
 static bool
 ssh_get_string(const uint8_t **pp, const uint8_t *end,
@@ -64,19 +66,30 @@ ssh_get_mpint(const uint8_t **pp, const uint8_t *end,
 	return (true);
 }
 
-int
-rp_m7c_auth_seed(void)
-{
-	size_t len = strlen(m7c_authorized_key_line);
-
-	(void)rp_m4_mkdir("/etc");
-	return (rp_m4_write_file("/etc/authorized_keys",
-	    m7c_authorized_key_line, len));
-}
-
 static uint8_t m7c_auth_blob[768];
 static char m7c_auth_line[1024];
 static unsigned char m7c_auth_b64[768];
+
+int
+rp_m7c_auth_seed(void)
+{
+	size_t len = 0;
+	const char *line;
+
+	(void)rp_m4_mkdir("/etc");
+	line = rp_flash_key_ptr(0, &len);
+	if (line != NULL && len > 0 && len < sizeof(m7c_auth_line)) {
+		memcpy(m7c_auth_line, line, len);
+		m7c_auth_line[len] = '\0';
+		printf("rp2350: loaded authorized_keys from flash\n");
+		return (rp_m4_write_file("/etc/authorized_keys",
+		    m7c_auth_line, len));
+	}
+	line = m7c_authorized_key_line;
+	len = strlen(line);
+	(void)rp_flash_key_save(0, line, len);
+	return (rp_m4_write_file("/etc/authorized_keys", line, len));
+}
 
 static int
 m7c_load_authorized_blob(uint8_t *blob, size_t cap, size_t *blob_len)

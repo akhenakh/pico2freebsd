@@ -132,6 +132,7 @@ still no MMU/per-process address space (code/args are shared flat, `fork`
 copies the user stack, `vfork` emulates parent blocking); kernel threads switch
 cooperatively; ramfs is in-memory; and the Ethernet/ARP/route edge is a focused
 port layer rather than full `sys/net/if_ethersubr` + LLTABLE/route, though
-`netstat` reads real FreeBSD `ipstat`/`tcpstat`/`udpstat` counters. USB CDC
-console and flash-backed persistent keys remain future work. See
+`netstat` reads real FreeBSD `ipstat`/`tcpstat`/`udpstat` counters. SSH keys
+persist in two reserved flash sectors via the RP2350 ROM `flash_op` service
+(verify with rp2350sim `-flash`); USB CDC console remains future work. See
 `freebsd/README.md` "Current limitations" for the up-to-date list.
