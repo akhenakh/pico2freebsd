@@ -436,8 +436,10 @@ static int ssh_crypto_setup(void)
 				    &ssh_host_pk, der, 1024);
 				if (dlen > 0) {
 					uint8_t *p = der + 1024 - dlen;
-					if (rp_flash_key_save(1, p,
-					    (size_t)dlen) == 0)
+					int saved = rp_flash_key_save(1, p,
+					    (size_t)dlen);
+
+					if (saved == 0)
 						printf("rp2350: sshd: generated "
 						    "ECDSA P-256 host key "
 						    "(%d bytes), saved to flash\n",
@@ -445,7 +447,8 @@ static int ssh_crypto_setup(void)
 					else
 						printf("rp2350: sshd: generated "
 						    "host key (%d bytes), flash "
-						    "save failed\n", dlen);
+						    "save failed (%d)\n",
+						    dlen, saved);
 				} else {
 					printf("rp2350: sshd: host key DER "
 					    "encode failed -0x%x\n",
@@ -2168,6 +2171,7 @@ rp_sshd_thread(void *arg __unused)
 {
 	struct sockaddr_in sin;
 	struct socket *lso = NULL, *cso = NULL;
+	uint32_t ip;
 	int error, i;
 
 	curthread->td_ucred = thread0.td_ucred;
@@ -2205,7 +2209,8 @@ rp_sshd_thread(void *arg __unused)
 	sin.sin_len = sizeof(sin);
 	sin.sin_family = AF_INET;
 	sin.sin_port = htons(22);
-	sin.sin_addr.s_addr = htonl(rp_eth_get_ip());
+	ip = rp_eth_get_ip();
+	sin.sin_addr.s_addr = htonl(ip);
 	error = sobind(lso, (struct sockaddr *)&sin, curthread);
 	if (error == 0)
 		error = solisten(lso, 2, curthread);
@@ -2213,8 +2218,10 @@ rp_sshd_thread(void *arg __unused)
 		printf("rp2350: sshd: bind/listen failed: %d\n", error);
 		goto done;
 	}
-	printf("rp2350: sshd listening on 10.0.2.15:22 "
-	    "(FreeBSD TCP sockets)\n");
+	printf("rp2350: sshd listening on %u.%u.%u.%u:22 "
+	    "(FreeBSD TCP sockets)\n",
+	    (ip >> 24) & 0xff, (ip >> 16) & 0xff, (ip >> 8) & 0xff,
+	    ip & 0xff);
 	for (;;) {
 		rp_eth_poll();
 		SOCK_LOCK(lso);

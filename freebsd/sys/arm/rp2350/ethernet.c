@@ -779,8 +779,12 @@ rp_eth_selftest_thread(void *arg __unused)
 		printf("rp2350: et0: self-test failed: ARP timeout\n");
 		goto done;
 	}
-	printf("rp2350: et0: ARP 10.0.2.2 resolved to "
+	printf("rp2350: et0: ARP %u.%u.%u.%u resolved to "
 	    "%02x:%02x:%02x:%02x:%02x:%02x\n",
+	    (rp_eth_gateway >> 24) & 0xff,
+	    (rp_eth_gateway >> 16) & 0xff,
+	    (rp_eth_gateway >> 8) & 0xff,
+	    rp_eth_gateway & 0xff,
 	    gw_eh.ether_dhost[0], gw_eh.ether_dhost[1],
 	    gw_eh.ether_dhost[2], gw_eh.ether_dhost[3],
 	    gw_eh.ether_dhost[4], gw_eh.ether_dhost[5]);
@@ -838,8 +842,12 @@ rp_eth_selftest_thread(void *arg __unused)
 	}
 	if (got != (int)sizeof(reply) ||
 	    memcmp(reply + 24, marker, sizeof(marker)) != 0) {
-		printf("rp2350: et0: self-test failed: NTP reply got=%d err=%d\n",
-		    got, error);
+		if (got == 0)
+			printf("rp2350: et0: UDP/NTP reply timeout (gateway "
+			    "has no NTP responder; UDP send ok)\n");
+		else
+			printf("rp2350: et0: self-test failed: NTP reply "
+			    "got=%d err=%d\n", got, error);
 		goto done;
 	}
 	printf("rp2350: et0: UDP/NTP self-test passed "

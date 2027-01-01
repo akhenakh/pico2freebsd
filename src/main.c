@@ -12,6 +12,7 @@
 #include "pico/multicore.h"
 #include "pico/cyw43_arch.h"
 #include "pico/time.h"
+#include "pico/platform.h"
 #include "cyw43.h"
 
 #include "rawbridge.h"
@@ -29,6 +30,19 @@
 #define WIFI_JOIN_TIMEOUT_US 10000000u
 
 static uint32_t core1_stack[2048] __attribute__((aligned(8)));
+
+/* Park core 1 in SRAM while core 0 erases/programs flash: XIP is unavailable
+ * during the boot ROM flash_op, so neither core may fetch instructions from
+ * flash until the operation completes. */
+static void __no_inline_not_in_flash_func(core1_flash_park)(void)
+{
+	rb_shared.flash_ack = 1;
+	__asm volatile("dmb" ::: "memory");
+	while (rb_shared.flash_req != 0)
+		__asm volatile("nop");
+	rb_shared.flash_ack = 0;
+	__asm volatile("dmb\n\tsev" ::: "memory");
+}
 
 /* Core 0 belongs to FreeBSD, so core 1 must not depend on Pico SDK's
  * core-0-owned default alarm pool/IRQ to implement delays. */
@@ -153,6 +167,8 @@ core1_main(void)
 	rawbridge_set_ready();
 
 	for (;;) {
+		if (rb_shared.flash_req != 0)
+			core1_flash_park();
 		cyw43_arch_poll();
 		rawbridge_poll();
 		wifi_tick(&ws);

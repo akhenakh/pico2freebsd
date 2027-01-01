@@ -194,7 +194,8 @@ Waveshare RP2350B-Plus-W.
   ramfs/observability shell (`uname`, `cat`, `ls`, `mv`, `df`, `pwd`, `echo`,
   `whoami`, `ifconfig`, `ps`, `vmstat`, `sysctl`, `route [add|del]`, `arp`,
   `netstat`, `ntp`, `dns`, `usb`, `verbose`, `dmesg`, `trace`, `labs`). It
-  listens on `10.0.2.15:22`.
+  listens on port 22 of the DHCP-assigned `et0` address (the simulator leases
+  `10.0.2.15`, real LANs get their own lease).
 - mbedTLS is compiled into the kernel with allocator/platform hooks
   (`rp2350_mbedtls_config.h`, `freebsd/include/mbedtls-compat/`), AES ROM
   tables and reduced context/buffer sizes. Network tunables are sized for the
@@ -207,13 +208,19 @@ Waveshare RP2350B-Plus-W.
   auth remains enabled. The demo fixture is `scripts/ssh_test_key`.
 - `rp_flash.c` implements a flash-backed key store via the RP2350 boot ROM
   `flash_op` service in two reserved 4 KiB sectors (`0x3fe000`/`0x3ff000`).
-  On first boot with an empty host-key slot, `sshd.c` generates an ECDSA
-  P-256 key with `mbedtls_ecp_gen_key()` using RP2350 TRNG entropy
-  (`trng.c`) and saves its DER in slot 1; later boots reuse it with no flash
-  write. `/etc/authorized_keys` is loaded from slot 0 if provisioned,
-  otherwise the demo RSA fixture seeds it. `scripts/provision_keys.py`
-  creates/updates raw 4 MiB/16 MiB flash images with `--authorized-key`,
-  `--host-key` (RSA or ECDSA DER) and `--clear-host-key`.
+  Hardware requires the runtime-address flag/address (`0x10...`), ownership
+  of boot lock `BOOTROM_LOCK_FLASH_OP` (`BOOTRAM+0x810`, else
+  `BOOTROM_ERROR_LOCK_REQUIRED`), and interrupts masked during the ROM call.
+  Before a flash op core 0 asks core 1 through `rb_shared.flash_req/flash_ack`
+  to park in an SRAM-resident loop, because XIP is unavailable while flash is
+  erased/programmed and both cores otherwise execute from flash. On first boot
+  with an empty host-key slot, `sshd.c` generates an ECDSA P-256 key with
+  `mbedtls_ecp_gen_key()` using RP2350 TRNG entropy (`trng.c`) and saves its
+  DER in slot 1; later boots reuse it with no flash write.
+  `/etc/authorized_keys` is loaded from slot 0 if provisioned, otherwise the
+  demo RSA fixture seeds it. `scripts/provision_keys.py` creates/updates raw
+  4 MiB/16 MiB flash images with `--authorized-key`, `--host-key` (RSA or
+  ECDSA DER) and `--clear-host-key`.
 
 ### Teaching and observability
 

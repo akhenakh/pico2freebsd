@@ -291,14 +291,17 @@ src/                       core-1 raw bridge: main.c, rawbridge.c/.h,
 - Ethernet/ARP/LLTABLE/route code is imported from FreeBSD 15.2, but
   `net/if.c`/`if_attach`/ifaddr management remains minimal port glue, and
   DHCP configuration is a custom client in `dhcp.c` over real FreeBSD UDP
-  sockets.
+  sockets. The `et0` UDP reachability selftest expects an NTP responder on the
+  DHCP gateway (provided by rp2350sim); on a real LAN without one it logs an
+  NTP reply timeout but leaves `et0`, DHCP and SSH up.
 - USB CDC console is an EP0/EP2 device driver serviced by the USBCTRL IRQ (with polled fallback during early boot); no DMA.
   Both UART0 and USB input feed the console ring, but output moves to USB CDC
   once a host enumerates the device and falls back to UART0 when it is not
   configured. The final image relies on the Pico SDK core-1 startup for RP2350
   PLL/clock setup; standalone base/loopback images are simulator/teaching
   targets rather than hardware-validated clocks. On the Waveshare board, USB
-  CDC enumeration and FreeBSD boot through the VFS/userland selftests are
+  CDC enumeration, FreeBSD boot, 2.4 GHz WPA2 `et0` DHCP/ARP/DNS, kernel SSH
+  exec/shell, RAMFS writes and flash host-key persistence are
   hardware-validated; the kernel still has no interactive `/dev/console` shell.
 - UF2 packages the code/data flash segments; pre-provisioned SSH keys live in
   separate flash sectors outside the UF2 image and require a raw flash image

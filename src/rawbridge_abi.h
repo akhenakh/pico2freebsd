@@ -37,6 +37,8 @@ struct rb_shared {
 	volatile int32_t wifi_init_rc;
 	volatile int32_t wifi_join_rc;
 	volatile int32_t wifi_status;
+	volatile uint32_t flash_req;
+	volatile uint32_t flash_ack;
 	uint8_t mac[6];
 	uint8_t pad0[2];
 	char ssid[33];
