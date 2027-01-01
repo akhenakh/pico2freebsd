@@ -87,8 +87,14 @@ rp2350_console_init(void)
 	RP2350_IO_BANK0[0x0c / 4] = 2;
 	RP2350_PADS_BANK0[0x04 / 4] = 0x56;
 	RP2350_PADS_BANK0[0x0c / 4] = 0x56;
-	/* Enable UART, TX and RX (baud defaults are fine at 115200). */
-	RP2350_UART0[0x30 / 4] |= (1u << 0) | (1u << 8) | (1u << 9);
+	/* 115200 8N1 from clk_peri = 150 MHz: IBRD 81, FBRD 24.  Disable the
+	 * UART while configuring the baud divisor, then enable TX/RX and the
+	 * 8-bit FIFOs. */
+	RP2350_UART0[0x30 / 4] = 0;
+	RP2350_UART0[0x24 / 4] = 81;
+	RP2350_UART0[0x28 / 4] = 24;
+	RP2350_UART0[0x2c / 4] = (3u << 5) | (1u << 4);
+	RP2350_UART0[0x30 / 4] = (1u << 0) | (1u << 8) | (1u << 9);
 	rp_usb_cdc_init();
 }
 
@@ -99,14 +105,22 @@ static size_t rp_dmesg_len;
 static void rp2350_putc(int c)
 {
 	static int dmesg_depth;
+	uint32_t spins = 0;
 
 	rp_usb_cdc_poll();
 	if (rp_usb_cdc_configured()) {
 		rp_usb_cdc_putc(c);
 	} else {
-		while (RP2350_UART0[0x18 / 4] & (1u << 5))
-			;
-		RP2350_UART0[0] = (uint32_t)(c & 0xff);
+		/* Bounded wait: a misconfigured or absent UART must never
+		 * stall early boot before USB enumeration can be serviced. */
+		while ((RP2350_UART0[0x18 / 4] & (1u << 5)) != 0 &&
+		    spins++ < 100000) {
+			rp_usb_cdc_poll();
+		}
+		if (rp_usb_cdc_configured())
+			rp_usb_cdc_putc(c);
+		else if (spins < 100000)
+			RP2350_UART0[0] = (uint32_t)(c & 0xff);
 	}
 	if (dmesg_depth == 0) {
 		dmesg_depth = 1;
