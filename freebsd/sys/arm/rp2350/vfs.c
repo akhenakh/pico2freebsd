@@ -2868,15 +2868,27 @@ SYSINIT(rp2350_vfs_start, SI_SUB_LAST, SI_ORDER_THIRD, rp_vfs_start, NULL);
 void
 rp_fault_report(uint32_t *frame)
 {
-	volatile uint32_t *scs = (volatile uint32_t *)0xe000ed00;
+	static char msg[256];
 	volatile uint32_t *scb = (volatile uint32_t *)0xe000ed00;
+	extern int rp_usb_cdc_configured(void);
+	extern void rp_usb_cdc_poll(void);
+	int sent_usb;
 
-	printf("FAULT pc=%x lr=%x xpsr=%x cfsr=%x hfsr=%x dfsr=%x mmfar=%x bfar=%x\n",
+	snprintf(msg, sizeof(msg),
+	    "FAULT pc=%x lr=%x xpsr=%x cfsr=%x hfsr=%x dfsr=%x mmfar=%x bfar=%x\n"
+	    "FAULT r0=%x r1=%x r2=%x r3=%x r12=%x\n",
 	    frame[6], frame[5], frame[7], scb[0x28 / 4], scb[0x2c / 4],
-	    scb[0x30 / 4], scb[0x34 / 4], scb[0x38 / 4]);
-	printf("FAULT r0=%x r1=%x r2=%x r3=%x r12=%x\n",
+	    scb[0x30 / 4], scb[0x34 / 4], scb[0x38 / 4],
 	    frame[0], frame[1], frame[2], frame[3], frame[4]);
-	(void)scs;
-	for (;;)
-		;
+	cnputs(msg);
+	sent_usb = rp_usb_cdc_configured();
+	/* Keep the USB console alive while faulted so hardware bring-up
+	 * failures are visible even without a UART adapter. */
+	for (;;) {
+		rp_usb_cdc_poll();
+		if (!sent_usb && rp_usb_cdc_configured()) {
+			cnputs(msg);
+			sent_usb = 1;
+		}
+	}
 }

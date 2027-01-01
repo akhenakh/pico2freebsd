@@ -59,5 +59,6 @@ reset:
 	b	3b
 4:	bl	rp2350_console_init
 	bl	rp2350_sched_early_init
+	cpsie	i
 	bl	mi_startup
 3:	b	3b
