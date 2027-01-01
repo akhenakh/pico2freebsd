@@ -325,8 +325,8 @@ static uint8_t ssh_k_mpint[64];
 static size_t ssh_k_mpint_len;
 
 #define SSH_V_C_SIZE 256
-#define SSH_I_C_SIZE 3072
-#define SSH_I_S_SIZE 1024
+#define SSH_I_C_SIZE 2048
+#define SSH_I_S_SIZE 512
 #define SSH_TX_PAYLOAD_SIZE SSH_PKT_MAX
 #define SSH_TX_WIRE_SIZE (SSH_PKT_MAX + 128)
 #define SSH_RX_PKT_SIZE (SSH_PKT_MAX + 128)
@@ -1328,6 +1328,32 @@ static bool ssh_send_channel_data(const char *data, size_t len)
 	return true;
 }
 
+/* Interactive shell output: translate LF to CRLF for a real terminal. */
+static bool
+ssh_send_channel_text(const char *data, size_t len)
+{
+	char *tmp = ssh_bufs->shell_tmp;
+	size_t used = 0;
+
+	for (size_t i = 0; i < len; i++) {
+		char c = data[i];
+		if (used + 2 >= SSH_OUT_MAX) {
+			if (!ssh_send_channel_data(tmp, used))
+				return (false);
+			used = 0;
+		}
+		if (c == '\n') {
+			tmp[used++] = '\r';
+			tmp[used++] = '\n';
+		} else {
+			tmp[used++] = c;
+		}
+	}
+	if (used > 0 && !ssh_send_channel_data(tmp, used))
+		return (false);
+	return (true);
+}
+
 static bool ssh_send_channel_reply(uint8_t msg)
 {
 	struct writer w = { .p = ssh_tx_payload, .cap = SSH_TX_PAYLOAD_SIZE };
@@ -1627,7 +1653,7 @@ static void ssh_run_interactive_shell(void)
 						shell_rpc_exec(line, out, SSH_OUT_MAX,
 						    &out_len, NULL);
 						if (out_len > 0)
-							ssh_send_channel_data(out, out_len);
+							ssh_send_channel_text(out, out_len);
 					}
 					ssh_send_channel_data("pico2bsd# ", 9);
 					line_len = 0;
@@ -1635,7 +1661,7 @@ static void ssh_run_interactive_shell(void)
 				}
 				if (c == 3) { /* Ctrl-C */
 					line_len = 0;
-					ssh_send_channel_data("\r\npico2bsd# ", 11);
+					ssh_send_channel_data("^C\r\npico2bsd# ", 13);
 					continue;
 				}
 				if (c >= 0x20 && c < 0x7f && line_len < SSH_SHELL_LINE_MAX - 1)
