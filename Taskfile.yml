@@ -82,6 +82,22 @@ tasks:
     cmds:
       - python3 -m http.server 8789 --bind 127.0.0.1 --directory {{.ROOT_DIR}}/dist
 
+  plusw:build:
+    desc: Build final image for Waveshare RP2350B-Plus-W (16 MB flash)
+    cmds:
+      - ./freebsd/build_plusw.sh
+
+  plusw:run:
+    desc: Run Waveshare RP2350B-Plus-W image on rp2350sim (Ctrl-C to stop)
+    deps: [plusw:build]
+    cmds:
+      - ./freebsd/run_plusw.sh {{.CLI_ARGS}}
+
+  plusw:test:
+    desc: Run end-to-end SSH/DHCP/VFS test on Waveshare RP2350B-Plus-W
+    cmds:
+      - ./freebsd/test_plusw.sh
+
   legacy:build:
     desc: Build the archived legacy core-1 lwIP/SSH prototype (build/legacy/)
     cmds:

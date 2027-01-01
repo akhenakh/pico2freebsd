@@ -92,6 +92,26 @@ whoami
 help
 ```
 
+## Waveshare RP2350B-Plus-W target
+
+The same FreeBSD/RP2350 kernel also builds for the **Waveshare
+RP2350B-Plus-W** (RP2350B QFN80, 16 MB flash, CYW43439 on GP36–GP39):
+
+```sh
+./freebsd/build_plusw.sh      # -> build/pico2bsd-waveshare_rp2350b_plus_w.elf
+./freebsd/run_plusw.sh        # run on rp2350sim plusw board
+./freebsd/test_plusw.sh       # end-to-end SSH/DHCP/VFS test on plusw
+# or:
+task plusw:build
+task plusw:run
+task plusw:test
+```
+
+Board support lives in `boards/waveshare_rp2350b_plus_w.h` (Pico SDK board
+header, RP2350B/CYW pins/16 MB flash) and
+`boards/waveshare_rp2350b_plus_w.yaml` (rp2350sim board). Flash key
+persistence works on both 4 MB and 16 MB parts.
+
 ## Browser demo (WebAssembly)
 
 The GitHub Pages site at

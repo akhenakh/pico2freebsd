@@ -11,18 +11,19 @@ fi
 if [ "${M6C_NET:-0}" = 1 ]; then
 	M6B_NET=1
 fi
+suffix=${RP_BOARD_SUFFIX:-}
 if [ "${M5_NET:-0}" = 1 ]; then
-	elf="$root/build/freebsd-rp2350-m5.elf"
+	elf="$root/build/freebsd-rp2350-m5$suffix.elf"
 elif [ "${M6_NET:-0}" = 1 ]; then
-	elf="$root/build/freebsd-rp2350-m6.elf"
+	elf="$root/build/freebsd-rp2350-m6$suffix.elf"
 elif [ "${M6D_NET:-0}" = 1 ]; then
-	elf="$root/build/freebsd-rp2350-m6d.elf"
+	elf="$root/build/freebsd-rp2350-m6d$suffix.elf"
 elif [ "${M6C_NET:-0}" = 1 ]; then
-	elf="$root/build/freebsd-rp2350-m6c.elf"
+	elf="$root/build/freebsd-rp2350-m6c$suffix.elf"
 elif [ "${M6B_NET:-0}" = 1 ]; then
-	elf="$root/build/freebsd-rp2350-m6b.elf"
+	elf="$root/build/freebsd-rp2350-m6b$suffix.elf"
 else
-	elf="$root/build/freebsd-rp2350.elf"
+	elf="$root/build/freebsd-rp2350$suffix.elf"
 fi
 
 find_src() {

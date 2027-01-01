@@ -91,6 +91,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--sim", type=Path, default=DEFAULT_SIM)
     ap.add_argument("--fw", type=Path, default=None)
+    ap.add_argument("--boards", type=Path, default=BOARDS)
+    ap.add_argument("--board", default="pico2bsd")
     ap.add_argument("--label", default="M6c")
     args = ap.parse_args()
     label = args.label
@@ -108,7 +110,7 @@ def main():
     port = free_port()
     board_tmp = Path(f"/tmp/opencode/pico2bsd-{tag}-board.yaml")
     board_tmp.parent.mkdir(parents=True, exist_ok=True)
-    board_tmp.write_text(BOARDS.read_text().replace(
+    board_tmp.write_text(args.boards.read_text().replace(
         "127.0.0.1:2222=10.0.2.15:22",
         f"127.0.0.1:{port}=10.0.2.15:22"))
     askpass = Path(f"/tmp/opencode/pico2bsd-{tag}-askpass.sh")
@@ -118,7 +120,7 @@ def main():
     logf = open(log, "wb")
     errf = open(errlog, "wb")
     proc = subprocess.Popen([
-        str(args.sim), "-boards", str(board_tmp), "-board", "pico2bsd",
+        str(args.sim), "-boards", str(board_tmp), "-board", args.board,
         "-fw", str(args.fw), "-seconds", "120", "-wall-timeout", "120s",
         "-log-format", "text",
     ], stdout=logf, stderr=errf)

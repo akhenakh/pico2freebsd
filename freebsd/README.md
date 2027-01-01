@@ -380,7 +380,24 @@ M6_NET=1 ./freebsd/build.sh  # standalone M6a FreeBSD lo0 stack -> build/freebsd
 
 Top-level `./build.sh`, `./run.sh`, and `task build/run/test/ui` now use this
 final image; the old core-1 lwIP/SSH prototype is built with `task legacy:build`
-into `build/legacy/`.  A WebAssembly build of the rp2350sim UI with this final
+into `build/legacy/`.
+
+### Waveshare RP2350B-Plus-W
+
+A second board target uses the same FreeBSD kernel with an RP2350B (QFN80,
+16 MB flash) and CYW43439 on GP36–GP39:
+
+```sh
+./freebsd/build_plusw.sh   # build/freebsd-waveshare_rp2350b_plus_w.elf (+ pico2bsd alias)
+./freebsd/run_plusw.sh     # boot on rp2350sim with plusw board description
+./freebsd/test_plusw.sh    # full SSH/DHCP/VFS test on plusw
+task plusw:build/run/test
+```
+
+The Pico SDK board header is `boards/waveshare_rp2350b_plus_w.h`; the
+rp2350sim board definition is `boards/waveshare_rp2350b_plus_w.yaml`. Flash
+layout/FreeBSD SRAM split are unchanged; the larger 16 MB flash leaves the
+key-store sectors and firmware headroom untouched.  A WebAssembly build of the rp2350sim UI with this final
 firmware is published from `dist/` via GitHub Pages (`task dist:build` /
 `task dist:serve`; workflow `.github/workflows/pages.yml`).
 

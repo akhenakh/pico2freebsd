@@ -6,9 +6,20 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$here/.." && pwd)
 sdk=${PICO_SDK_PATH:-/usr/share/pico-sdk}
-bdir="$root/build"
+board=${PICO_BOARD:-pico2_w}
+if [ "$board" = pico2_w ]; then
+	bdir="$root/build"
+	suffix=""
+	final="$bdir/freebsd.elf"
+	final_alias="$bdir/freebsd-m6d.elf"
+else
+	bdir="$root/build/$board"
+	suffix="-$board"
+	final="$root/build/freebsd-$board.elf"
+	final_alias="$root/build/freebsd-m6d-$board.elf"
+fi
 pico_elf="$bdir/pico2bsd_netraw.elf"
-gen="$bdir/generated"
+gen="$root/build/generated"
 mkdir -p "$gen"
 
 if [ ! -f "$bdir/CMakeCache.txt" ]; then
@@ -17,7 +28,8 @@ if [ ! -f "$bdir/CMakeCache.txt" ]; then
 		exit 1
 	fi
 	cmake -S "$root" -B "$bdir" -G Ninja \
-		-DPICO_SDK_PATH="$sdk" -DPICO_BOARD="${PICO_BOARD:-pico2_w}" \
+		-DPICO_SDK_PATH="$sdk" -DPICO_BOARD="$board" \
+		-DPICO_BOARD_HEADER_DIRS="$root/boards" \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DPICO2BSD_WIFI_SSID="${WIFI_SSID-Test Network}" \
 		-DPICO2BSD_WIFI_PASS="${WIFI_PASS-secret123}" \
@@ -35,8 +47,9 @@ if [ -z "$rb" ]; then
 fi
 printf '#define RP_M6B_RAW_ADDR 0x%s\n' "$rb" > "$gen/m6b_raw_addrs.h"
 
-ROOT_PASSWORD="${ROOT_PASSWORD:-freebsd}" M6D_NET=1 "$here/build.sh"
-python3 "$here/merge_m5.py" "$pico_elf" "$bdir/freebsd-rp2350-m6d.elf" \
-	"$bdir/freebsd-m6d.elf"
-cp "$bdir/freebsd-m6d.elf" "$bdir/freebsd.elf"
-ls -l "$bdir/freebsd.elf" "$bdir/freebsd-m6d.elf"
+ROOT_PASSWORD="${ROOT_PASSWORD:-freebsd}" M6D_NET=1 RP_BOARD_SUFFIX="$suffix" \
+	"$here/build.sh"
+freebsd_elf="$root/build/freebsd-rp2350-m6d$suffix.elf"
+python3 "$here/merge_m5.py" "$pico_elf" "$freebsd_elf" "$final"
+cp "$final" "$final_alias"
+ls -l "$final" "$final_alias"

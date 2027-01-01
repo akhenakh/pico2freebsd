@@ -1,0 +1,23 @@
+boards:
+  - id: waveshare_rp2350b_plus_w
+    name: Waveshare RP2350B-Plus-W (Pico2BSD)
+    description: RP2350B · 16 MB flash · CYW43439 on GP36–39 · FreeBSD SSH/VFS · UART0 console
+    package: qfn80
+    scope: [36, 37, 38, 39]
+    flash_size_mb: 16
+    logic:
+      uart: { tx: 0, rx: 1, baud: 115200 }
+    wifi:
+      kind: cyw43439
+      reg_on: 36
+      data: 37
+      cs: 38
+      clk: 39
+      mac: 02:44:53:00:00:02
+      ssid: "Test Network"
+      password: "secret123"
+      forwards:
+        - "127.0.0.1:2222=10.0.2.15:22"
+      hosts:
+        app.lan: 10.0.2.2
+        pico.test: 10.0.2.2
