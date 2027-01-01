@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: akhenakh/rp2350sim
-          ref: 1309313e3340fc359d1ee3cbef52f2ea9e51e709
+          ref: 49d9d917016c3e1f65fe7e255e32a28b6ca61125
           path: .rp2350sim
 
       - uses: actions/setup-go@v5

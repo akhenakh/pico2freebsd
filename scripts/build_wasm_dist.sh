@@ -6,7 +6,7 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$here/.." && pwd)
 src=${RP2350SIM_SRC:-"$root/../rp2350sim"}
-ref=${RP2350SIM_REF:-1309313e3340fc359d1ee3cbef52f2ea9e51e709}
+ref=${RP2350SIM_REF:-49d9d917016c3e1f65fe7e255e32a28b6ca61125}
 fw=${FIRMWARE:-"$root/build/freebsd.elf"}
 dist=${DIST_DIR:-"$root/dist"}
 work=${WASM_WORK:-"$root/build/wasm-src"}
