@@ -51,7 +51,7 @@ tasks:
       - ./scripts/build_uf2.sh
 
   run:
-    desc: Boot final FreeBSD image on rp2350sim until sshd is listening
+    desc: Run final FreeBSD image on rp2350sim for interactive SSH (Ctrl-C to stop)
     deps: [build]
     cmds:
       - ./run.sh {{.CLI_ARGS}}

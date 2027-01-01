@@ -35,12 +35,12 @@ Requirements: `arm-none-eabi-gcc`, CMake, Ninja, Pico SDK 2.x, Python 3 and
 
 ```sh
 ./build.sh                    # final FreeBSD image -> build/pico2bsd.elf (alias of build/freebsd.elf)
-./run.sh                      # boot on rp2350sim until sshd listens on 10.0.2.15:22
+./run.sh                      # run on rp2350sim; keep terminal open, SSH from another
 ./freebsd/test_m6d.sh         # build + end-to-end final image test (M6d OK)
 
 # or through the Taskfile:
 task build                    # final FreeBSD image
-task run                      # boot final image to sshd ready
+task run                      # run final image for interactive SSH (Ctrl-C to stop)
 task test                     # final DHCP/SSH/VFS/et0 end-to-end test
 task ui                       # desktop UI on the console tab (live reload)
 task ui:snapshot              # headless UI frame -> build/ui-console.png
