@@ -1,0 +1,44 @@
+/*
+ * Compatibility shim header: it exists so that code written against the standard C
+ * library spelling <stdint.h> still compiles when the translation unit is built as part
+ * of a FreeBSD kernel, bootloader or base-system build under clang. Instead of
+ * re-declaring the fixed-width integer types a second time, the header simply forwards
+ * to the in-tree <sys/stdint.h>, which is the authoritative definition used by the
+ * kernel and by the rest of the base system. Redirecting rather than duplicating matters
+ * because the fixed-width types (int8_t through uint64_t, their MIN/MAX macros and the
+ * intptr_t/uintptr_t family) must have exactly one definition per translation unit; two
+ * independent definitions with even slightly different underlying typedefs would produce
+ * redefinition diagnostics or, worse, silently disagreeing widths on a given
+ * architecture.
+ */
+/* Use FreeBSD's <sys/stdint.h> for kernel compilation under clang. */
+/*
+ * Include guard, deliberately named _PICO2BSD_STDINT_H_ rather than the conventional
+ * _STDINT_H_. The unusual name is the point: the real system <stdint.h> and
+ * <sys/stdint.h> use their own guards, so a header that shares that guard name would be
+ * skipped the second time it was reached and the types would never be pulled in. A
+ * port-specific guard lets this shim and the header it forwards to coexist in the same
+ * translation unit, and makes repeated inclusion of this shim harmless.
+ */
+#ifndef _PICO2BSD_STDINT_H_
+/*
+ * Marks the guard as seen before any content is emitted, so a second #include of this
+ * shim expands to nothing. Nothing here needs to be idempotent beyond that, because the
+ * only payload is the single #include below, which is itself guarded by <sys/stdint.h>.
+ */
+#define _PICO2BSD_STDINT_H_
+/*
+ * The entire payload of the shim: pull in <sys/stdint.h>, which defines the fixed-width
+ * integer types and their limits (int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t,
+ * int64_t, uint64_t, the INTn_MIN/INTn_MAX macros, plus ptrdiff_t, intptr_t and
+ * uintptr_t) and the __intN_t spellings used by the compiler. Because this is the same
+ * header the kernel uses, code that includes <stdint.h> sees the kernel's notion of
+ * these types rather than a host-libc variant, which is what keeps width assumptions
+ * consistent between this port's sources and the surrounding FreeBSD code.
+ */
+#include <sys/stdint.h>
+/*
+ * Closes the _PICO2BSD_STDINT_H_ guard opened above; there is no trailing content, so
+ * nothing else is emitted on a repeat inclusion.
+ */
+#endif

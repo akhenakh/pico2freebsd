@@ -1,0 +1,264 @@
+/*
+ * Board definition header for the Waveshare RP2350B-Plus-W, written in the Pico SDK
+ * board-header form: it is pulled in when the build selects this board and it supplies
+ * both CMake variables (through the pico_board_cmake_set helpers) and preprocessor
+ * macros (through #define) describing the hardware. Its responsibilities are: pin the
+ * build to the rp2350 platform and enable the CYW43 radio driver; declare the board
+ * identity macro used by board-specific code; record that the part is an RP2350B rather
+ * than an RP2350A; default the console UART to UART0 on GP0/GP1; select the boot stage 2
+ * flash initialisation routine and the 16 MB flash geometry; and describe the fixed SDIO
+ * wiring of the CYW43439 on GP36-GP39. Values wrapped in #ifndef are overridable
+ * defaults; values passed to pico_board_cmake_set are treated as board-fixed.
+ */
+/*
+ * Pico SDK board header for the Waveshare RP2350B-Plus-W.
+ * RP2350B (QFN80, 48 GPIO), 16 MB flash, CYW43439 on GP36-GP39.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+/*
+ * Include guard for this header. The SDK's board selection chain can reach a board
+ * header more than once, and the same macros are also visible to code compiled outside
+ * CMake, so the guard keeps repeated inclusion harmless and prevents redefinition
+ * warnings.
+ */
+#ifndef _BOARDS_WAVESHARE_RP2350B_PLUS_W_H
+#define _BOARDS_WAVESHARE_RP2350B_PLUS_W_H
+
+/*
+ * Forces the CMake platform variable to rp2350. PICO_PLATFORM selects the SDK's
+ * per-platform source tree, startup files, linker scripts and peripheral drivers, so it
+ * is a physical property of the chip rather than a user choice; the forcing form is used
+ * instead of the defaulting form so a stale value from the environment cannot select the
+ * wrong platform.
+ */
+pico_board_cmake_set(PICO_PLATFORM, rp2350)
+/*
+ * PICO_CYW43_SUPPORTED=1 tells the SDK build that this board carries an on-board
+ * Cypress/Infineon CYW43 radio and that the CYW43 driver plus its SDIO transport should
+ * be compiled in. Without it the Wi-Fi support code is excluded even though the CYW43_*
+ * pin macros below are present, so this flag and the wiring block must agree.
+ */
+pico_board_cmake_set(PICO_CYW43_SUPPORTED, 1)
+
+/*
+ * Board identity macro. Board-specific code (radio power sequencing, LEDs, board init)
+ * tests this with #ifdef to select behaviour for this board without depending on the
+ * PICO_BOARD string, which is a build-time name rather than a compile-time constant.
+ */
+#define WAVESHARE_RP2350B_PLUS_W
+
+/* --- RP2350 variant --- */
+/*
+ * PICO_RP2350A is forced to 0 to record that this board is populated with an RP2350B.
+ * SDK code that needs to know which RP2350 variant it was built for (the two differ in
+ * package and available GPIO) reads this macro and takes the RP2350B path; because the
+ * RP2350A name is never defined here, no both-defined state is possible.
+ */
+#define PICO_RP2350A 0
+
+/* --- UART --- */
+/*
+ * Console UART defaults. UART0 is used, with its transmit pin on GP0 and receive pin on
+ * GP1, which are the board's serial header pins. Each macro is individually guarded so a
+ * build can move the console to UART1 or to different GPIOs by defining the macros
+ * before this header is reached; the SDK's stdio-over-UART setup consumes
+ * PICO_DEFAULT_UART together with the TX/RX pin macros to program the GPIO function
+ * select.
+ */
+#ifndef PICO_DEFAULT_UART
+/*
+ * PICO_DEFAULT_UART selects which of the RP2350's two UART peripherals the SDK treats as
+ * this board's console. Setting it to 0 makes every default-UART consumer - the
+ * hardware_uart instance used by stdio_uart, the bootrom console handoff and any code
+ * that asks for the board's default UART - bind to UART0, which is the port wired to the
+ * on-board USB-UART bridge and to the debug header. The #ifndef guard exists so that a
+ * CMake -DPICO_DEFAULT_UART=... or a downstream override in a board or application file
+ * can move the console without editing this header; the value is a plain uart_inst_t
+ * selector, not a pad number.
+ */
+#define PICO_DEFAULT_UART 0
+#endif
+#ifndef PICO_DEFAULT_UART_TX_PIN
+/*
+ * GP0 is the pad that UART0's transmit function is muxed to on RP2350, and it is the pad
+ * the board's USB-UART bridge receives console output on. The macro holds a bare GPIO
+ * number rather than a pin mask; the SDK's UART setup code (uart_init() and the tx/rx
+ * pin muxing helpers in hardware/uart.h) consumes it when it programs the pad function
+ * select. Guarded by #ifndef so the console TX can be relocated to another pad by a
+ * build-time override.
+ */
+#define PICO_DEFAULT_UART_TX_PIN 0
+#endif
+#ifndef PICO_DEFAULT_UART_RX_PIN
+/*
+ * GP1 is the pad muxed to UART0's receive function, completing the console pair with
+ * PICO_DEFAULT_UART_TX_PIN on GP0. Like the TX pin it is a plain GPIO number handed to
+ * the SDK's UART pin-muxing code; the #ifndef guard lets a board variant or build flag
+ * reassign the console RX pad (for example to avoid a pad already used by board
+ * hardware) without touching this header.
+ */
+#define PICO_DEFAULT_UART_RX_PIN 1
+#endif
+
+/* --- Flash --- */
+/*
+ * Selects the second-stage bootloader variant whose flash initialisation routine is
+ * linked in. Boot stage 2 runs from SRAM straight after the bootrom and must issue the
+ * flash-specific unlock and XIP-entry sequence before the image can execute in place, so
+ * the board has to name which of the SDK's pre-written stage 2 flash sequences applies;
+ * this board chooses the Winbond W25Q family sequence.
+ */
+#define PICO_BOOT_STAGE2_CHOOSE_W25Q080 1
+/*
+ * PICO_FLASH_SPI_CLKDIV is a divider applied to the system clock to derive the clock
+ * driven on the serial flash interface during early execute-in-place access. The default
+ * of 2 is conservative, tolerating long traces and unverified flash timing; it is a
+ * #ifndef default because a board designer who has checked the flash part and layout can
+ * raise it for a faster boot.
+ */
+#ifndef PICO_FLASH_SPI_CLKDIV
+/*
+ * Divisor applied to the system clock to derive the SSI/QSPI clock used for
+ * execute-in-place access to the on-board flash. The SDK's flash code programs the SSI
+ * clock divider from this value, so it has to stay within the frequency the
+ * W25Q080-class part tolerates at the configured system clock: a smaller divisor means a
+ * faster but more marginal flash interface, while a larger one trades read performance
+ * for signal-integrity margin. The #ifndef guard allows -DPICO_FLASH_SPI_CLKDIV=... to
+ * be used when a board runs the CPU faster than the default assumes.
+ */
+#define PICO_FLASH_SPI_CLKDIV 2
+#endif
+/*
+ * Two forms of the same fact. The CMake call publishes PICO_FLASH_SIZE_BYTES to the
+ * build system, where it sizes the flash regions in the linker script and the offsets
+ * used by the SDK's flash mapping code; the #ifndef block below supplies the identical
+ * value to compilation units that see only the preprocessor. The value must match the
+ * physical part, or any code computing offsets from the size can address outside the
+ * device.
+ */
+pico_board_cmake_set_default(PICO_FLASH_SIZE_BYTES, (16 * 1024 * 1024))
+#ifndef PICO_FLASH_SIZE_BYTES
+/*
+ * Total size of the on-board SPI flash in bytes, 16 MiB on this board. The SDK uses it
+ * to bound flash read/write/erase operations, to lay out the flash regions produced by
+ * the linker memory map, and as the geometry hint for boot stage 2, so it must match the
+ * fitted part or accesses beyond the end will fail or wrap. Note the deliberate
+ * duplication with pico_board_cmake_set_default() on line 33: the CMake call publishes
+ * the value to the build system, while this #ifndef fallback keeps the macro defined
+ * when the header is included outside a CMake-driven build.
+ */
+#define PICO_FLASH_SIZE_BYTES (16 * 1024 * 1024)
+#endif
+
+/* --- CYW43439 wiring (GP36..GP39) --- */
+/*
+ * CYW43_PIN_WL_DYNAMIC=0 declares that the radio's SDIO pins are fixed by this board
+ * rather than assigned dynamically at run time. With dynamic pin handling disabled the
+ * driver takes the CYW43_DEFAULT_PIN_WL_* constants below verbatim, which is the normal
+ * case for wiring that is etched into the board and cannot change.
+ */
+#ifndef CYW43_PIN_WL_DYNAMIC
+/*
+ * Switch in the cyw43 driver that chooses between compile-time and runtime assignment of
+ * the Wi-Fi sideband GPIOs. With 0, the driver treats the CYW43_DEFAULT_PIN_WL_*
+ * constants below as fixed wiring and configures those pads once during interface
+ * bring-up; with 1 the same pins become variables that the board code must program
+ * before initialising the driver. Keeping it 0 here matches the fixed GP36-GP39 routing
+ * of this board, and the #ifndef guard lets a board that wires the chip differently flip
+ * to dynamic assignment.
+ */
+#define CYW43_PIN_WL_DYNAMIC 0
+#endif
+#ifndef CYW43_DEFAULT_PIN_WL_REG_ON
+/*
+ * GP36 drives the radio's WL_REG_ON input, the active-high enable that must be asserted
+ * before the CYW43439 will respond on SDIO. The unsigned suffix keeps the pin number in
+ * the integer type the SDK's GPIO helpers expect.
+ */
+#define CYW43_DEFAULT_PIN_WL_REG_ON 36u
+#endif
+#ifndef CYW43_DEFAULT_PIN_WL_DATA_OUT
+/*
+ * GP37 carries three logical roles at once: SDIO data out, data in and host wake. The
+ * SDIO bus uses a single bidirectional data line, so the same GPIO is reported for both
+ * directions, and host wake is mapped to the same pin so no extra GPIO is reserved for
+ * the wake indication. Any other function needing exclusive use of GP37 would conflict
+ * with the radio.
+ */
+#define CYW43_DEFAULT_PIN_WL_DATA_OUT 37u
+#endif
+#ifndef CYW43_DEFAULT_PIN_WL_DATA_IN
+/*
+ * GP37 is the SDIO data line in the direction toward the RP2350. On this board the same
+ * physical pad carries the data-out direction and the host-wake signal as well, which is
+ * why CYW43_DEFAULT_PIN_WL_DATA_OUT, this macro and CYW43_DEFAULT_PIN_WL_HOST_WAKE all
+ * name 37u; the driver muxes and drives this single pad when it brings up the SDIO
+ * interface to the CYW43439.
+ */
+#define CYW43_DEFAULT_PIN_WL_DATA_IN 37u
+#endif
+#ifndef CYW43_DEFAULT_PIN_WL_HOST_WAKE
+/*
+ * Out-of-band interrupt line asserted by the CYW43439 to signal the host, wired here to
+ * GP37 and therefore shared with the SDIO data lines. The driver uses this pin number
+ * when it configures the wake line as part of interface and power-management setup;
+ * because the pad is shared, the direction and muxing of GP37 have to be handled
+ * consistently with the data-line configuration above.
+ */
+#define CYW43_DEFAULT_PIN_WL_HOST_WAKE 37u
+#endif
+#ifndef CYW43_DEFAULT_PIN_WL_CLOCK
+/*
+ * GP39 is the SDIO clock driven by the RP2350 towards the CYW43439; it is the signal
+ * whose signal quality and timing bound the SDIO clock rate the driver may select.
+ */
+#define CYW43_DEFAULT_PIN_WL_CLOCK 39u
+#endif
+#ifndef CYW43_DEFAULT_PIN_WL_CS
+/*
+ * GP38 is the SDIO command/chip-select line. Together with the pins above this gives the
+ * GP36-GP39 block noted in the header comment: enable on GP36, data and wake on GP37, CS
+ * on GP38, clock on GP39.
+ */
+#define CYW43_DEFAULT_PIN_WL_CS 38u
+#endif
+#ifndef CYW43_WL_GPIO_COUNT
+/*
+ * CYW43_WL_GPIO_COUNT=3 states how many of the radio's general purpose WL_GPIO lines the
+ * driver exports (WL_GPIO0 through WL_GPIO2). The count bounds the driver's GPIO
+ * bookkeeping and is what board code iterates over when it wants to observe or drive
+ * radio pins.
+ */
+#define CYW43_WL_GPIO_COUNT 3
+#endif
+#ifndef CYW43_WL_GPIO_LED_PIN
+/*
+ * WL_GPIO0 is designated as the LED line, so board code wanting a radio-driven indicator
+ * uses this index instead of hard-coding 0 and can be changed independently of the SDIO
+ * wiring above.
+ */
+#define CYW43_WL_GPIO_LED_PIN 0
+#endif
+
+/*
+ * Announces that this board may be populated with an RP2350 A2 stepping device, so SDK
+ * code guarded on this macro is compiled in. As with the flash size above, the value is
+ * published to CMake with the defaulting form and repeated as a preprocessor macro; the
+ * macro only makes the A2 handling available to the build, it does not itself detect the
+ * stepping.
+ */
+pico_board_cmake_set_default(PICO_RP2350_A2_SUPPORTED, 1)
+#ifndef PICO_RP2350_A2_SUPPORTED
+/*
+ * Declares that this board is expected to run on RP2350 silicon revision A2 or later, so
+ * the SDK compiles in the support that revision requires. As with the other board
+ * settings it is published twice: pico_board_cmake_set_default() on line 67 exports the
+ * value into the CMake cache, and this #ifndef fallback keeps the macro defined when the
+ * header is consumed outside a CMake-driven build. Overriding it to 0 selects the build
+ * for earlier revisions only.
+ */
+#define PICO_RP2350_A2_SUPPORTED 1
+#endif
+
+/* End of the include guard opened at the top of this header. */
+#endif /* _BOARDS_WAVESHARE_RP2350B_PLUS_W_H */

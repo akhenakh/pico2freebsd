@@ -1,0 +1,2946 @@
+/*
+ * Kernel-resident SSH-2 server for the RP2350 port. It runs as a dedicated kernel thread
+ * and speaks the RFC 4253 binary packet protocol over the real FreeBSD TCP/IP stack on
+ * the CYW43439 Ethernet bridge, so an ordinary OpenSSH client can connect to port 22.
+ * Responsibilities: (1) load or generate and flash-persist the host key, (2) run the
+ * curve25519-sha256 key exchange with mbedTLS, (3) authenticate root by password or
+ * authorized public key, (4) drive a session channel through the in-kernel shell
+ * interpreter declared in freebsd/sys/arm/rp2350/shell.h. Almost all state is
+ * file-static because exactly one connection is served at a time by the sshd thread.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * SSH-2 server running inside the FreeBSD/RP2350 kernel on core 0,
+ * speaking over the real FreeBSD socket/TCP stack on the raw CYW43439
+ * Ethernet bridge.
+ *
+ * Kernel SSH-2 algorithm profile:
+ *   kex:      curve25519-sha256 (RFC 8731)
+ *   host key: ecdsa-sha2-nistp256 (generated on first boot, flash-persisted)
+ *             or a provisioned RSA host key (rsa-sha2-256 / rsa-sha2-512)
+ *   cipher:   aes128-ctr
+ *   mac:      hmac-sha2-256
+ *   auth:     password (root)
+ *   channels: session, pty-req, shell, exec, window-change, env
+ */
+/*
+ * Basic kernel parameters and the generic macros/types every kernel source relies on;
+ * supplies the constants and definitions used by the socket, malloc and time code below.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel prototypes: printf(), panic(), DELAY(), bzero(), memcpy(), arc4random()
+ * and the boot-time helpers used throughout this server.
+ */
+#include <sys/systm.h>
+/*
+ * Variadic argument support for the printf()-style diagnostics and for the nlog() macro
+ * defined below.
+ */
+#include <sys/stdarg.h>
+/*
+ * Kernel errno values. ssh_tcp_send_raw(), ssh_read_exact() and ssh_recv_packet() test
+ * for EWOULDBLOCK, EAGAIN and EINTR returned by the non-blocking socket calls.
+ */
+#include <sys/errno.h>
+/*
+ * Kernel-wide declarations, including the SYSINIT and SI_SUB framework used at the end
+ * of this file to start the server during boot.
+ */
+#include <sys/kernel.h>
+/*
+ * kthread_add(), used by rp_sshd_start() to create the sshd kernel thread at the end of
+ * the SYSINIT sequence.
+ */
+#include <sys/kthread.h>
+/*
+ * malloc()/free() with the M_TEMP type and the M_WAITOK|M_ZERO flags. Both the mbedTLS
+ * calloc/free hooks and the per-connection ssh_dyn buffer block allocate through it.
+ */
+#include <sys/malloc.h>
+/*
+ * Lock primitives (the mtx definitions) that underpin the socket lock macros used by the
+ * accept loop in rp_sshd_thread().
+ */
+#include <sys/mutex.h>
+/*
+ * Process and thread structures: curthread, thread0 and the td_ucred/td_realucred fields
+ * that rp_sshd_thread() copies onto itself before creating sockets.
+ */
+#include <sys/proc.h>
+/*
+ * Socket API: socreate(), sobind(), solisten(), soclose(), sosend(), soreceive(),
+ * MSG_DONTWAIT and the PF_INET/AF_INET protocol families.
+ */
+#include <sys/socket.h>
+/*
+ * struct socket and its so_snd/so_rcv sockets, plus sbused(), SBS_CANTRCVMORE, sol_comp,
+ * solisten_dequeue() and the SOCKBUF_LOCK/SOCK_LOCK macros used by the transport helpers
+ * and the accept loop.
+ */
+#include <sys/socketvar.h>
+/*
+ * Timekeeping types including struct bintime and binuptime(), which mbedtls_ms_time()
+ * and ssh_now_ms() use to implement the transport timeouts.
+ */
+#include <sys/time.h>
+/*
+ * struct ucred credentials. The sshd thread adopts thread0's credentials so socreate()
+ * has a valid ucred to attribute the socket to.
+ */
+#include <sys/ucred.h>
+/*
+ * struct uio and struct iovec, the kernel scatter/gather I/O descriptors built for every
+ * sosend() and soreceive() call in the transport layer.
+ */
+#include <sys/uio.h>
+/*
+ * UMA allocator interface; uma_reclaim(UMA_RECLAIM_DRAIN) is called before the large
+ * per-connection allocation in ssh_handle_connection().
+ */
+#include <vm/uma.h>
+/*
+ * Per-CPU counter interface, pulled in for the counter types referenced by the socket
+ * and network headers included above.
+ */
+#include <sys/counter.h>
+
+/*
+ * IPv4 definitions: struct sockaddr_in, AF_INET and the htons()/htonl() byte-order
+ * macros used to bind the listening socket to port 22 on the board's address.
+ */
+#include <netinet/in.h>
+
+/*
+ * AES block cipher and mbedtls_aes_crypt_ctr(), the keystream generator that implements
+ * the aes128-ctr cipher in crypto_ctr().
+ */
+#include <mbedtls/aes.h>
+/*
+ * CTR_DRBG deterministic random generator. The ssh_rng context seeded here supplies
+ * every key, nonce and ephemeral private value used by the handshake.
+ */
+#include <mbedtls/ctr_drbg.h>
+/*
+ * ECDH key agreement: mbedtls_ecdh_gen_public() and mbedtls_ecdh_compute_shared()
+ * implement the curve25519-sha256 exchange in ssh_do_kex().
+ */
+#include <mbedtls/ecdh.h>
+/* ECDSA signing, used to sign the exchange hash H with the ecdsa-sha2-nistp256 host key. */
+#include <mbedtls/ecdsa.h>
+/*
+ * Elliptic curve primitives: mbedtls_ecp_group_load(), mbedtls_ecp_gen_key(), point
+ * binary encode/decode and mbedtls_ecp_export().
+ */
+#include <mbedtls/ecp.h>
+/*
+ * Message digest framework; the mbedtls_md_hmac_*() calls here implement hmac-sha2-256
+ * for both packet directions.
+ */
+#include <mbedtls/md.h>
+/*
+ * Public key abstraction: mbedtls_pk_parse_key(), mbedtls_pk_setup(), mbedtls_pk_sign()
+ * and the type queries used to build the SSH host key blob.
+ */
+#include <mbedtls/pk.h>
+/*
+ * RSA context and mbedtls_rsa_export(), used when a provisioned RSA host key is loaded
+ * from flash slot 1.
+ */
+#include <mbedtls/rsa.h>
+/*
+ * SHA-256, used for the exchange hash H, the key derivation in derive_key() and the
+ * ECDSA digest.
+ */
+#include <mbedtls/sha256.h>
+/* SHA-512, used only on the rsa-sha2-512 host key signature path. */
+#include <mbedtls/sha512.h>
+
+/*
+ * The in-kernel shell command interpreter: struct rp_shell_ctx and rp_shell_exec(),
+ * which both ssh_run_exec() and ssh_run_interactive_shell() drive to produce command
+ * output.
+ */
+#include "shell.h"
+
+/*
+ * Maximum length of an exec command string. It sizes the stack buffer in
+ * ssh_session_data() and the destination buffer passed to ssh_channel_request().
+ */
+#define SSH_CMD_MAX 256
+/*
+ * Cap on captured command output. It sizes exec_out, shell_out and shell_tmp inside
+ * struct ssh_dyn and is the buffer limit handed to rp_shell_exec().
+ */
+#define SSH_OUT_MAX 1024
+/*
+ * Diagnostic macro that expands to nothing. The call sites remain in the source as
+ * documentation of the failure paths, but they emit no output, which keeps the kernel
+ * console quiet during normal operation.
+ */
+#define nlog(fmt, ...) do { } while (0)
+
+/*
+ * Default root password for the SSH server. A board build can override it by defining
+ * PICO2BSD_ROOT_PASSWORD on the compiler command line; ssh_root_password() is the only
+ * consumer.
+ */
+#ifndef PICO2BSD_ROOT_PASSWORD
+/*
+ * Compile-time default for the root password accepted by ssh_root_password() below and
+ * compared in ssh_do_auth() (the memcmp against the password field of
+ * SSH_MSG_USERAUTH_REQUEST). The #ifndef guard lets the build override it with
+ * -DPICO2BSD_ROOT_PASSWORD=... without editing this file. Note the security consequence:
+ * the string is a literal in the kernel image, so anyone who can read the firmware can
+ * recover it, and ssh_do_auth() compares it with a plain memcmp after checking pass_len,
+ * which is not a constant-time comparison.
+ */
+#define PICO2BSD_ROOT_PASSWORD "freebsd"
+#endif
+
+/*
+ * The server identification string sent during the version exchange and hashed into the
+ * exchange hash H as V_S. It must begin with SSH-2.0- because ssh_do_kex() rejects any
+ * client version string that does not.
+ */
+#define SSH_SERVER_VERSION "SSH-2.0-pico2bsd_0.1"
+/*
+ * Maximum binary-packet payload size. It bounds ssh_send_packet(), the receive buffers
+ * in struct ssh_dyn and the payload length checks in ssh_recv_packet().
+ */
+#define SSH_PKT_MAX 4096
+/*
+ * Window and maximum-packet sizes advertised to the client in the channel open
+ * confirmation; SSH_SERVER_CHANNEL_MAX is the value actually sent,
+ * SSH_CLIENT_CHANNEL_MAX documents the client-side limit.
+ */
+#define SSH_CLIENT_CHANNEL_MAX 4096
+/*
+ * Maximum packet size the server advertises for its own channel in the
+ * SSH_MSG_CHANNEL_OPEN_CONFIRMATION built by ssh_channel_open_session(). Per RFC 4253
+ * this is the peer's limit on the size of a single SSH_MSG_CHANNEL_DATA the server may
+ * emit; ssh_send_channel_data() in fact chunks at 1024 bytes, well below this. The value
+ * is advisory here: nothing in this file consults the client's advertised window before
+ * sending.
+ */
+#define SSH_SERVER_CHANNEL_MAX 4096
+
+/*
+ * SSH transport, userauth and connection protocol message numbers from RFC 4250/4253.
+ * Only the subset implemented here is defined: transport generic (1-7), service
+ * request/accept (5-6), key exchange (20-21, 30-31), user authentication (50-52, 60),
+ * connection protocol (80-82) and the channel protocol (90-100). SSH_MSG_UNIMPLEMENTED,
+ * SSH_MSG_REQUEST_SUCCESS and SSH_MSG_CHANNEL_OPEN_FAILURE are defined but never sent.
+ */
+/* protocol message numbers */
+/*
+ * RFC 4253 transport message number 1. Used as a session-terminating signal in three
+ * places: ssh_do_auth() returns false immediately, ssh_run_interactive_shell() returns
+ * from its read loop, and ssh_session_data() drops out of the channel-open loop. No
+ * SSH_MSG_DISCONNECT is ever sent by this server.
+ */
+#define SSH_MSG_DISCONNECT 1
+/*
+ * RFC 4253 transport message number 2, which clients send to pad the traffic stream and
+ * defeat traffic analysis. Both ssh_do_auth() and ssh_session_data() simply continue
+ * past it without replying, which is the correct behaviour.
+ */
+#define SSH_MSG_IGNORE 2
+/*
+ * RFC 4253 transport message number 3, sent by a peer that received a message it does
+ * not understand. Defined for completeness but never emitted or tested here: unknown
+ * messages are silently ignored by the dispatch loops instead of provoking an
+ * UNIMPLEMENTED reply.
+ */
+#define SSH_MSG_UNIMPLEMENTED 3
+/*
+ * RFC 4253 transport message number 4, an optional human-readable diagnostic from the
+ * peer. Treated exactly like SSH_MSG_IGNORE in ssh_do_auth() and ssh_session_data():
+ * skipped, never echoed.
+ */
+#define SSH_MSG_DEBUG 4
+/*
+ * RFC 8308 extended-information message number 7. ssh_do_kex() emits it after the
+ * client's NEWKEYS only when the client's KEXINIT payload contains the ext-info-c
+ * keyword, and uses it to advertise server-sig-algs so modern clients will offer
+ * rsa-sha2-256/rsa-sha2-512 for public-key authentication.
+ */
+#define SSH_MSG_EXT_INFO 7
+/*
+ * RFC 4253 transport message number 5, sent by the client to request a service such as
+ * ssh-connection or ssh-userauth. ssh_do_auth() accepts the first one unconditionally
+ * and echoes the service name back, without checking which service was named.
+ */
+#define SSH_MSG_SERVICE_REQUEST 5
+/*
+ * RFC 4253 transport message number 6, the reply to SSH_MSG_SERVICE_REQUEST. Built in
+ * ssh_do_auth() by copying the requested service string straight out of the received
+ * packet, so the client sees the same name it asked for.
+ */
+#define SSH_MSG_SERVICE_ACCEPT 6
+/*
+ * RFC 4253 algorithm-negotiation message number 20. ssh_do_kex() builds the server's
+ * KEXINIT into ssh_i_s and sends it, then expects the client's KEXINIT back;
+ * parse_kexinit() re-checks the leading byte before walking the ten name-list fields.
+ */
+#define SSH_MSG_KEXINIT 20
+/*
+ * RFC 4253 message number 21, which switches both directions to the freshly derived
+ * keys. ssh_do_kex() sends it under the old (here: still plaintext) state and then
+ * activates ssh_out, and waits for the client's NEWKEYS before activating ssh_in; the
+ * ordering matters because the client's NEWKEYS is the last packet that can still be
+ * read in the clear.
+ */
+#define SSH_MSG_NEWKEYS 21
+/*
+ * RFC 8731 curve25519-sha256 message number 30, carrying the client's 32-byte X25519
+ * public value Qc. ssh_do_kex() validates that the string is exactly 32 bytes before
+ * handing it to mbedtls_ecp_point_read_binary().
+ */
+#define SSH_MSG_KEX_ECDH_INIT 30
+/*
+ * RFC 8731 message number 31, the server's reply: host key blob, server public value Qs
+ * and the signature over the exchange hash H. Assembled in ssh_do_kex() with three
+ * w_string() calls into ssh_tx_payload.
+ */
+#define SSH_MSG_KEX_ECDH_REPLY 31
+/*
+ * RFC 4253 authentication message number 50. ssh_do_auth() parses user, service and
+ * method from it and then tries publickey (via rp_ssh_auth_key_matches() and
+ * rp_ssh_auth_verify_pubkey()) before falling back to password.
+ */
+#define SSH_MSG_USERAUTH_REQUEST 50
+/*
+ * RFC 4253 message number 51, sent when authentication is not yet complete.
+ * ssh_do_auth() emits it with the remaining-method list "publickey,password" and a
+ * partial-success flag of 0, which is what tells the client it may try the next method.
+ */
+#define SSH_MSG_USERAUTH_FAILURE 51
+/*
+ * RFC 4253 message number 52, sent by ssh_do_auth() as a single-byte payload once
+ * publickey or password authentication succeeds; ssh_session_data() then proceeds to the
+ * channel loop.
+ */
+#define SSH_MSG_USERAUTH_SUCCESS 52
+/*
+ * RFC 4253 message number 60, the publickey probe reply. Sent from ssh_do_auth() when
+ * the request has has_sig == 0 and rp_ssh_auth_key_matches() recognises the key blob,
+ * telling the client it may now sign the session data; the pk_probe flag makes the loop
+ * wait for that signed request instead of failing.
+ */
+#define SSH_MSG_USERAUTH_PK_OK 60
+/*
+ * RFC 4253 connection-level request message number 80 (hostkeys, tcpip-forward and
+ * similar). ssh_session_data() parses it but has nothing to offer, so it answers with
+ * SSH_MSG_REQUEST_FAILURE when the client set want-reply.
+ */
+#define SSH_MSG_GLOBAL_REQUEST 80
+/*
+ * RFC 4253 message number 81, the positive reply to a global request. Defined for
+ * completeness only: this server honours no global request, so it is never sent.
+ */
+#define SSH_MSG_REQUEST_SUCCESS 81
+/*
+ * RFC 4253 message number 82, the negative reply to a global request. This is the only
+ * response ssh_session_data() produces for SSH_MSG_GLOBAL_REQUEST, and only when the
+ * client asked for a reply.
+ */
+#define SSH_MSG_REQUEST_FAILURE 82
+/*
+ * RFC 4253 channel-open message number 90. ssh_session_data() dispatches it to
+ * ssh_channel_open_session(), which accepts only the "session" channel type and records
+ * the client's channel id in ssh_client_channel.
+ */
+#define SSH_MSG_CHANNEL_OPEN 90
+/*
+ * RFC 4253 message number 91, sent by ssh_channel_open_session() with the client's
+ * channel number, server channel 0, a 65536-byte window and SSH_SERVER_CHANNEL_MAX as
+ * the peer packet limit.
+ */
+#define SSH_MSG_CHANNEL_OPEN_CONFIRMATION 91
+/*
+ * RFC 4253 message number 92, the negative channel-open reply. Never sent here: a
+ * channel type other than "session" makes ssh_channel_open_session() return false, which
+ * ends the session rather than reporting a reason code to the client.
+ */
+#define SSH_MSG_CHANNEL_OPEN_FAILURE 92
+/*
+ * RFC 4253 flow-control message number 93. ssh_run_interactive_shell() adds the
+ * requested increment to ssh_remote_window, but nothing in this file consults that
+ * counter before sending, so the window is tracked rather than enforced.
+ */
+#define SSH_MSG_CHANNEL_WINDOW_ADJUST 93
+/*
+ * RFC 4253 message number 94, channel payload. Sent by ssh_send_channel_data() in
+ * 1024-byte chunks; received as keystrokes in ssh_run_interactive_shell() and
+ * deliberately discarded in ssh_session_data() until a channel request has started a
+ * shell or exec.
+ */
+#define SSH_MSG_CHANNEL_DATA 94
+/*
+ * RFC 4253 message number 96, end-of-stream on a channel. ssh_send_eof_close() emits it
+ * before CHANNEL_CLOSE after a command finishes, and ssh_run_interactive_shell() treats
+ * an inbound EOF as the end of the session loop.
+ */
+#define SSH_MSG_CHANNEL_EOF 96
+/*
+ * RFC 4253 message number 97, channel teardown. Sent by ssh_send_eof_close() after EOF,
+ * echoed back at line 1613 when the client closes first, and treated as a return
+ * condition in both ssh_run_interactive_shell() and ssh_session_data().
+ */
+#define SSH_MSG_CHANNEL_CLOSE 97
+/*
+ * RFC 4253 message number 98, a request against an open channel. Received and dispatched
+ * by ssh_channel_request() (pty-req, env, shell, exec, window-change) from
+ * ssh_session_data(), and sent by ssh_send_channel_status() to report exit-status.
+ */
+#define SSH_MSG_CHANNEL_REQUEST 98
+/*
+ * Message number 99, the positive reply to a SSH_MSG_CHANNEL_REQUEST.
+ * ssh_send_channel_reply() emits it when a channel request is accepted: pty-req, shell
+ * and exec in ssh_channel_request(). The message carries only the recipient channel
+ * number, so the client learns that the request succeeded but not what will happen next;
+ * the actual work (starting the interactive shell or running the exec command) is done
+ * afterwards by ssh_session_data() and ssh_run_exec().
+ */
+#define SSH_MSG_CHANNEL_SUCCESS 99
+/*
+ * Message number 100, the negative reply to a SSH_MSG_CHANNEL_REQUEST.
+ * ssh_send_channel_reply() sends it for requests this server deliberately does not
+ * implement (env is rejected explicitly in ssh_channel_request()) and for any
+ * unrecognised request name when want-reply is set. Clients treat it as a per-request
+ * failure rather than a channel error, so the session stays usable.
+ */
+#define SSH_MSG_CHANNEL_FAILURE 100
+
+/* ---- small byte buffer helpers ---- */
+
+/*
+ * Cursor over a received packet payload. p/len describe the buffer and off is the read
+ * position. Every r_* helper bounds-checks against len before advancing, so a malformed
+ * or truncated packet from the network can never cause a read past the end of the
+ * payload; the helpers return false instead.
+ */
+struct reader {
+	const uint8_t *p;
+	size_t len;
+	size_t off;
+};
+
+/*
+ * Fixed-capacity sink for building outgoing packets. Rather than growing or failing, the
+ * w_* helpers latch the overflow flag and stop writing, so a caller can build a packet
+ * speculatively and check w.overflow before handing it to ssh_send_packet().
+ */
+struct writer {
+	uint8_t *p;
+	size_t cap;
+	size_t len;
+	bool overflow;
+};
+
+/*
+ * Reads one byte, returning false if fewer than one byte remains. This is the
+ * bounds-checked primitive every message parser starts with.
+ */
+static bool r_u8(struct reader *r, uint8_t *v)
+{
+	if (r->off + 1 > r->len)
+		return false;
+	*v = r->p[r->off++];
+	return true;
+}
+
+/*
+ * Reads a 4-byte big-endian unsigned value, the encoding used for SSH lengths, channel
+ * ids and window sizes. The shifts are done in uint32_t so no sign extension can occur.
+ */
+static bool r_u32(struct reader *r, uint32_t *v)
+{
+	if (r->off + 4 > r->len)
+		return false;
+	const uint8_t *p = r->p + r->off;
+	*v = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+	    ((uint32_t)p[2] << 8) | p[3];
+	r->off += 4;
+	return true;
+}
+
+/*
+ * Reads an SSH length-prefixed string. The length is validated against the bytes
+ * actually remaining before the offset is advanced, and the returned pointer refers
+ * directly into the caller's packet buffer rather than a copy, which is why the
+ * underlying buffer must outlive every use of the returned pointer.
+ */
+static bool r_string(struct reader *r, const uint8_t **data, uint32_t *len)
+{
+	uint32_t n;
+	if (!r_u32(r, &n) || n > r->len - r->off)
+		return false;
+	*data = r->p + r->off;
+	*len = n;
+	r->off += n;
+	return true;
+}
+
+/*
+ * Advances the cursor by n bytes if they are available. Used to skip the 16-byte cookie
+ * field of KEXINIT.
+ */
+static bool r_skip(struct reader *r, size_t n)
+{
+	if (n > r->len - r->off)
+		return false;
+	r->off += n;
+	return true;
+}
+
+/* Appends one byte, latching overflow instead of writing past cap. */
+static void w_u8(struct writer *w, uint8_t v)
+{
+	if (w->len + 1 > w->cap) {
+		w->overflow = true;
+		return;
+	}
+	w->p[w->len++] = v;
+}
+
+/* Appends a 4-byte big-endian value, the SSH wire encoding for lengths and integers. */
+static void w_u32(struct writer *w, uint32_t v)
+{
+	if (w->len + 4 > w->cap) {
+		w->overflow = true;
+		return;
+	}
+	w->p[w->len++] = (uint8_t)(v >> 24);
+	w->p[w->len++] = (uint8_t)(v >> 16);
+	w->p[w->len++] = (uint8_t)(v >> 8);
+	w->p[w->len++] = (uint8_t)v;
+}
+
+/*
+ * Appends raw bytes with a single capacity check, so a too-large write is rejected
+ * wholesale rather than partially applied.
+ */
+static void w_bytes(struct writer *w, const void *data, size_t n)
+{
+	if (w->len + n > w->cap) {
+		w->overflow = true;
+		return;
+	}
+	memcpy(w->p + w->len, data, n);
+	w->len += n;
+}
+
+/*
+ * Appends an SSH string: 4-byte length followed by the bytes. Used for algorithm names,
+ * key blobs and signatures.
+ */
+static void w_string(struct writer *w, const void *data, size_t n)
+{
+	w_u32(w, (uint32_t)n);
+	w_bytes(w, data, n);
+}
+
+/* Appends a NUL-terminated C string as an SSH string, without the terminator. */
+static void w_cstring(struct writer *w, const char *s)
+{
+	w_string(w, s, strlen(s));
+}
+
+/*
+ * Encodes a magnitude as an SSH mpint: leading zero bytes are stripped, and a 0x00 byte
+ * is prepended when the top bit of the first remaining byte is set so the value is never
+ * read as negative. Used for the RSA exponent and modulus in the host key blob and for
+ * the shared secret K in the exchange hash.
+ */
+static void w_mpint(struct writer *w, const uint8_t *mag, size_t len)
+{
+	while (len > 0 && mag[0] == 0) {
+		mag++;
+		len--;
+	}
+	bool pad = len > 0 && (mag[0] & 0x80) != 0;
+	w_u32(w, (uint32_t)(len + (pad ? 1 : 0)));
+	if (pad)
+		w_u8(w, 0);
+	w_bytes(w, mag, len);
+}
+
+/* ---- stream and crypto state ---- */
+
+/*
+ * Platform hooks implemented elsewhere in the RP2350 machine directory. rp_eth_poll()
+ * drives the CYW43439 Ethernet driver and is called from every blocking loop in this
+ * file; rp_eth_link_up(), rp_eth_dhcp_configured() and the rp_eth_get_* accessors supply
+ * the addressing state used to bind the listener; the rp_vfs_* family backs the
+ * in-kernel shell commands.
+ */
+extern void rp_eth_poll(void);
+extern int rp_eth_link_up(void);
+extern const char *rp_eth_ssid(void);
+extern void rp_eth_get_mac(uint8_t mac[6]);
+extern uint32_t rp_eth_get_ip(void);
+extern uint32_t rp_eth_get_mask(void);
+extern uint32_t rp_eth_get_gateway(void);
+extern uint32_t rp_eth_get_dns(void);
+extern int rp_eth_dhcp_configured(void);
+extern int rp_vfs_read_file(const char *path, char *out, size_t cap);
+extern int rp_vfs_list_dir(const char *path, char *out, size_t cap);
+extern int rp_vfs_write_file(const char *path, const char *data, size_t len);
+extern int rp_vfs_mkdir(const char *path);
+extern int rp_vfs_unlink(const char *path);
+extern int rp_vfs_rename(const char *from, const char *to);
+extern int rp_vfs_df(char *out, size_t cap);
+extern int rp_eth_route_add(uint32_t net, uint32_t mask, uint32_t gw);
+extern int rp_eth_route_del(uint32_t net, uint32_t mask, uint32_t gw);
+extern int rp_dns_resolve(const char *name, char *out, size_t cap);
+/*
+ * TCP buffer sizing globals exported by the network stack; declared here so the socket
+ * options can be tuned from the shell.
+ */
+extern int tcp_sendspace, tcp_recvspace;
+/*
+ * Seeds the authorized-key store from flash; called once at thread start before any
+ * connection is accepted.
+ */
+extern int rp_ssh_auth_seed(void);
+extern int rp_sched_list_threads(char *buf, size_t cap);
+extern uint32_t rp_vm_total_pages(void);
+extern uint32_t rp_vm_free_pages(void);
+extern uint32_t rp_eth_get_lease(void);
+extern int rp_eth_arp_dump(char *out, size_t cap);
+extern int rp_eth_route_dump(char *out, size_t cap);
+extern int rp_eth_stats_dump(char *out, size_t cap);
+extern int rp_eth_ntp_query(char *out, size_t cap);
+extern int rp_console_dmesg(char *out, size_t cap);
+/* USB CDC-ACM statistics used by the shell's status commands. */
+extern void rp_usb_cdc_stats(uint32_t *tx, uint32_t *tx_drop, uint32_t *rx,
+    int *configured);
+extern int rp_vfs_trace_dump(char *out, size_t cap);
+/*
+ * Scheduler and timer counters exported by the machine-dependent layer; the shell reads
+ * them for its diagnostics commands.
+ */
+extern volatile uint32_t rp2350_systick_ticks;
+extern volatile uint32_t rp2350_hardclock_ticks;
+extern volatile uint32_t rp2350_softclock_runs;
+extern volatile uint32_t rp2350_preempts;
+extern volatile uint32_t rp2350_preempt_pending;
+extern int bootverbose;
+extern int hz;
+/*
+ * Authorized-key helpers. rp_ssh_auth_key_matches() answers the publickey probe (has_sig
+ * == 0) in ssh_do_auth(), and rp_ssh_auth_verify_pubkey() verifies the signature over
+ * the session id and the prefix of the userauth request.
+ */
+extern int rp_ssh_auth_key_matches(const uint8_t *keyblob,
+    size_t keyblob_len);
+extern int rp_ssh_auth_verify_pubkey(const uint8_t *keyblob, size_t keyblob_len,
+    const uint8_t *sigblob, size_t sigblob_len,
+    const uint8_t *session_id, size_t session_id_len,
+    const uint8_t *signed_data, size_t signed_data_len);
+
+/*
+ * Per-connection socket state. ssh_so is the live connection socket published to the
+ * transport helpers and cleared by ssh_handle_connection() before soclose();
+ * ssh_listen_so is declared but not referenced anywhere in this file, since
+ * rp_sshd_thread() keeps its listener in the local lso. ssh_in_session records that a
+ * connection is being served; nothing in this file reads it back.
+ */
+static struct socket *ssh_listen_so;
+static struct socket *ssh_so;
+static bool ssh_in_session;
+
+/* mbedTLS platform hooks for the FreeBSD kernel. */
+/*
+ * mbedTLS memory allocation hook. The multiplication overflow test rejects absurd sizes
+ * before they wrap, and the allocation itself uses M_WAITOK|M_ZERO so the returned block
+ * is already zeroed as mbedTLS expects from calloc(). Because M_WAITOK may block, this
+ * hook can sleep, which is acceptable here because the sshd thread is a normal kernel
+ * thread.
+ */
+void *
+rp_mbedtls_calloc(size_t nmemb, size_t size)
+{
+	size_t total = nmemb * size;
+
+	if (nmemb != 0 && total / nmemb != size)
+		return (NULL);
+	return (malloc(total, M_TEMP, M_WAITOK | M_ZERO));
+}
+
+/*
+ * mbedTLS memory release hook; the NULL test is redundant with free() but keeps the hook
+ * safe for optional free callbacks.
+ */
+void
+rp_mbedtls_free(void *ptr)
+{
+	if (ptr != NULL)
+		free(ptr, M_TEMP);
+}
+
+/*
+ * mbedTLS fatal-error hook. There is no process to exit inside the kernel, so a
+ * library-internal failure is reported as a panic with the offending status discarded.
+ */
+void
+rp_mbedtls_exit(int status __unused)
+{
+	panic("mbedtls exit");
+}
+
+/*
+ * mbedTLS wall-clock hook. binuptime() returns seconds plus a 32-bit fraction of a
+ * second; the fraction is scaled by shifting rather than multiplying to avoid 64-bit
+ * overflow, giving a monotonic millisecond clock for the library's own timing.
+ */
+int64_t
+mbedtls_ms_time(void)
+{
+	struct bintime bt;
+
+	binuptime(&bt);
+	return ((int64_t)bt.sec * 1000 +
+	    (int64_t)(((uint64_t)bt.frac * 1000) >> 32));
+}
+
+/*
+ * Millisecond clock used for every transport timeout in this file. The result is
+ * truncated to 32 bits, and all elapsed-time tests elsewhere use unsigned subtraction,
+ * so the comparison stays correct across a wrap of the counter.
+ */
+static inline uint32_t
+ssh_now_ms(void)
+{
+	struct bintime bt;
+
+	binuptime(&bt);
+	return ((uint32_t)((uint64_t)bt.sec * 1000 +
+	    (((uint64_t)(bt.frac >> 32) * 1000) >> 32)));
+}
+
+/*
+ * Non-negative random int derived from arc4random(); the mask clears the sign bit so
+ * callers never see a negative value.
+ */
+static int
+rp_kernel_rand(void)
+{
+	return ((int)(arc4random() & 0x7fffffff));
+}
+
+/*
+ * Provides a rand() entry point for code compiled against the libc interface, forwarding
+ * to the kernel CSPRNG rather than to a linear congruential generator.
+ */
+int
+rand(void)
+{
+	return (rp_kernel_rand());
+}
+
+/*
+ * Flash key-value slots used to persist the generated host key across reboots, so
+ * clients do not see a changed host key on every boot.
+ */
+extern const void *rp_flash_key_ptr(unsigned slot, size_t *lenp);
+extern int rp_flash_key_save(unsigned slot, const void *data, size_t len);
+
+/*
+ * Host key and RNG state, initialised once by ssh_crypto_setup() and read-only
+ * afterwards. ssh_host_key_blob holds the public key in SSH wire format (algorithm name
+ * plus key-specific fields) and is what gets hashed into H and sent in the
+ * KEX_ECDH_REPLY.
+ */
+static mbedtls_ctr_drbg_context ssh_rng;
+static mbedtls_pk_context ssh_host_pk;
+static uint8_t ssh_host_key_blob[512];
+static size_t ssh_host_key_blob_len;
+static bool ssh_crypto_ready;
+/*
+ * Distinguishes the two host key families the server can present, which selects both the
+ * algorithm advertised in KEXINIT and the signature path taken in ssh_do_kex().
+ */
+enum ssh_hostkey_type {
+	SSH_HOSTKEY_NONE = 0,
+	SSH_HOSTKEY_RSA,
+	SSH_HOSTKEY_ECDSA,
+};
+static enum ssh_hostkey_type ssh_host_key_type;
+
+/*
+ * Per-direction cipher state. SSH uses independent keys for each direction, hence the
+ * separate ssh_in and ssh_out instances. The aes context holds the AES-128 key, ctr is
+ * the 16-byte nonce block, stream is the partial keystream buffer, nc_off is how much of
+ * that block has been consumed, mac_key is the 32-byte HMAC-SHA256 key and seq is the
+ * packet sequence number that is fed into every MAC.
+ */
+struct ssh_crypto_ctx {
+	bool active;
+	mbedtls_aes_context aes;
+	uint8_t ctr[16];
+	uint8_t stream[16];
+	size_t nc_off;
+	uint8_t mac_key[32];
+	uint32_t seq;
+};
+static struct ssh_crypto_ctx ssh_in, ssh_out;
+
+/*
+ * Handshake results: the exchange hash H, the session id (the first H, reused for
+ * subsequent reconnects on the same connection), and K encoded as an mpint for the key
+ * derivation input.
+ */
+static uint8_t ssh_session_id[32];
+static uint8_t ssh_exchange_hash[32];
+static uint8_t ssh_k_mpint[64];
+static size_t ssh_k_mpint_len;
+
+/*
+ * Sizes of the fixed SSH session buffers. The transmit wire buffer carries the packet
+ * plus the 5-byte framing, the MAC and AES block padding; the receive packet buffer
+ * carries the header, body and MAC.
+ */
+#define SSH_V_C_SIZE 256
+/*
+ * Size of the buffer holding the client's SSH_MSG_KEXINIT payload (ssh_i_c). 2048 bytes
+ * is generous for a KEXINIT, which is normally a few hundred bytes of comma-separated
+ * algorithm lists, but it leaves room for clients that advertise long extension lists.
+ * ssh_do_kex() copies at most this many bytes and rejects anything larger, and the
+ * buffer contents are hashed verbatim into the exchange hash H, so they must remain
+ * byte-identical to what arrived on the wire.
+ */
+#define SSH_I_C_SIZE 2048
+/*
+ * Size of the buffer holding the server's own SSH_MSG_KEXINIT payload (ssh_i_s). The
+ * server advertises exactly one algorithm per category, so the message is small and 512
+ * bytes is ample. ssh_do_kex() refuses to build the message if it would not fit, and the
+ * buffer is hashed into H exactly as transmitted.
+ */
+#define SSH_I_S_SIZE 512
+/*
+ * Alias for SSH_PKT_MAX: the capacity of the payload buffer used to assemble an outgoing
+ * SSH binary packet before ssh_send_packet() adds the length prefix, padding and MAC.
+ * Every send helper initialises a struct writer with this capacity, so a writer overflow
+ * means the message genuinely cannot be sent rather than that the buffer was too small
+ * for a legal packet.
+ */
+#define SSH_TX_PAYLOAD_SIZE SSH_PKT_MAX
+/*
+ * Wire-space budget for one outbound packet: SSH_PKT_MAX of payload plus 128 bytes of
+ * slack. The slack covers the 4-byte length field, the 1-byte padding length, up to 15
+ * bytes of block-aligned padding and the 32-byte HMAC-SHA256 tag. ssh_send_packet()
+ * checks plain_len + 32 against this before writing anything into ssh_tx_wire, so the
+ * in-place encryption can never run past the end of the buffer.
+ */
+#define SSH_TX_WIRE_SIZE (SSH_PKT_MAX + 128)
+/*
+ * Receive staging buffer for one inbound packet: the 4-byte length prefix plus
+ * SSH_PKT_MAX bytes of encrypted body. ssh_recv_packet() copies the header into the
+ * first four bytes, reads the ciphertext into ssh_rx_pkt + 4 and decrypts in place, so
+ * the whole ciphertext must be resident before the MAC can be verified over it.
+ */
+#define SSH_RX_PKT_SIZE (SSH_PKT_MAX + 128)
+/*
+ * Capacity of ssh_rx_payload, the decrypted and de-padded message buffer handed to the
+ * protocol handlers. It equals SSH_PKT_MAX because ssh_recv_packet() strips the padding
+ * length byte and the padding itself before copying, so callers only ever see the bare
+ * SSH binary packet payload.
+ */
+#define SSH_RX_PAYLOAD_SIZE SSH_PKT_MAX
+/*
+ * Maximum length of one line typed into the interactive shell. The line buffer
+ * ssh_bufs->shell_line is this many bytes and the input loop in
+ * ssh_run_interactive_shell() keeps one byte in reserve (line_len < SSH_SHELL_LINE_MAX -
+ * 1) so the terminating NUL always fits; further input is dropped rather than
+ * overflowing the buffer.
+ */
+#define SSH_SHELL_LINE_MAX 256
+
+/*
+ * All of the multi-kilobyte session buffers are grouped into one heap block allocated
+ * per connection and freed at the end, so the idle kernel and the boot self-tests keep
+ * their free pages. The block is only valid between the malloc in
+ * ssh_handle_connection() and the free at its end.
+ */
+/* Large SSH session buffers live on the heap, only while a connection is
+ * active, so boot/self-tests keep their free VM pages. */
+/*
+ * Heap-resident block holding every large per-connection buffer: the two version
+ * strings, both KEXINIT payloads, the transmit payload and wire buffer, the receive
+ * packet and payload, the exec and shell output buffers, the shell line accumulator and
+ * the rp_shell_ctx from shell.h. It is allocated with malloc(M_TEMP, M_WAITOK | M_ZERO)
+ * at the top of ssh_handle_connection() and freed again on the way out, so the zeroing
+ * guarantees clean buffers and the boot and self-test paths keep their free VM pages.
+ * Only one connection is served at a time (ssh_in_session), and the ssh_v_c, ssh_i_c,
+ * ssh_i_s, ssh_tx_payload, ssh_tx_wire, ssh_rx_pkt and ssh_rx_payload macros below alias
+ * these members so the rest of the file can be written as if they were static arrays.
+ * Because the pointers are dereferenced everywhere, ssh_bufs must be non-NULL for the
+ * whole lifetime of a session.
+ */
+struct ssh_dyn {
+	uint8_t v_c[SSH_V_C_SIZE];
+	uint8_t i_c[SSH_I_C_SIZE];
+	uint8_t i_s[SSH_I_S_SIZE];
+	uint8_t tx_payload[SSH_TX_PAYLOAD_SIZE];
+	uint8_t tx_wire[SSH_TX_WIRE_SIZE];
+	uint8_t rx_pkt[SSH_RX_PKT_SIZE];
+	uint8_t rx_payload[SSH_RX_PAYLOAD_SIZE];
+	char exec_out[SSH_OUT_MAX];
+	char shell_out[SSH_OUT_MAX];
+	char shell_line[SSH_SHELL_LINE_MAX];
+	char shell_tmp[SSH_OUT_MAX];
+	struct rp_shell_ctx shell_ctx;
+};
+static struct ssh_dyn *ssh_bufs;
+/*
+ * Accessor macros that preserve the original ssh_* names against the heap block. Every
+ * expansion dereferences ssh_bufs, so these are only usable while a connection is
+ * active.
+ */
+#define ssh_v_c (ssh_bufs->v_c)
+/*
+ * Accessor for the client KEXINIT payload stored in the per-connection heap block.
+ * Expanding to ssh_bufs->i_c keeps call sites readable while making it explicit that the
+ * storage only exists while a connection is being served: ssh_bufs is allocated in
+ * ssh_handle_connection() and freed again before the accept loop continues, so any use
+ * outside a session would dereference NULL.
+ */
+#define ssh_i_c (ssh_bufs->i_c)
+/*
+ * Accessor for the server KEXINIT payload. ssh_do_kex() builds the message into
+ * ssh_tx_payload, copies it here and records the length in ssh_i_s_len; the copy is what
+ * gets hashed into the exchange hash H, so it must stay identical to the bytes actually
+ * transmitted.
+ */
+#define ssh_i_s (ssh_bufs->i_s)
+/*
+ * Accessor for the outgoing packet payload buffer. Nearly every send helper
+ * (ssh_send_channel_data(), ssh_send_channel_reply(), ssh_send_channel_status(),
+ * ssh_send_eof_close(), ssh_do_kex(), ssh_do_auth()) initialises a struct writer over
+ * it, so it is a single shared scratch area and must not be used re-entrantly.
+ */
+#define ssh_tx_payload (ssh_bufs->tx_payload)
+/*
+ * Accessor for the full outbound wire image: length prefix, payload, padding, MAC and
+ * then the ciphertext. ssh_send_packet() builds the plaintext here, computes the HMAC
+ * over it, encrypts it in place and hands the result to ssh_tcp_send_raw().
+ */
+#define ssh_tx_wire (ssh_bufs->tx_wire)
+/*
+ * Accessor for the inbound packet staging area. ssh_recv_packet() writes the 4-byte
+ * length header at offset 0, reads the ciphertext into ssh_rx_pkt + 4, decrypts it in
+ * place and computes the HMAC over ssh_rx_pkt[0 .. 4+pkt_len) so the MAC covers the
+ * header exactly as it arrived on the wire.
+ */
+#define ssh_rx_pkt (ssh_bufs->rx_pkt)
+/*
+ * Accessor for the decrypted payload buffer passed to ssh_recv_packet() by every
+ * protocol handler. The caller supplies the length pointer that is filled in, and the
+ * first byte of the result is the SSH message number used for dispatch.
+ */
+#define ssh_rx_payload (ssh_bufs->rx_payload)
+
+/*
+ * Current lengths of the version strings and KEXINIT packets that must be hashed into H;
+ * ssh_v_s includes its NUL terminator in the array, which is why callers pass
+ * sizeof(ssh_v_s) - 1.
+ */
+static size_t ssh_v_c_len;
+static const char ssh_v_s[] = SSH_SERVER_VERSION;
+static size_t ssh_i_c_len;
+static size_t ssh_i_s_len;
+
+extern int rp2350_trng_bytes(void *buf, size_t len);
+
+/*
+ * CTR_DRBG entropy callback. It prefers the RP2350 hardware TRNG via rp2350_trng_bytes()
+ * and falls back to arc4random() if the TRNG call fails. It always returns 0 because
+ * reporting failure would abort the entire handshake, and the fallback still produces
+ * usable entropy.
+ */
+static int rng_entropy(void *ctx, unsigned char *out, size_t len)
+{
+	(void)ctx;
+	if (rp2350_trng_bytes(out, len) == 0)
+		return (0);
+	for (size_t i = 0; i < len; i++)
+		out[i] = (unsigned char)(arc4random() & 0xff);
+	return (0);
+}
+
+/*
+ * One-time host key and RNG initialisation, called from rp_sshd_thread() before the
+ * listening socket is created. It seeds the CTR_DRBG from the TRNG, then either parses a
+ * previously persisted key from flash slot 1 or generates a fresh ECDSA P-256 key and
+ * writes it back to flash. Finally it serialises the public key into ssh_host_key_blob
+ * in SSH wire format and sets ssh_crypto_ready. Every failure path returns -1 and leaves
+ * ssh_crypto_ready false, which makes rp_sshd_thread() give up rather than accept
+ * connections it cannot authenticate.
+ */
+static int ssh_crypto_setup(void)
+{
+	unsigned char pers[] = "pico2bsd-ssh";
+	mbedtls_ctr_drbg_init(&ssh_rng);
+	int ret = mbedtls_ctr_drbg_seed(&ssh_rng, rng_entropy, NULL, pers,
+	    sizeof(pers) - 1);
+	if (ret != 0)
+		return -1;
+
+	mbedtls_pk_init(&ssh_host_pk);
+	/*
+	 * Flash-persisted key path. rp_flash_key_ptr() returns the DER bytes stored in slot
+	 * 1; if parsing fails the partially initialised pk context is freed and
+	 * re-initialised so the generation path below starts from a clean state. A corrupt
+	 * or absent key is therefore not fatal.
+	 */
+	{
+		size_t keylen = 0;
+		const void *fkey = rp_flash_key_ptr(1, &keylen);
+
+		ret = -1;
+		if (fkey != NULL && keylen != 0) {
+			ret = mbedtls_pk_parse_key(&ssh_host_pk, fkey, keylen,
+			    NULL, 0, NULL, NULL);
+			if (ret == 0)
+				printf("rp2350: sshd: using flash-persisted host key\n");
+			else {
+				printf("rp2350: sshd: flash host key invalid "
+				    "(-0x%x), generating new key\n", (unsigned)-ret);
+				mbedtls_pk_free(&ssh_host_pk);
+				mbedtls_pk_init(&ssh_host_pk);
+			}
+		}
+		/*
+		 * Key generation path. A P-256 keypair is created from the CTR_DRBG, encoded to
+		 * DER in a temporary M_TEMP buffer and saved to flash slot 1. A failed flash
+		 * save is reported but not treated as an error, because the in-memory key is
+		 * still usable for this boot.
+		 */
+		if (ret != 0) {
+			/*
+			 * Host key generation path, taken when no usable flash-persisted key was
+			 * found (ret is still non-zero after the rp_flash_key_ptr(1, ...) attempt
+			 * above). mbedtls_pk_setup() allocates a generic EC mbedtls_pk_context via
+			 * mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY), and mbedtls_ecp_gen_key()
+			 * then creates a fresh P-256 (MBEDTLS_ECP_DP_SECP256R1) keypair using the
+			 * CTR-DRBG seeded from the RP2350 TRNG. The DER private key is written into
+			 * a temporary 1024-byte M_TEMP allocation and persisted with
+			 * rp_flash_key_save() in freebsd/sys/arm/rp2350/rp_flash.c so the host key
+			 * survives a reboot; a failed flash save is only reported, not fatal,
+			 * because the in-memory key still works for this boot. The DER buffer is
+			 * deliberately oversized because mbedtls_pk_write_key_der() returns a
+			 * negative error code on failure and writes right-aligned into the buffer,
+			 * which is why the saved pointer is adjusted by der + 1024 - dlen.
+			 */
+			ret = mbedtls_pk_setup(&ssh_host_pk,
+			    mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
+			if (ret == 0)
+				ret = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1,
+				    mbedtls_pk_ec(ssh_host_pk),
+				    mbedtls_ctr_drbg_random, &ssh_rng);
+			if (ret == 0) {
+				uint8_t *der = malloc(1024, M_TEMP,
+				    M_WAITOK | M_ZERO);
+				if (der == NULL) {
+					printf("rp2350: sshd: host key DER "
+					    "buffer allocation failed\n");
+					return -1;
+				}
+				int dlen = mbedtls_pk_write_key_der(
+				    &ssh_host_pk, der, 1024);
+				if (dlen > 0) {
+					uint8_t *p = der + 1024 - dlen;
+					int saved = rp_flash_key_save(1, p,
+					    (size_t)dlen);
+
+					if (saved == 0)
+						printf("rp2350: sshd: generated "
+						    "ECDSA P-256 host key "
+						    "(%d bytes), saved to flash\n",
+						    dlen);
+					else
+						printf("rp2350: sshd: generated "
+						    "host key (%d bytes), flash "
+						    "save failed (%d)\n",
+						    dlen, saved);
+				} else {
+					printf("rp2350: sshd: host key DER "
+					    "encode failed -0x%x\n",
+					    (unsigned)-dlen);
+				}
+				free(der, M_TEMP);
+			}
+			if (ret != 0) {
+				printf("rp2350: sshd: host key generation "
+				    "failed -0x%x\n", (unsigned)-ret);
+				return -1;
+			}
+		}
+	}
+	if (ret != 0)
+		return -1;
+	/*
+	 * Serialises the public key into the SSH wire format that clients display and that
+	 * is hashed into H. The RSA branch exports N and E and writes them as mpints; the
+	 * ECDSA branch exports the public point Q and writes it uncompressed.
+	 */
+	struct writer w = { .p = ssh_host_key_blob,
+	    .cap = sizeof(ssh_host_key_blob) };
+	/*
+	 * Serialise the host key into the SSH key blob that the client caches and that is
+	 * hashed into the exchange hash H. The blob is a sequence of length-prefixed
+	 * strings: the algorithm name followed by algorithm-specific fields. For RSA the
+	 * public exponent e and modulus n are exported as mpints via mbedtls_rsa_export();
+	 * ssh_host_key_type records which branch ran so parse_kexinit() and the signing code
+	 * in ssh_do_kex() choose the matching algorithm name. Every failure path returns -1
+	 * without setting ssh_crypto_ready, which makes rp_sshd_thread() give up on the
+	 * listener instead of accepting connections with an unusable host key.
+	 */
+	mbedtls_pk_type_t kt = mbedtls_pk_get_type(&ssh_host_pk);
+	if (kt == MBEDTLS_PK_RSA) {
+		mbedtls_rsa_context *rsa = mbedtls_pk_rsa(ssh_host_pk);
+		mbedtls_mpi N, E;
+		mbedtls_mpi_init(&N);
+		mbedtls_mpi_init(&E);
+		ret = mbedtls_rsa_export(rsa, &N, NULL, NULL, NULL, &E);
+		if (ret != 0) {
+			mbedtls_mpi_free(&N);
+			mbedtls_mpi_free(&E);
+			return -1;
+		}
+		static uint8_t nbuf[300], ebuf[16];
+		size_t nlen = mbedtls_mpi_size(&N);
+		size_t elen = mbedtls_mpi_size(&E);
+		if (nlen > sizeof(nbuf) || elen > sizeof(ebuf)) {
+			mbedtls_mpi_free(&N);
+			mbedtls_mpi_free(&E);
+			return -1;
+		}
+		mbedtls_mpi_write_binary(&N, nbuf, nlen);
+		mbedtls_mpi_write_binary(&E, ebuf, elen);
+		mbedtls_mpi_free(&N);
+		mbedtls_mpi_free(&E);
+		w_cstring(&w, "ssh-rsa");
+		w_mpint(&w, ebuf, elen);
+		w_mpint(&w, nbuf, nlen);
+		ssh_host_key_type = SSH_HOSTKEY_RSA;
+	/*
+	 * ECDSA branch of the blob encoder. mbedtls_pk_ec() reinterprets the generic
+	 * mbedtls_pk_context as an mbedtls_ecp_keypair, and mbedtls_ecp_export() copies out
+	 * the curve group, the private scalar d (unused here but required by the API) and
+	 * the public point Q. The code insists on MBEDTLS_ECP_DP_SECP256R1 and on an exactly
+	 * 65-byte uncompressed point encoding, because the ecdsa-sha2-nistp256 key blob is
+	 * defined in terms of that fixed-size Q. All three mbedTLS objects are freed on both
+	 * the success and the failure path, so no MPI or point storage leaks even when the
+	 * export fails.
+	 */
+	} else if (kt == MBEDTLS_PK_ECKEY || kt == MBEDTLS_PK_ECDSA) {
+		const mbedtls_ecp_keypair *kp = mbedtls_pk_ec(ssh_host_pk);
+		mbedtls_ecp_group grp;
+		mbedtls_mpi d;
+		mbedtls_ecp_point Q;
+		uint8_t q[65];
+		size_t qlen = 0;
+
+		mbedtls_ecp_group_init(&grp);
+		mbedtls_mpi_init(&d);
+		mbedtls_ecp_point_init(&Q);
+		if (kp == NULL ||
+		    mbedtls_ecp_export(kp, &grp, &d, &Q) != 0 ||
+		    grp.id != MBEDTLS_ECP_DP_SECP256R1 ||
+		    mbedtls_ecp_point_write_binary(&grp, &Q,
+		    MBEDTLS_ECP_PF_UNCOMPRESSED, &qlen, q, sizeof(q)) != 0 ||
+		    qlen != sizeof(q)) {
+			mbedtls_ecp_group_free(&grp);
+			mbedtls_mpi_free(&d);
+			mbedtls_ecp_point_free(&Q);
+			return -1;
+		}
+		mbedtls_ecp_group_free(&grp);
+		mbedtls_mpi_free(&d);
+		mbedtls_ecp_point_free(&Q);
+		w_cstring(&w, "ecdsa-sha2-nistp256");
+		w_cstring(&w, "nistp256");
+		w_string(&w, q, qlen);
+		ssh_host_key_type = SSH_HOSTKEY_ECDSA;
+	} else {
+		return -1;
+	}
+	/*
+	 * The 512-byte blob buffer is fixed, so an oversized key is rejected here rather
+	 * than truncated; only after a successful encode are ssh_host_key_blob_len and
+	 * ssh_crypto_ready published.
+	 */
+	if (w.overflow)
+		return -1;
+	ssh_host_key_blob_len = w.len;
+	ssh_crypto_ready = true;
+	nlog("sshd: crypto init ok (host key %u bytes)", (unsigned)ssh_host_key_blob_len);
+	return 0;
+}
+
+/*
+ * Installs a new set of keys into one direction. The sequence number is deliberately
+ * preserved across the call because SSH sequence numbers continue across NEWKEYS rather
+ * than restarting, and the rest of the context is zeroed before the AES key, IV and MAC
+ * key are copied in.
+ */
+static void crypto_init(struct ssh_crypto_ctx *c, const uint8_t *key,
+    const uint8_t *iv, const uint8_t *mac)
+{
+	uint32_t seq = c->seq; /* SSH sequence numbers continue across NEWKEYS */
+	memset(c, 0, sizeof(*c));
+	mbedtls_aes_init(&c->aes);
+	mbedtls_aes_setkey_enc(&c->aes, key, 128);
+	memcpy(c->ctr, iv, 16);
+	memcpy(c->mac_key, mac, 32);
+	c->active = true;
+	c->seq = seq;
+}
+
+/*
+ * Applies the AES-CTR keystream in place. The same function serves both directions and
+ * both encryption and decryption, since CTR is symmetric; nc_off and stream carry the
+ * partial-block state between calls.
+ */
+static void crypto_ctr(struct ssh_crypto_ctx *c, uint8_t *data, size_t len)
+{
+	mbedtls_aes_crypt_ctr(&c->aes, len, &c->nc_off, c->ctr, c->stream,
+	    data, data);
+}
+
+/* ---- FreeBSD socket transport ---- */
+
+/*
+ * Pushes raw bytes to the peer with sosend() in non-blocking mode. Because there is no
+ * interrupt-driven TX completion path here, each retry first calls rp_eth_poll() to run
+ * the Ethernet driver's transmit machinery, then yields to other kernel threads with
+ * kern_yield(PRI_USER) and waits 100 microseconds. The loop gives up after five seconds,
+ * on any error other than EWOULDBLOCK/EAGAIN, or if ssh_so has been cleared, so a dead
+ * peer cannot wedge the sshd thread indefinitely. Partial sends are handled by advancing
+ * data and len by the amount reported in uio_resid.
+ */
+static void
+ssh_tcp_send_raw(const uint8_t *data, size_t len)
+{
+	uint32_t start = ssh_now_ms();
+
+	while (len > 0 && ssh_so != NULL) {
+		struct uio uio;
+		struct iovec iov;
+		int error;
+
+		iov.iov_base = (void *)(uintptr_t)data;
+		iov.iov_len = len;
+		bzero(&uio, sizeof(uio));
+		uio.uio_iov = &iov;
+		uio.uio_iovcnt = 1;
+		uio.uio_resid = (ssize_t)len;
+		uio.uio_rw = UIO_WRITE;
+		uio.uio_segflg = UIO_SYSSPACE;
+		uio.uio_td = curthread;
+		error = sosend(ssh_so, NULL, &uio, NULL, NULL,
+		    MSG_DONTWAIT, curthread);
+		if (error == 0) {
+			size_t sent = len - (size_t)uio.uio_resid;
+			if (sent == 0)
+				return;
+			data += sent;
+			len -= sent;
+			continue;
+		}
+		if (error != EWOULDBLOCK && error != EAGAIN)
+			return;
+		if ((uint32_t)(ssh_now_ms() - start) > 5000)
+			return;
+		rp_eth_poll();
+		kern_yield(PRI_USER);
+		DELAY(100);
+	}
+}
+
+/*
+ * Best-effort drain of the socket send buffer before the connection is torn down, so the
+ * last channel data is not discarded by soclose(). It samples sbused() under
+ * SOCKBUF_LOCK and stops when the buffer empties, when the peer has already shut down
+ * (SBS_CANTRCVMORE), or after 100 milliseconds.
+ */
+static void
+ssh_tcp_flush(void)
+{
+	uint32_t start = ssh_now_ms();
+
+	while (ssh_so != NULL) {
+		u_long cc;
+
+		SOCKBUF_LOCK(&ssh_so->so_snd);
+		cc = sbused(&ssh_so->so_snd);
+		SOCKBUF_UNLOCK(&ssh_so->so_snd);
+		if (cc == 0)
+			break;
+		if ((ssh_so->so_rcv.sb_state & SBS_CANTRCVMORE) != 0)
+			break;
+		if ((uint32_t)(ssh_now_ms() - start) > 100)
+			break;
+		rp_eth_poll();
+		DELAY(100);
+	}
+}
+
+/*
+ * Fills out with exactly len bytes from the connection socket. soreceive() is called
+ * with MSG_DONTWAIT so the sshd thread never blocks inside the socket layer;
+ * EWOULDBLOCK, EAGAIN and EINTR simply retry after rp_eth_poll() has drained the
+ * Ethernet RX ring into the socket buffer. timeout_ms bounds the whole call and the
+ * elapsed-time test uses unsigned subtraction so it survives a counter wrap. A
+ * zero-length read is treated as peer close and returns false.
+ */
+static bool
+ssh_read_exact(uint8_t *out, size_t len, uint32_t timeout_ms)
+{
+	uint32_t start = ssh_now_ms();
+	size_t got = 0;
+
+	while (got < len && ssh_so != NULL) {
+		struct uio uio;
+		struct iovec iov;
+		int flags = MSG_DONTWAIT;
+		int error;
+
+		iov.iov_base = out + got;
+		iov.iov_len = len - got;
+		bzero(&uio, sizeof(uio));
+		uio.uio_iov = &iov;
+		uio.uio_iovcnt = 1;
+		uio.uio_resid = (ssize_t)(len - got);
+		uio.uio_rw = UIO_READ;
+		uio.uio_segflg = UIO_SYSSPACE;
+		uio.uio_td = curthread;
+		error = soreceive(ssh_so, NULL, &uio, NULL, NULL, &flags);
+		if (error == 0) {
+			size_t n = (len - got) - (size_t)uio.uio_resid;
+			if (n == 0)
+				return (false);
+			got += n;
+			if (got == len)
+				return (true);
+			continue;
+		}
+		if (error != EWOULDBLOCK && error != EAGAIN &&
+		    error != EINTR)
+			return (false);
+		if ((uint32_t)(ssh_now_ms() - start) > timeout_ms)
+			return (false);
+		rp_eth_poll();
+		kern_yield(PRI_USER);
+		DELAY(100);
+	}
+	return (got == len);
+}
+
+/* ---- packet layer ---- */
+
+/*
+ * Builds and transmits one RFC 4253 binary packet. The framing is a 4-byte length, a
+ * 1-byte padding length, the payload, random padding and then the MAC; once ssh_out is
+ * active the entire record including the length field is encrypted with the CTR
+ * keystream. The padding block size is 8 before NEWKEYS and 16 afterwards, matching the
+ * AES block size, and pad is forced to at least 4 bytes so the receiver can distinguish
+ * padding from payload. The HMAC covers the sequence number plus the plaintext packet,
+ * computed before encryption, which is what makes truncation and reordering detectable.
+ * ssh_out.seq is incremented only after the bytes have been handed to the transport.
+ */
+static bool ssh_send_packet(const uint8_t *payload, size_t len)
+{
+	if (ssh_so == NULL || len > SSH_PKT_MAX - 64)
+		return false;
+	size_t block = ssh_out.active ? 16 : 8;
+	size_t overhead = 5; /* length + padding_length */
+	size_t pad = block - ((overhead + len) % block);
+	if (pad < 4)
+		pad += block;
+	size_t pkt_len = 1 + len + pad;
+	size_t plain_len = 4 + pkt_len;
+	if (plain_len + 32 > SSH_TX_WIRE_SIZE)
+		return false;
+
+	uint8_t *plain = ssh_tx_wire;
+	plain[0] = (uint8_t)(pkt_len >> 24);
+	plain[1] = (uint8_t)(pkt_len >> 16);
+	plain[2] = (uint8_t)(pkt_len >> 8);
+	plain[3] = (uint8_t)pkt_len;
+	plain[4] = (uint8_t)pad;
+	memcpy(plain + 5, payload, len);
+	for (size_t i = 0; i < pad; i++)
+		plain[5 + len + i] = (uint8_t)(arc4random() & 0xff);
+
+	uint8_t mac[32];
+	size_t mac_len = 0;
+	/*
+	 * Authenticated path: build the HMAC over the big-endian sequence number and the
+	 * plaintext record, then encrypt the record in place. The nested ssh_out.active test
+	 * is redundant with the enclosing one but harmless.
+	 */
+	if (ssh_out.active) {
+		uint8_t seq_be[4] = {
+			(uint8_t)(ssh_out.seq >> 24),
+			(uint8_t)(ssh_out.seq >> 16),
+			(uint8_t)(ssh_out.seq >> 8),
+			(uint8_t)(ssh_out.seq),
+		};
+		mbedtls_md_context_t hmac;
+		mbedtls_md_init(&hmac);
+		const mbedtls_md_info_t *md =
+		    mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+		mbedtls_md_setup(&hmac, md, 1);
+		mbedtls_md_hmac_starts(&hmac, ssh_out.mac_key, 32);
+		mbedtls_md_hmac_update(&hmac, seq_be, 4);
+		mbedtls_md_hmac_update(&hmac, plain, plain_len);
+		mbedtls_md_hmac_finish(&hmac, mac);
+		mbedtls_md_free(&hmac);
+		mac_len = 32;
+		if (ssh_out.active)
+			crypto_ctr(&ssh_out, plain, plain_len);
+	}
+	uint8_t *wire = plain;
+	size_t wire_len = plain_len;
+	if (mac_len > 0) {
+		memcpy(wire + plain_len, mac, mac_len);
+		wire_len += mac_len;
+	}
+	ssh_tcp_send_raw(wire, wire_len);
+	ssh_out.seq++;
+	return true;
+}
+
+/*
+ * Inverse of ssh_send_packet(). The 4-byte header is decrypted first because the length
+ * field itself is part of the encrypted region in CTR mode; pkt_len is range-checked
+ * before anything is copied into ssh_rx_pkt. When ssh_in is active the body and the
+ * 32-byte MAC are read and the MAC is recomputed over the sequence number plus the
+ * received plaintext record; the comparison accumulates the XOR of all 32 bytes so it
+ * does not branch on the first mismatching byte. Padding is stripped last and the
+ * payload length is returned through payload_len. The local start is only kept for the
+ * nlog() diagnostics and is deliberately unused, since the real timeouts are passed down
+ * to ssh_read_exact().
+ */
+static bool ssh_recv_packet(uint8_t *payload, size_t *payload_len,
+    uint32_t timeout_ms)
+{
+	uint32_t start = ssh_now_ms();
+	uint8_t hdr[4];
+	/*
+	 * Read the 4-byte big-endian packet length prefix. This is the only part of the
+	 * header that can be read before the cipher state is known, because after NEWKEYS
+	 * the length field is itself encrypted; crypto_ctr() below turns it into the
+	 * plaintext length. The timeout is supplied by the caller, so a silent peer
+	 * eventually returns false instead of wedging the sshd thread.
+	 */
+	if (!ssh_read_exact(hdr, 4, timeout_ms)) {
+		nlog("sshd: recv hdr timeout active=%d", (int)ssh_in.active);
+		return false;
+	}
+	if (ssh_in.active)
+		crypto_ctr(&ssh_in, hdr, 4);
+	uint32_t pkt_len = ((uint32_t)hdr[0] << 24) |
+	    ((uint32_t)hdr[1] << 16) | ((uint32_t)hdr[2] << 8) | hdr[3];
+	if (pkt_len < 2 || pkt_len > SSH_PKT_MAX - 16) {
+		nlog("sshd: recv bad pkt_len %u active=%d", (unsigned)pkt_len, (int)ssh_in.active);
+		return false;
+	}
+	uint8_t *body = ssh_rx_pkt + 4;
+	memcpy(ssh_rx_pkt, hdr, 4);
+	uint8_t mac[32];
+	/*
+	 * Authenticated receive path. After NEWKEYS the body and a 32-byte HMAC-SHA256 tag
+	 * follow the ciphertext; both are read and the body is decrypted in place before the
+	 * MAC is computed over the sequence number plus the still-encrypted header and body,
+	 * which is what RFC 4253 requires. The comparison accumulates the XOR of every tag
+	 * byte into diff and only then tests it, avoiding an early-exit branch whose timing
+	 * would leak how many bytes matched.
+	 */
+	if (ssh_in.active) {
+		if (!ssh_read_exact(body, pkt_len, timeout_ms))
+			return false;
+		if (!ssh_read_exact(mac, 32, timeout_ms))
+			return false;
+		crypto_ctr(&ssh_in, body, pkt_len);
+		uint8_t seq_be[4] = {
+			(uint8_t)(ssh_in.seq >> 24),
+			(uint8_t)(ssh_in.seq >> 16),
+			(uint8_t)(ssh_in.seq >> 8),
+			(uint8_t)(ssh_in.seq),
+		};
+		uint8_t want[32];
+		mbedtls_md_context_t hmac;
+		mbedtls_md_init(&hmac);
+		const mbedtls_md_info_t *md =
+		    mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+		mbedtls_md_setup(&hmac, md, 1);
+		mbedtls_md_hmac_starts(&hmac, ssh_in.mac_key, 32);
+		mbedtls_md_hmac_update(&hmac, seq_be, 4);
+		mbedtls_md_hmac_update(&hmac, ssh_rx_pkt, 4 + pkt_len);
+		mbedtls_md_hmac_finish(&hmac, want);
+		mbedtls_md_free(&hmac);
+		uint8_t diff = 0;
+		for (int i = 0; i < 32; i++)
+			diff |= (uint8_t)(want[i] ^ mac[i]);
+		if (diff != 0) {
+			nlog("sshd: MAC mismatch seq=%u len=%u", (unsigned)ssh_in.seq, (unsigned)pkt_len);
+			return false;
+		}
+	} else {
+		if (!ssh_read_exact(body, pkt_len, timeout_ms))
+			return false;
+	}
+	ssh_in.seq++;
+	/*
+	 * Strip the padding. body[0] is the padding length, so the real payload is pkt_len -
+	 * 1 - pad_len bytes starting at body + 1. The two bounds checks reject a padding
+	 * length that would run past the packet and a payload larger than SSH_PKT_MAX;
+	 * neither can happen for a well-formed peer, but neither may be trusted from the
+	 * network.
+	 */
+	uint8_t pad_len = body[0];
+	if ((size_t)pad_len + 1 > pkt_len)
+		return false;
+	size_t len = pkt_len - 1 - pad_len;
+	if (len > SSH_PKT_MAX - 1)
+		return false;
+	memcpy(payload, body + 1, len);
+	*payload_len = len;
+	(void)start;
+	return true;
+}
+
+/* ---- handshake ---- */
+
+/*
+ * Feeds an SSH string into the SHA-256 context in the RFC 4253 form: 4-byte length
+ * followed by the bytes, without the length prefix being stored separately.
+ */
+static void hash_string(mbedtls_sha256_context *sha, const void *data,
+    size_t len)
+{
+	uint8_t l[4] = {
+		(uint8_t)(len >> 24), (uint8_t)(len >> 16),
+		(uint8_t)(len >> 8), (uint8_t)len,
+	};
+	mbedtls_sha256_update(sha, l, 4);
+	mbedtls_sha256_update(sha, data, len);
+}
+
+/*
+ * Feeds an mpint into the hash using the same normalisation as w_mpint(): strip leading
+ * zeros and prepend a zero byte when the high bit is set. RFC 4253 requires K in the
+ * exchange hash to be encoded this way, so the two functions must agree exactly or the
+ * client and server will compute different H values.
+ */
+static void hash_mpint(mbedtls_sha256_context *sha, const uint8_t *mag,
+    size_t len)
+{
+	while (len > 0 && mag[0] == 0) {
+		mag++;
+		len--;
+	}
+	bool pad = len > 0 && (mag[0] & 0x80) != 0;
+	uint32_t n = (uint32_t)len + (pad ? 1 : 0);
+	uint8_t l[4] = {
+		(uint8_t)(n >> 24), (uint8_t)(n >> 16),
+		(uint8_t)(n >> 8), (uint8_t)n,
+	};
+	mbedtls_sha256_update(sha, l, 4);
+	if (pad) {
+		uint8_t z = 0;
+		mbedtls_sha256_update(sha, &z, 1);
+	}
+	mbedtls_sha256_update(sha, mag, len);
+}
+
+/*
+ * RFC 4253 section 7.2 key derivation: K1 = HASH(K || H || X || session_id), where X is
+ * the single ASCII letter selecting the key. Only one SHA-256 pass is performed, so at
+ * most 32 bytes can be produced; the clamp on need is exactly what aes128-ctr (16 bytes)
+ * and hmac-sha2-256 (32 bytes) require.
+ */
+static void derive_key(char letter, uint8_t *out, size_t need)
+{
+	mbedtls_sha256_context sha;
+	uint8_t digest[32];
+	mbedtls_sha256_init(&sha);
+	mbedtls_sha256_starts(&sha, 0);
+	mbedtls_sha256_update(&sha, ssh_k_mpint, ssh_k_mpint_len);
+	mbedtls_sha256_update(&sha, ssh_exchange_hash, 32);
+	mbedtls_sha256_update(&sha, (const uint8_t *)&letter, 1);
+	mbedtls_sha256_update(&sha, ssh_session_id, 32);
+	mbedtls_sha256_finish(&sha, digest);
+	mbedtls_sha256_free(&sha);
+	if (need > sizeof(digest))
+		need = sizeof(digest);
+	memcpy(out, digest, need);
+}
+
+/*
+ * Parses the client KEXINIT well enough to choose a host key algorithm and to validate
+ * the message structure. It walks the comma-separated hostkey algorithm list in the
+ * client's order of preference and picks the first entry the server can actually
+ * present; if none matches it falls back to the server's own default so the handshake
+ * can still be attempted. The cipher and MAC scans set have_cipher and have_mac, but
+ * those results are discarded, so the server proceeds even when the client does not list
+ * aes128-ctr or hmac-sha2-256 and the failure surfaces later as a broken handshake
+ * rather than a clean rejection.
+ */
+static bool parse_kexinit(const uint8_t *p, size_t len, char *hostkey_alg,
+    size_t hostkey_alg_cap)
+{
+	struct reader r = { .p = p, .len = len };
+	uint8_t msg;
+	if (!r_u8(&r, &msg) || msg != SSH_MSG_KEXINIT)
+		return false;
+	if (!r_skip(&r, 16))
+		return false;
+	const uint8_t *kex, *hostkey, *c2s, *s2c, *m2s, *m2c, *cc2s, *cs2c;
+	const uint8_t *s2cc, *sc2s;
+	uint32_t kex_len, hk_len, c2s_len, s2c_len, m2s_len, m2c_len;
+	uint32_t cc2s_len, cs2c_len, s2cc_len, sc2s_len;
+	if (!r_string(&r, &kex, &kex_len) ||
+	    !r_string(&r, &hostkey, &hk_len) ||
+	    !r_string(&r, &c2s, &c2s_len) ||
+	    !r_string(&r, &s2c, &s2c_len) ||
+	    !r_string(&r, &m2s, &m2s_len) ||
+	    !r_string(&r, &m2c, &m2c_len) ||
+	    !r_string(&r, &cc2s, &cc2s_len) ||
+	    !r_string(&r, &cs2c, &cs2c_len) ||
+	    !r_string(&r, &s2cc, &s2cc_len) ||
+	    !r_string(&r, &sc2s, &sc2s_len))
+		return false;
+	(void)kex_len;
+	/*
+	 * Host key algorithm selection. The ECDSA branch matches the fixed 19-character
+	 * name; the RSA branch accepts either rsa-sha2-512 or rsa-sha2-256 and the first one
+	 * found wins, which is what later selects the digest used to sign H.
+	 */
+	/* Pick the client's preferred supported host key algorithm. */
+	hostkey_alg[0] = '\0';
+	/*
+	 * Walk the client's comma-separated host key algorithm list in the client's own
+	 * preference order and pick the first name this server can actually sign with. The
+	 * match test is an explicit length plus memcmp rather than a substring search, so
+	 * for example ssh-rsa cannot accidentally satisfy rsa-sha2-256. If nothing in the
+	 * client's list is supported, hostkey_alg is left empty and the fallback below names
+	 * the server's own algorithm anyway; an incompatible client will then reject the
+	 * signature, which is the correct outcome.
+	 */
+	size_t off = 0;
+	while (off < hk_len) {
+		size_t end = off;
+		while (end < hk_len && hostkey[end] != ',')
+			end++;
+		size_t n = end - off;
+		bool match = false;
+		if (ssh_host_key_type == SSH_HOSTKEY_ECDSA) {
+			match = (n == 19 &&
+			    memcmp(hostkey + off, "ecdsa-sha2-nistp256", 19) == 0);
+		} else {
+			match = ((n == 12 &&
+			    memcmp(hostkey + off, "rsa-sha2-512", 12) == 0) ||
+			    (n == 12 &&
+			    memcmp(hostkey + off, "rsa-sha2-256", 12) == 0));
+		}
+		if (match) {
+			if (n < hostkey_alg_cap) {
+				memcpy(hostkey_alg, hostkey + off, n);
+				hostkey_alg[n] = '\0';
+			}
+			break;
+		}
+		off = end + 1;
+	}
+	if (hostkey_alg[0] == '\0') {
+		if (ssh_host_key_type == SSH_HOSTKEY_ECDSA)
+			strncpy(hostkey_alg, "ecdsa-sha2-nistp256",
+			    hostkey_alg_cap - 1);
+		else
+			strncpy(hostkey_alg, "rsa-sha2-256",
+			    hostkey_alg_cap - 1);
+	}
+	/* Require our cipher and MAC. */
+	/*
+	 * Presence check for the two algorithms this server insists on: aes128-ctr in the
+	 * client-to-server cipher list and hmac-sha2-256 in the client-to-server MAC list.
+	 * The scan verifies the byte before and after the match so a substring of a longer
+	 * name cannot satisfy it. The results are only recorded in have_cipher and have_mac
+	 * and then discarded with (void), so the server does not yet negotiate down or abort
+	 * when the client omits them; a client that cannot do aes128-ctr will fail later in
+	 * the handshake rather than here.
+	 */
+	bool have_cipher = false, have_mac = false;
+	for (size_t i = 0; i + 12 <= c2s_len; i++) {
+		if (memcmp(c2s + i, "aes128-ctr", 10) == 0 &&
+		    (i == 0 || c2s[i - 1] == ',') &&
+		    (i + 10 == c2s_len || c2s[i + 10] == ','))
+			have_cipher = true;
+	}
+	for (size_t i = 0; i + 13 <= m2c_len; i++) {
+		if (memcmp(m2c + i, "hmac-sha2-256", 13) == 0 &&
+		    (i == 0 || m2c[i - 1] == ',') &&
+		    (i + 13 == m2c_len || m2c[i + 13] == ','))
+			have_mac = true;
+	}
+	(void)have_cipher;
+	(void)have_mac;
+	return true;
+}
+
+/*
+ * Full RFC 4253 key exchange for curve25519-sha256 with an ECDSA or RSA host key. It
+ * performs the version exchange, sends and receives both KEXINIT packets, runs the
+ * X25519 exchange, computes the exchange hash H, signs H, sends the reply, and then
+ * activates the outbound and inbound transport keys in the order the RFC requires. Every
+ * failure path jumps to the single out: label, which frees the ECP and MPI temporaries
+ * and returns false; ok is only set on the success path just before it.
+ */
+static bool ssh_do_kex(void)
+{
+	/*
+	 * Version exchange. Bytes are read one at a time with a 5-second per-byte timeout
+	 * and a 10-second overall deadline; CR is discarded so both CRLF and LF terminated
+	 * identification strings work. The result must start with SSH-2.0- and be at least 8
+	 * characters long. Both sequence numbers are reset to zero here, as RFC 4253
+	 * requires after the version exchange, and the server identification string is then
+	 * sent as plain text.
+	 */
+	/* Protocol version exchange. */
+	size_t vlen = 0;
+	uint32_t start = ssh_now_ms();
+	while (vlen < SSH_V_C_SIZE - 1) {
+		uint8_t ch;
+		if (!ssh_read_exact(&ch, 1, 5000))
+			return false;
+		if (ch == '\n')
+			break;
+		if (ch != '\r' && vlen < SSH_V_C_SIZE - 1)
+			ssh_v_c[vlen++] = ch;
+		if (ssh_now_ms() - start > 10000)
+			return false;
+	}
+	ssh_v_c[vlen] = '\0';
+	ssh_v_c_len = vlen;
+	if (vlen < 8 || memcmp(ssh_v_c, "SSH-2.0-", 8) != 0) {
+		nlog("sshd: bad version (len %u)", (unsigned)vlen);
+		return false;
+	}
+	ssh_in.seq = 0;
+	ssh_out.seq = 0;
+
+	char line[sizeof(ssh_v_s) + 2];
+	int n = snprintf(line, sizeof(line), "%s\r\n", ssh_v_s);
+	ssh_tcp_send_raw((const uint8_t *)line, (size_t)n);
+
+	/*
+	 * Server KEXINIT: 16 random cookie bytes, the algorithm lists (curve25519-sha256,
+	 * the host key algorithm for the loaded key type, aes128-ctr in both directions,
+	 * hmac-sha2-256 in both directions, none for compression, empty language lists),
+	 * first_kex_packet_follows = 0 and a reserved 0. The packet is copied into ssh_i_s
+	 * because it must be hashed into H, and only then sent.
+	 */
+	/* Server KEXINIT. */
+	struct writer w = { .p = ssh_tx_payload, .cap = SSH_TX_PAYLOAD_SIZE };
+	w_u8(&w, SSH_MSG_KEXINIT);
+	for (int i = 0; i < 16; i++)
+		w_u8(&w, (uint8_t)(arc4random() & 0xff));
+	w_cstring(&w, "curve25519-sha256,curve25519-sha256@libssh.org");
+	if (ssh_host_key_type == SSH_HOSTKEY_ECDSA)
+		w_cstring(&w, "ecdsa-sha2-nistp256");
+	else
+		w_cstring(&w, "rsa-sha2-512,rsa-sha2-256");
+	w_cstring(&w, "aes128-ctr");
+	w_cstring(&w, "aes128-ctr");
+	w_cstring(&w, "hmac-sha2-256");
+	w_cstring(&w, "hmac-sha2-256");
+	w_cstring(&w, "none");
+	w_cstring(&w, "none");
+	w_cstring(&w, "");
+	w_cstring(&w, "");
+	w_u8(&w, 0);
+	w_u32(&w, 0);
+	if (w.overflow)
+		return false;
+	if (SSH_I_S_SIZE < w.len)
+		return false;
+	memcpy(ssh_i_s, w.p, w.len);
+	ssh_i_s_len = w.len;
+	if (!ssh_send_packet(w.p, w.len))
+		return false;
+
+	/*
+	 * Client KEXINIT is copied into ssh_i_c for hashing and then parsed to select the
+	 * host key algorithm; the size check against SSH_I_C_SIZE happens before the copy.
+	 */
+	/* Client KEXINIT. */
+	size_t len = 0;
+	if (!ssh_recv_packet(ssh_rx_payload, &len, 10000)) {
+		nlog("sshd: KEXINIT recv failed");
+		return false;
+	}
+	if (len == 0 || ssh_rx_payload[0] != SSH_MSG_KEXINIT)
+		return false;
+	if (len > SSH_I_C_SIZE)
+		return false;
+	memcpy(ssh_i_c, ssh_rx_payload, len);
+	ssh_i_c_len = len;
+	char hostkey_alg[32];
+	if (!parse_kexinit(ssh_i_c, ssh_i_c_len, hostkey_alg,
+	    sizeof(hostkey_alg)))
+		return false;
+
+	/*
+	 * X25519 exchange. The client's 32-byte public key is extracted from
+	 * SSH_MSG_KEX_ECDH_INIT, a server ephemeral keypair is generated from the CTR_DRBG,
+	 * the shared secret is computed, and Q_S is re-encoded in the 32-byte raw form RFC
+	 * 8731 uses on the wire.
+	 */
+	/* SSH_MSG_KEX_ECDH_INIT with client curve25519 public key. */
+	/*
+	 * Second handshake message: SSH_MSG_KEX_ECDH_INIT, carrying the client's curve25519
+	 * public value Qc as a raw 32-byte string (RFC 8731 sends it without SSH mpint
+	 * framing). The reader validates the message number and the exact length; anything
+	 * else aborts the connection, because continuing would mean computing a shared
+	 * secret over attacker-controlled data of the wrong size.
+	 */
+	if (!ssh_recv_packet(ssh_rx_payload, &len, 10000)) {
+		nlog("sshd: ECDH_INIT recv failed");
+		return false;
+	}
+	struct reader r = { .p = ssh_rx_payload, .len = len };
+	uint8_t msg;
+	const uint8_t *qc;
+	uint32_t qc_len;
+	if (!r_u8(&r, &msg) || msg != SSH_MSG_KEX_ECDH_INIT ||
+	    !r_string(&r, &qc, &qc_len))
+		return false;
+	if (qc_len != 32)
+		return false;
+
+	/*
+	 * Curve25519 key agreement. The group, private scalar d, shared secret z and both
+	 * points are initialised first so that every exit path can reach the single out:
+	 * label and free each object exactly once. mbedtls_ecdh_gen_public() generates the
+	 * server ephemeral keypair from the CTR-DRBG, mbedtls_ecp_point_write_binary()
+	 * serialises Q for the reply and for the exchange hash, and
+	 * mbedtls_ecp_point_read_binary() validates Qc before mbedtls_ecdh_compute_shared()
+	 * uses it, which is the standard defence against invalid-curve input.
+	 */
+	mbedtls_ecp_group grp;
+	mbedtls_mpi d, z;
+	mbedtls_ecp_point Q, Qc;
+	mbedtls_ecp_group_init(&grp);
+	mbedtls_mpi_init(&d);
+	mbedtls_mpi_init(&z);
+	mbedtls_ecp_point_init(&Q);
+	mbedtls_ecp_point_init(&Qc);
+	bool ok = false;
+	if (mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_CURVE25519) != 0)
+		goto out;
+	if (mbedtls_ecdh_gen_public(&grp, &d, &Q,
+	    mbedtls_ctr_drbg_random, &ssh_rng) != 0)
+		goto out;
+	uint8_t qs[32];
+	size_t qs_len = 0;
+	if (mbedtls_ecp_point_write_binary(&grp, &Q,
+	    MBEDTLS_ECP_PF_UNCOMPRESSED, &qs_len, qs, sizeof(qs)) != 0 ||
+	    qs_len != 32)
+		goto out;
+	if (mbedtls_ecp_point_read_binary(&grp, &Qc, qc, qc_len) != 0)
+		goto out;
+	if (mbedtls_ecdh_compute_shared(&grp, &z, &Qc, &d,
+	    mbedtls_ctr_drbg_random, &ssh_rng) != 0)
+		goto out;
+
+	/*
+	 * RFC 8731 detail: the 32-byte X25519 output is reinterpreted as a fixed-length
+	 * big-endian integer with no byte reversal, so mbedtls_mpi_write_binary_le() is
+	 * used, and only then is it encoded as an mpint for hashing and key derivation.
+	 */
+	/* RFC 8731: X25519's 32-byte output is reinterpreted as a fixed-length
+	 * big-endian integer (no byte reversal), then encoded as an mpint. */
+	uint8_t shared[32];
+	if (mbedtls_mpi_write_binary_le(&z, shared, 32) != 0)
+		goto out;
+	struct writer kw = { .p = ssh_k_mpint, .cap = sizeof(ssh_k_mpint) };
+	w_mpint(&kw, shared, sizeof(shared));
+	if (kw.overflow)
+		goto out;
+	ssh_k_mpint_len = kw.len;
+
+	/*
+	 * Exchange hash H over V_C, V_S, I_C, I_S, the host key blob, Q_C, Q_S and K. The
+	 * first H also becomes the session id, which is what later public-key authentication
+	 * signatures are computed over.
+	 */
+	/* Exchange hash H. */
+	mbedtls_sha256_context sha;
+	uint8_t H[32];
+	mbedtls_sha256_init(&sha);
+	mbedtls_sha256_starts(&sha, 0);
+	hash_string(&sha, ssh_v_c, ssh_v_c_len);
+	hash_string(&sha, ssh_v_s, sizeof(ssh_v_s) - 1);
+	hash_string(&sha, ssh_i_c, ssh_i_c_len);
+	hash_string(&sha, ssh_i_s, ssh_i_s_len);
+	hash_string(&sha, ssh_host_key_blob, ssh_host_key_blob_len);
+	hash_string(&sha, qc, qc_len);
+	hash_string(&sha, qs, qs_len);
+	hash_mpint(&sha, shared, sizeof(shared));
+	mbedtls_sha256_finish(&sha, H);
+	mbedtls_sha256_free(&sha);
+	memcpy(ssh_exchange_hash, H, 32);
+	memcpy(ssh_session_id, H, 32);
+
+	/*
+	 * Signature over H. The ECDSA path signs the SHA-256 digest and encodes r and s as
+	 * two mpints inside the signature blob; the RSA path hashes H with SHA-512 or
+	 * SHA-256 depending on whether rsa-sha2-512 or rsa-sha2-256 was negotiated and uses
+	 * mbedtls_pk_sign(). Both branches build the blob as algorithm name followed by a
+	 * length-prefixed signature.
+	 */
+	/* Sign H with the negotiated host key algorithm. */
+	/*
+	 * Build the signature block that goes into SSH_MSG_KEX_ECDH_REPLY. Its wire form is
+	 * a string containing the algorithm name followed by a string holding the
+	 * algorithm-specific signature, so the ECDSA path first assembles r and s as two
+	 * mpints into a temporary buffer and then wraps that buffer. sig_blob is 320 bytes,
+	 * enough for either an ECDSA P-256 signature (roughly 78 bytes of inner blob) or a
+	 * 256-byte RSA-2048 PKCS#1 v1.5 signature plus the algorithm name.
+	 */
+	uint8_t sig_blob[320];
+	struct writer sw = { .p = sig_blob, .cap = sizeof(sig_blob) };
+	if (ssh_host_key_type == SSH_HOSTKEY_ECDSA) {
+		const mbedtls_ecp_keypair *kp = mbedtls_pk_ec(ssh_host_pk);
+		mbedtls_ecdsa_context ecdsa;
+		mbedtls_ecp_group grp;
+		mbedtls_mpi d, r, s;
+		mbedtls_ecp_point Q;
+		uint8_t digest[32], rbuf[40], sbuf[40], inner[96];
+		size_t rlen, slen;
+		struct writer iw = { .p = inner, .cap = sizeof(inner) };
+		int err;
+
+		mbedtls_ecdsa_init(&ecdsa);
+		mbedtls_ecp_group_init(&grp);
+		mbedtls_mpi_init(&d);
+		mbedtls_mpi_init(&r);
+		mbedtls_mpi_init(&s);
+		mbedtls_ecp_point_init(&Q);
+		mbedtls_sha256(H, 32, digest, 0);
+		err = mbedtls_ecdsa_from_keypair(&ecdsa, kp);
+		if (err == 0)
+			err = mbedtls_ecp_export(&ecdsa, &grp, &d, &Q);
+		if (err == 0)
+			err = mbedtls_ecdsa_sign(&grp, &r, &s, &d,
+			    digest, sizeof(digest), mbedtls_ctr_drbg_random,
+			    &ssh_rng);
+		rlen = err == 0 ? mbedtls_mpi_size(&r) : 0;
+		slen = err == 0 ? mbedtls_mpi_size(&s) : 0;
+		if (err != 0 || rlen > sizeof(rbuf) || slen > sizeof(sbuf) ||
+		    mbedtls_mpi_write_binary(&r, rbuf, rlen) != 0 ||
+		    mbedtls_mpi_write_binary(&s, sbuf, slen) != 0) {
+			mbedtls_ecdsa_free(&ecdsa);
+			mbedtls_ecp_group_free(&grp);
+			mbedtls_mpi_free(&d);
+			mbedtls_mpi_free(&r);
+			mbedtls_mpi_free(&s);
+			mbedtls_ecp_point_free(&Q);
+			goto out;
+		}
+		w_mpint(&iw, rbuf, rlen);
+		w_mpint(&iw, sbuf, slen);
+		mbedtls_ecdsa_free(&ecdsa);
+		mbedtls_ecp_group_free(&grp);
+		mbedtls_mpi_free(&d);
+		mbedtls_mpi_free(&r);
+		mbedtls_mpi_free(&s);
+		mbedtls_ecp_point_free(&Q);
+		if (iw.overflow)
+			goto out;
+		w_cstring(&sw, "ecdsa-sha2-nistp256");
+		w_string(&sw, iw.p, iw.len);
+	/*
+	 * RSA host key path. The negotiated algorithm name decides the digest: rsa-sha2-512
+	 * hashes H with SHA-512 and rsa-sha2-256 with SHA-256, and the matching
+	 * mbedtls_md_type_t is passed to mbedtls_pk_sign() so mbedTLS performs the
+	 * DigestInfo encoding internally. The signature is written as a raw string rather
+	 * than an mpint, per RFC 4253 section 6.6, and the algorithm name actually
+	 * negotiated in parse_kexinit() is echoed back so the client can verify it.
+	 */
+	} else {
+		uint8_t digest[64];
+		size_t digest_len;
+		mbedtls_md_type_t md_type;
+		uint8_t sig[256];
+		size_t sig_len = 0;
+
+		if (strcmp(hostkey_alg, "rsa-sha2-512") == 0) {
+			mbedtls_sha512(H, 32, digest, 0);
+			digest_len = 64;
+			md_type = MBEDTLS_MD_SHA512;
+		} else {
+			mbedtls_sha256(H, 32, digest, 0);
+			digest_len = 32;
+			md_type = MBEDTLS_MD_SHA256;
+		}
+		if (mbedtls_pk_sign(&ssh_host_pk, md_type, digest,
+		    digest_len, sig, sizeof(sig), &sig_len,
+		    mbedtls_ctr_drbg_random, &ssh_rng) != 0)
+			goto out;
+		w_cstring(&sw, hostkey_alg);
+		w_string(&sw, sig, sig_len);
+	}
+	if (sw.overflow)
+		goto out;
+
+	/*
+	 * SSH_MSG_KEX_ECDH_REPLY carrying the host key blob, Q_S and the signature blob;
+	 * this is the message the client verifies against its known-hosts entry.
+	 */
+	struct writer rw = { .p = ssh_tx_payload,
+	    .cap = SSH_TX_PAYLOAD_SIZE };
+	w_u8(&rw, SSH_MSG_KEX_ECDH_REPLY);
+	w_string(&rw, ssh_host_key_blob, ssh_host_key_blob_len);
+	w_string(&rw, qs, qs_len);
+	w_string(&rw, sw.p, sw.len);
+	if (rw.overflow || !ssh_send_packet(rw.p, rw.len)) {
+		nlog("sshd: KEX_ECDH_REPLY send failed");
+		goto out;
+	}
+
+	/*
+	 * NEWKEYS ordering required by RFC 4253: the server's NEWKEYS is transmitted under
+	 * the old (still inactive) keys, and only afterwards are the outbound keys derived
+	 * and installed. The client's NEWKEYS then arrives in plaintext, and the inbound
+	 * keys are activated after it is received, so neither direction can decrypt a packet
+	 * the peer has not yet keyed.
+	 */
+	/* NEWKEYS: sent with old keys, then activate outbound keys. */
+	uint8_t newkeys = SSH_MSG_NEWKEYS;
+	if (!ssh_send_packet(&newkeys, 1))
+		goto out;
+	uint8_t key[32], iv[32], mac[32];
+	derive_key('D', key, 16);
+	derive_key('B', iv, 16);
+	derive_key('F', mac, 32);
+	crypto_init(&ssh_out, key, iv, mac);
+	memset(key, 0, sizeof(key));
+	memset(iv, 0, sizeof(iv));
+	memset(mac, 0, sizeof(mac));
+
+	/*
+	 * Inbound key activation. The derived key, IV and MAC key are wiped from the stack
+	 * immediately after being copied into ssh_in, since they are sensitive material held
+	 * only briefly in a local.
+	 */
+	/* Client NEWKEYS (plaintext), then activate inbound keys. */
+	if (!ssh_recv_packet(ssh_rx_payload, &len, 10000) || len != 1 ||
+	    ssh_rx_payload[0] != SSH_MSG_NEWKEYS) {
+		nlog("sshd: client NEWKEYS failed len=%u msg=%u", (unsigned)len, (unsigned)ssh_rx_payload[0]);
+		goto out;
+	}
+	derive_key('C', key, 16);
+	derive_key('A', iv, 16);
+	derive_key('E', mac, 32);
+	crypto_init(&ssh_in, key, iv, mac);
+	memset(key, 0, sizeof(key));
+	memset(iv, 0, sizeof(iv));
+	memset(mac, 0, sizeof(mac));
+
+	/*
+	 * RFC 8308 extension negotiation. server-sig-algs is advertised only when the client
+	 * listed ext-info-c, which is detected by a substring scan over the whole I_C packet
+	 * rather than a strict field-by-field parse; this is enough in practice because the
+	 * token only appears in the client algorithm lists.
+	 */
+	/* RFC 8308 server-sig-algs so modern clients offer RSA SHA-2
+	 * public-key authentication. */
+	{
+		bool want_ext = false;
+		for (size_t i = 0; i + 10 <= ssh_i_c_len; i++) {
+			if (memcmp(ssh_i_c + i, "ext-info-c", 10) == 0) {
+				want_ext = true;
+				break;
+			}
+		}
+		if (want_ext) {
+			struct writer ew = { .p = ssh_tx_payload,
+			    .cap = SSH_TX_PAYLOAD_SIZE };
+			w_u8(&ew, SSH_MSG_EXT_INFO);
+			w_u32(&ew, 1);
+			w_cstring(&ew, "server-sig-algs");
+			w_cstring(&ew,
+			    "rsa-sha2-256,rsa-sha2-512,ssh-rsa");
+			if (!ew.overflow && !ssh_send_packet(ew.p, ew.len))
+				goto out;
+		}
+	}
+	ok = true;
+
+/*
+ * Single cleanup path. Every goto out lands here with ok false, and the ECP group,
+ * points and MPIs are freed unconditionally because the mbedTLS init functions leave
+ * them in a safe empty state if they were never populated.
+ */
+out:
+	mbedtls_ecp_point_free(&Q);
+	mbedtls_ecp_point_free(&Qc);
+	mbedtls_mpi_free(&d);
+	mbedtls_mpi_free(&z);
+	mbedtls_ecp_group_free(&grp);
+	return ok;
+}
+
+/* ---- auth and channels ---- */
+
+/*
+ * Single source of the password credential, so the build-time override of
+ * PICO2BSD_ROOT_PASSWORD is honoured in exactly one place.
+ */
+static const char *ssh_root_password(void)
+{
+	return PICO2BSD_ROOT_PASSWORD;
+}
+
+/*
+ * Channel state for the single session channel: the client's channel id, whether the
+ * channel has been opened, and the client-advertised window size.
+ */
+static uint32_t ssh_client_channel;
+static bool ssh_channel_open;
+static uint32_t ssh_remote_window;
+
+/*
+ * Sends channel data in 1024-byte chunks so each SSH_MSG_CHANNEL_DATA packet stays well
+ * inside the packet size limit. Note that ssh_remote_window is tracked but not consulted
+ * here, so flow control is advisory rather than enforced.
+ */
+static bool ssh_send_channel_data(const char *data, size_t len)
+{
+	while (len > 0) {
+		size_t chunk = len;
+		if (chunk > 1024)
+			chunk = 1024;
+		struct writer w = { .p = ssh_tx_payload,
+		    .cap = SSH_TX_PAYLOAD_SIZE };
+		w_u8(&w, SSH_MSG_CHANNEL_DATA);
+		w_u32(&w, ssh_client_channel);
+		w_string(&w, data, chunk);
+		if (w.overflow || !ssh_send_packet(w.p, w.len))
+			return false;
+		data += chunk;
+		len -= chunk;
+	}
+	return true;
+}
+
+/*
+ * Interactive-shell output path. Bare LF characters are expanded to CRLF because a real
+ * terminal expects it, and the translation is buffered in shell_tmp; when the buffer is
+ * nearly full it is flushed early so the two-byte expansion can never overrun
+ * SSH_OUT_MAX.
+ */
+/* Interactive shell output: translate LF to CRLF for a real terminal. */
+/*
+ * Interactive shell output path: copies the command result into ssh_bufs->shell_tmp
+ * while translating each LF into CRLF, because a real SSH terminal expects CRLF line
+ * endings. The buffer is SSH_OUT_MAX bytes and the used + 2 >= SSH_OUT_MAX test runs
+ * before each character is appended, so at most two bytes can be written past the check
+ * and the bound always holds; when the staging buffer is nearly full the accumulated
+ * bytes are flushed with ssh_send_channel_data() and used is reset. Called only from
+ * ssh_run_interactive_shell() for rp_shell_exec() output; exec output in ssh_run_exec()
+ * goes through ssh_send_channel_data() directly and keeps bare LFs. Like the rest of the
+ * transport, this ignores the peer's advertised window and relies on ssh_tcp_send_raw()
+ * to pace the writes.
+ */
+static bool
+ssh_send_channel_text(const char *data, size_t len)
+{
+	char *tmp = ssh_bufs->shell_tmp;
+	size_t used = 0;
+
+	for (size_t i = 0; i < len; i++) {
+		char c = data[i];
+		if (used + 2 >= SSH_OUT_MAX) {
+			if (!ssh_send_channel_data(tmp, used))
+				return (false);
+			used = 0;
+		}
+		if (c == '\n') {
+			tmp[used++] = '\r';
+			tmp[used++] = '\n';
+		} else {
+			tmp[used++] = c;
+		}
+	}
+	if (used > 0 && !ssh_send_channel_data(tmp, used))
+		return (false);
+	return (true);
+}
+
+/*
+ * Sends a bare channel reply (success or failure) for the current client channel; used
+ * for channel requests that carry no payload of their own.
+ */
+static bool ssh_send_channel_reply(uint8_t msg)
+{
+	struct writer w = { .p = ssh_tx_payload, .cap = SSH_TX_PAYLOAD_SIZE };
+	w_u8(&w, msg);
+	w_u32(&w, ssh_client_channel);
+	if (w.overflow)
+		return false;
+	return ssh_send_packet(w.p, w.len);
+}
+
+/*
+ * Sends a CHANNEL_REQUEST carrying an exit-status code, the conventional way to report a
+ * command's exit value before EOF.
+ */
+static void ssh_send_channel_status(const char *request, uint32_t code)
+{
+	struct writer w = { .p = ssh_tx_payload, .cap = SSH_TX_PAYLOAD_SIZE };
+	w_u8(&w, SSH_MSG_CHANNEL_REQUEST);
+	w_u32(&w, ssh_client_channel);
+	w_cstring(&w, request);
+	w_u8(&w, 0);
+	w_u32(&w, code);
+	if (!w.overflow)
+		ssh_send_packet(w.p, w.len);
+}
+
+/*
+ * Sends CHANNEL_EOF followed by CHANNEL_CLOSE. The writer's len is reset to zero between
+ * the two packets so the same buffer is reused without re-initialising the capacity.
+ */
+static void ssh_send_eof_close(void)
+{
+	struct writer w = { .p = ssh_tx_payload, .cap = SSH_TX_PAYLOAD_SIZE };
+	w_u8(&w, SSH_MSG_CHANNEL_EOF);
+	w_u32(&w, ssh_client_channel);
+	if (!w.overflow)
+		ssh_send_packet(w.p, w.len);
+	w.len = 0;
+	w_u8(&w, SSH_MSG_CHANNEL_CLOSE);
+	w_u32(&w, ssh_client_channel);
+	if (!w.overflow)
+		ssh_send_packet(w.p, w.len);
+}
+
+/*
+ * RFC 4253 user authentication state machine. It loops over incoming packets, tolerating
+ * IGNORE and DEBUG, aborting on DISCONNECT, and answering the first SERVICE_REQUEST by
+ * echoing the requested service name back verbatim rather than validating that it is
+ * ssh-connection. On USERAUTH_REQUEST it parses user, service and method, then tries
+ * public key authentication for the root user and finally password authentication. Any
+ * failure sends USERAUTH_FAILURE advertising publickey,password and the loop continues,
+ * so the client may retry.
+ */
+static bool ssh_do_auth(void)
+{
+	size_t len;
+	bool service_accepted = false;
+	for (;;) {
+		if (!ssh_recv_packet(ssh_rx_payload, &len, 15000)) {
+			nlog("sshd: auth recv failed");
+			return false;
+		}
+		if (len == 0)
+			continue;
+		uint8_t msg = ssh_rx_payload[0];
+		if (msg == SSH_MSG_IGNORE || msg == SSH_MSG_DEBUG)
+			continue;
+		if (msg == SSH_MSG_DISCONNECT)
+			return false;
+		/*
+		 * Service request handling. The service name is taken straight from the request
+		 * and echoed in the SERVICE_ACCEPT reply, which accepts whatever the client
+		 * asked for.
+		 */
+		if (msg == SSH_MSG_SERVICE_REQUEST && !service_accepted) {
+			struct reader r = { .p = ssh_rx_payload, .len = len };
+			uint8_t m;
+			const uint8_t *svc;
+			uint32_t svc_len;
+			if (!r_u8(&r, &m) || !r_string(&r, &svc, &svc_len))
+				return false;
+			struct writer w = { .p = ssh_tx_payload,
+			    .cap = SSH_TX_PAYLOAD_SIZE };
+			w_u8(&w, SSH_MSG_SERVICE_ACCEPT);
+			w_string(&w, svc, svc_len);
+			if (!ssh_send_packet(w.p, w.len))
+				return false;
+			service_accepted = true;
+			continue;
+		}
+		/*
+		 * Userauth request parsing. The reader position after the method field is
+		 * captured as signed_len, because that prefix of the request is exactly what a
+		 * public-key signature must cover.
+		 */
+		if (msg == SSH_MSG_USERAUTH_REQUEST) {
+			struct reader r = { .p = ssh_rx_payload, .len = len };
+			uint8_t m;
+			const uint8_t *user, *service, *method;
+			uint32_t user_len, service_len, method_len;
+			if (!r_u8(&r, &m) ||
+			    !r_string(&r, &user, &user_len) ||
+			    !r_string(&r, &service, &service_len) ||
+			    !r_string(&r, &method, &method_len))
+				return false;
+			(void)service;
+			(void)service_len;
+			bool ok = false;
+			bool pk_probe = false;
+			/*
+			 * Public key authentication is only offered to the root user, matching the
+			 * single-account model of this server.
+			 */
+			if (user_len == 4 && memcmp(user, "root", 4) == 0 &&
+			    method_len == 9 &&
+			    memcmp(method, "publickey", 9) == 0) {
+				uint8_t has_sig;
+				const uint8_t *pk_alg, *pk_key, *sigblob;
+				uint32_t pk_alg_len, pk_key_len, sigblob_len;
+				size_t signed_len;
+
+				if (!r_u8(&r, &has_sig) ||
+				    !r_string(&r, &pk_alg, &pk_alg_len) ||
+				    !r_string(&r, &pk_key, &pk_key_len))
+					return false;
+				(void)pk_alg;
+				(void)pk_alg_len;
+				signed_len = r.off;
+				/*
+				 * Probe phase (has_sig == 0): if the presented key blob is recognised by
+				 * rp_ssh_auth_key_matches(), reply SSH_MSG_USERAUTH_PK_OK so the client
+				 * will follow up with a real signature; pk_probe then makes the outer
+				 * loop wait for the next packet instead of falling through to the
+				 * failure reply.
+				 */
+				if (!has_sig) {
+					int km = rp_ssh_auth_key_matches(pk_key,
+					    pk_key_len);
+					if (km) {
+						struct writer pw = {
+						    .p = ssh_tx_payload,
+						    .cap = SSH_TX_PAYLOAD_SIZE };
+						w_u8(&pw, SSH_MSG_USERAUTH_PK_OK);
+						w_string(&pw, pk_alg,
+						    pk_alg_len);
+						w_string(&pw, pk_key,
+						    pk_key_len);
+						if (!pw.overflow &&
+						    !ssh_send_packet(pw.p,
+						    pw.len))
+							return false;
+						pk_probe = true;
+					}
+				/*
+				 * Signature phase: rp_ssh_auth_verify_pubkey() checks the signature over
+				 * the session id and the bytes of the request preceding the signature
+				 * field, which is the RFC 4253 signing input.
+				 */
+				} else if (r_string(&r, &sigblob,
+				    &sigblob_len)) {
+					int vr = rp_ssh_auth_verify_pubkey(pk_key,
+					    pk_key_len, sigblob, sigblob_len,
+					    ssh_session_id,
+					    sizeof(ssh_session_id),
+					    ssh_rx_payload, signed_len);
+					if (vr)
+						ok = true;
+				}
+				if (pk_probe)
+					continue;
+			}
+			/*
+			 * Password authentication. The comparison first checks the length and then
+			 * uses memcmp against the compile-time password; it is not a constant-time
+			 * compare, so timing differences reveal the matching prefix length.
+			 */
+			if (!ok && method_len == 8 &&
+			    memcmp(method, "password", 8) == 0) {
+				uint8_t change;
+				const uint8_t *pass;
+				uint32_t pass_len;
+				if (!r_u8(&r, &change) ||
+				    !r_string(&r, &pass, &pass_len))
+					return false;
+				(void)change;
+				const char *want = ssh_root_password();
+				if (user_len == 4 &&
+				    memcmp(user, "root", 4) == 0 &&
+				    pass_len == strlen(want) &&
+				    memcmp(pass, want, pass_len) == 0)
+					ok = true;
+			}
+			/*
+			 * Success path: a one-byte SSH_MSG_USERAUTH_SUCCESS ends the state machine
+			 * and returns true to ssh_session_data().
+			 */
+			if (ok) {
+				uint8_t success = SSH_MSG_USERAUTH_SUCCESS;
+				if (!ssh_send_packet(&success, 1))
+					return false;
+				nlog("sshd: accepted auth for root");
+				return true;
+			}
+			/*
+			 * Failure reply listing the methods still available; the trailing zero byte
+			 * is the partial-success flag.
+			 */
+			struct writer w = { .p = ssh_tx_payload,
+			    .cap = SSH_TX_PAYLOAD_SIZE };
+			w_u8(&w, SSH_MSG_USERAUTH_FAILURE);
+			w_cstring(&w, "publickey,password");
+			w_u8(&w, 0);
+			if (!ssh_send_packet(w.p, w.len))
+				return false;
+		}
+	}
+}
+
+/*
+ * Handles SSH_MSG_CHANNEL_OPEN. Only the session channel type is accepted; the client's
+ * channel id and initial window size are recorded and the channel is confirmed with
+ * server channel 0, a 64 KiB window and SSH_SERVER_CHANNEL_MAX as the maximum packet
+ * size.
+ */
+static bool ssh_channel_open_session(const uint8_t *p, size_t len)
+{
+	struct reader r = { .p = p, .len = len };
+	uint8_t m;
+	const uint8_t *type;
+	uint32_t type_len;
+	uint32_t sender, window, maxpkt;
+	if (!r_u8(&r, &m) || !r_string(&r, &type, &type_len) ||
+	    !r_u32(&r, &sender) || !r_u32(&r, &window) ||
+	    !r_u32(&r, &maxpkt))
+		return false;
+	(void)window;
+	(void)maxpkt;
+	if (type_len != 7 || memcmp(type, "session", 7) != 0)
+		return false;
+	ssh_client_channel = sender;
+	ssh_remote_window = window;
+	ssh_channel_open = true;
+	struct writer w = { .p = ssh_tx_payload, .cap = SSH_TX_PAYLOAD_SIZE };
+	w_u8(&w, SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
+	w_u32(&w, sender);
+	w_u32(&w, 0); /* server channel */
+	w_u32(&w, 65536);
+	w_u32(&w, SSH_SERVER_CHANNEL_MAX);
+	return !w.overflow && ssh_send_packet(w.p, w.len);
+}
+
+/*
+ * Dispatches SSH_MSG_CHANNEL_REQUEST. pty-req is accepted but its parameters are
+ * ignored, env is rejected with CHANNEL_FAILURE, shell and exec set the corresponding
+ * output flags (exec also copies the command, truncated to exec_cap - 1), window-change
+ * is accepted silently, and anything unknown gets CHANNEL_FAILURE only if the client
+ * asked for a reply.
+ */
+static bool ssh_channel_request(const uint8_t *p, size_t len,
+    bool *start_shell, bool *start_exec, char *exec_cmd, size_t exec_cap)
+{
+	struct reader r = { .p = p, .len = len };
+	uint8_t m;
+	uint32_t recipient;
+	const uint8_t *req;
+	uint32_t req_len;
+	uint8_t want_reply;
+	if (!r_u8(&r, &m) || !r_u32(&r, &recipient) ||
+	    !r_string(&r, &req, &req_len) || !r_u8(&r, &want_reply))
+		return false;
+	*start_shell = false;
+	*start_exec = false;
+	/*
+	 * pty-req is acknowledged without applying any terminal geometry, since the
+	 * in-kernel shell has no tty layer to configure.
+	 */
+	if (req_len == 7 && memcmp(req, "pty-req", 7) == 0) {
+		if (want_reply && !ssh_send_channel_reply(SSH_MSG_CHANNEL_SUCCESS))
+			return false;
+		return true;
+	}
+	if (req_len == 3 && memcmp(req, "env", 3) == 0) {
+		if (want_reply && !ssh_send_channel_reply(SSH_MSG_CHANNEL_FAILURE))
+			return false;
+		return true;
+	}
+	if (req_len == 5 && memcmp(req, "shell", 5) == 0) {
+		if (want_reply && !ssh_send_channel_reply(SSH_MSG_CHANNEL_SUCCESS))
+			return false;
+		*start_shell = true;
+		return true;
+	}
+	/*
+	 * exec path: the command string is copied into the caller's buffer with explicit
+	 * truncation and NUL termination, then CHANNEL_SUCCESS is sent before the caller
+	 * runs the command.
+	 */
+	if (req_len == 4 && memcmp(req, "exec", 4) == 0) {
+		const uint8_t *cmd;
+		uint32_t cmd_len;
+		if (!r_string(&r, &cmd, &cmd_len))
+			return false;
+		size_t n = cmd_len < exec_cap - 1 ? cmd_len : exec_cap - 1;
+		memcpy(exec_cmd, cmd, n);
+		exec_cmd[n] = '\0';
+		if (want_reply && !ssh_send_channel_reply(SSH_MSG_CHANNEL_SUCCESS))
+			return false;
+		*start_exec = true;
+		return true;
+	}
+	if (req_len == 13 && memcmp(req, "window-change", 13) == 0)
+		return true;
+	if (want_reply)
+		return ssh_send_channel_reply(SSH_MSG_CHANNEL_FAILURE);
+	return true;
+}
+
+/*
+ * Runs an exec command through rp_shell_exec(), streams the captured output as channel
+ * data, then reports the exit status and closes the channel. A negative status from the
+ * shell is normalised to 1 so the client always sees a plausible exit code.
+ */
+static void ssh_run_exec(const char *cmd)
+{
+	char *out = ssh_bufs->exec_out;
+	size_t out_len = 0;
+	int status;
+
+	status = rp_shell_exec(&ssh_bufs->shell_ctx, cmd, out, SSH_OUT_MAX,
+	    &out_len);
+	if (out_len > 0)
+		ssh_send_channel_data(out, out_len);
+	ssh_send_channel_status("exit-status",
+	    (uint32_t)(status < 0 ? 1 : status));
+	ssh_send_eof_close();
+}
+
+/*
+ * Interactive shell loop. It reads channel data, performs minimal line editing
+ * (backspace, Ctrl-C, CRLF normalisation), echoes what it accepts using shell_ctx.line2
+ * as the echo buffer, runs each completed line through rp_shell_exec(), and reprints the
+ * prompt. It also tracks WINDOW_ADJUST, and returns on CHANNEL_EOF, CHANNEL_CLOSE or
+ * DISCONNECT after echoing the close back to the peer.
+ */
+static void ssh_run_interactive_shell(void)
+{
+	char *line = ssh_bufs->shell_line;
+	char *out = ssh_bufs->shell_out;
+	char *echo = ssh_bufs->shell_ctx.line2;
+	size_t line_len = 0, echo_len = 0;
+	ssh_send_channel_data("pico2bsd# ", 9);
+	for (;;) {
+		size_t len = 0;
+		if (!ssh_recv_packet(ssh_rx_payload, &len, 30000))
+			return;
+		if (len == 0)
+			continue;
+		uint8_t msg = ssh_rx_payload[0];
+		if (msg == SSH_MSG_CHANNEL_DATA) {
+			struct reader r = { .p = ssh_rx_payload, .len = len };
+			uint8_t m;
+			uint32_t chan;
+			const uint8_t *data;
+			uint32_t data_len;
+			if (!r_u8(&r, &m) || !r_u32(&r, &chan) ||
+			    !r_string(&r, &data, &data_len))
+				return;
+			/*
+			 * Byte-at-a-time input processing. CRLF is collapsed to a single LF,
+			 * backspace and DEL both erase the previous character and emit a
+			 * backspace-space-backspace echo sequence, and only printable ASCII in the
+			 * 0x20-0x7e range is appended to the line buffer, with the echo buffer
+			 * bounded independently so an overlong line cannot overflow it.
+			 */
+			for (uint32_t i = 0; i < data_len; i++) {
+				char c = (char)data[i];
+				/*
+				 * Normalise the client's line endings. A terminal sends CR or CRLF for
+				 * Enter; the loop collapses a trailing CR (consuming the following LF
+				 * when present) into a single LF so the rest of the shell logic only has
+				 * to test for newline. This mirrors the reverse translation done by
+				 * ssh_send_channel_text(), which turns LF back into CRLF on output.
+				 */
+				if (c == '\r') {
+					if (i + 1 < data_len && data[i + 1] == '\n')
+						i++;
+					c = '\n';
+				}
+				if (c == 0x7f || c == '\b') {
+					if (line_len > 0) {
+						line_len--;
+						if (echo_len + 3 < sizeof(ssh_bufs->shell_ctx.line2)) {
+							echo[echo_len++] = '\b';
+							echo[echo_len++] = ' ';
+							echo[echo_len++] = '\b';
+						}
+					}
+					continue;
+				}
+				/*
+				 * End of line: terminate the accumulated line, echo CRLF, flush the echo
+				 * buffer, then dispatch. exit and logout close the channel with a zero
+				 * exit status; any other non-empty line is handed to rp_shell_exec() in
+				 * freebsd/sys/arm/rp2350/shell.c and its output is sent through
+				 * ssh_send_channel_text(). An empty line simply reprints the prompt,
+				 * which is what stops a user pressing Enter from producing shell errors.
+				 */
+				if (c == '\n') {
+					line[line_len] = '\0';
+					if (echo_len + 2 < sizeof(ssh_bufs->shell_ctx.line2)) {
+						echo[echo_len++] = '\r';
+						echo[echo_len++] = '\n';
+					}
+					if (echo_len > 0) {
+						ssh_send_channel_data(echo, echo_len);
+						echo_len = 0;
+					}
+					if (strcmp(line, "exit") == 0 ||
+					    strcmp(line, "logout") == 0) {
+						ssh_send_channel_status("exit-status", 0);
+						ssh_send_eof_close();
+						return;
+					}
+					size_t out_len = 0;
+					if (line_len > 0) {
+						(void)rp_shell_exec(&ssh_bufs->shell_ctx, line,
+						    out, SSH_OUT_MAX, &out_len);
+						if (out_len > 0)
+							ssh_send_channel_text(out, out_len);
+					}
+					ssh_send_channel_data("pico2bsd# ", 9);
+					line_len = 0;
+					continue;
+				}
+				/*
+				 * Ctrl-C discards the partially typed line and the pending echo and
+				 * prints a fresh prompt; there is no running command to interrupt
+				 * because each line is executed to completion.
+				 */
+				if (c == 3) { /* Ctrl-C */
+					line_len = 0;
+					echo_len = 0;
+					ssh_send_channel_data("^C\r\npico2bsd# ", 13);
+					continue;
+				}
+				if (c >= 0x20 && c < 0x7f && line_len < SSH_SHELL_LINE_MAX - 1) {
+					line[line_len++] = c;
+					if (echo_len + 1 <
+					    sizeof(ssh_bufs->shell_ctx.line2))
+						echo[echo_len++] = c;
+				}
+			}
+			if (echo_len > 0) {
+				ssh_send_channel_data(echo, echo_len);
+				echo_len = 0;
+			}
+		/*
+		 * EOF and CLOSE handling. A CLOSE from the peer is answered with a CLOSE of our
+		 * own before the loop returns, which is what lets the client consider the
+		 * channel cleanly shut down.
+		 */
+		} else if (msg == SSH_MSG_CHANNEL_EOF ||
+		    msg == SSH_MSG_CHANNEL_CLOSE) {
+			if (msg == SSH_MSG_CHANNEL_CLOSE) {
+				struct writer w = { .p = ssh_tx_payload,
+				    .cap = SSH_TX_PAYLOAD_SIZE };
+				w_u8(&w, SSH_MSG_CHANNEL_CLOSE);
+				w_u32(&w, ssh_client_channel);
+				if (!w.overflow)
+					ssh_send_packet(w.p, w.len);
+			}
+			return;
+		} else if (msg == SSH_MSG_CHANNEL_WINDOW_ADJUST) {
+			struct reader r = { .p = ssh_rx_payload, .len = len };
+			uint8_t m;
+			uint32_t chan, add;
+			if (r_u8(&r, &m) && r_u32(&r, &chan) && r_u32(&r, &add))
+				ssh_remote_window += add;
+		} else if (msg == SSH_MSG_DISCONNECT) {
+			return;
+		}
+	}
+}
+
+/*
+ * Post-authentication session driver. It first runs ssh_do_auth(), then loops until a
+ * shell or an exec has been requested, handling channel open, channel requests, global
+ * requests (always refused), and ignoring early channel data, IGNORE and DEBUG. Once a
+ * workload is selected it dispatches to ssh_run_exec() or ssh_run_interactive_shell()
+ * and returns, at which point ssh_handle_connection() tears the socket down.
+ */
+static void ssh_session_data(void)
+{
+	size_t len = 0;
+	bool auth = ssh_do_auth();
+	if (!auth) {
+		nlog("sshd: authentication failed");
+		return;
+	}
+	bool shell_started = false;
+	bool exec_started = false;
+	char exec_cmd[SSH_CMD_MAX];
+	exec_cmd[0] = '\0';
+	/*
+	 * Wait loop for the first workload request. Every receive uses a 30-second timeout,
+	 * so an idle authenticated connection eventually returns and the socket is closed
+	 * rather than held forever.
+	 */
+	while (!shell_started && !exec_started) {
+		if (!ssh_recv_packet(ssh_rx_payload, &len, 30000))
+			return;
+		if (len == 0)
+			continue;
+		uint8_t msg = ssh_rx_payload[0];
+		if (msg == SSH_MSG_CHANNEL_OPEN) {
+			if (!ssh_channel_open_session(ssh_rx_payload, len))
+				return;
+		} else if (msg == SSH_MSG_CHANNEL_REQUEST) {
+			bool shell = false, is_exec = false;
+			char cmd[SSH_CMD_MAX];
+			cmd[0] = '\0';
+			if (!ssh_channel_request(ssh_rx_payload, len, &shell,
+			    &is_exec, cmd, sizeof(cmd)))
+				return;
+			if (shell) {
+				shell_started = true;
+				nlog("sshd: interactive shell");
+			} else if (is_exec) {
+				memcpy(exec_cmd, cmd, sizeof(exec_cmd));
+				exec_started = true;
+				nlog("sshd: exec \"%s\"", exec_cmd);
+			}
+		/*
+		 * Connection-level global requests are parsed but never granted; when the client
+		 * wants a reply, REQUEST_FAILURE is sent so it does not hang waiting.
+		 */
+		} else if (msg == SSH_MSG_GLOBAL_REQUEST) {
+			struct reader r = { .p = ssh_rx_payload, .len = len };
+			uint8_t m;
+			const uint8_t *name;
+			uint32_t name_len;
+			uint8_t want;
+			if (r_u8(&r, &m) && r_string(&r, &name, &name_len) &&
+			    r_u8(&r, &want)) {
+				(void)name;
+				(void)name_len;
+				if (want) {
+					struct writer w = {
+					    .p = ssh_tx_payload,
+					    .cap = SSH_TX_PAYLOAD_SIZE };
+					w_u8(&w, SSH_MSG_REQUEST_FAILURE);
+					ssh_send_packet(w.p, w.len);
+				}
+			}
+		} else if (msg == SSH_MSG_CHANNEL_DATA) {
+			/* Ignore stdin before a channel request (e.g. exec input). */
+		} else if (msg == SSH_MSG_CHANNEL_CLOSE ||
+		    msg == SSH_MSG_DISCONNECT) {
+			return;
+		} else if (msg == SSH_MSG_IGNORE || msg == SSH_MSG_DEBUG) {
+			/* ignore */
+		}
+	}
+	if (exec_started) {
+		ssh_run_exec(exec_cmd);
+	} else if (shell_started) {
+		ssh_run_interactive_shell();
+	}
+}
+
+/*
+ * Per-connection driver, called from the accept loop in rp_sshd_thread(). It allocates
+ * the session buffers, publishes the accepted socket in ssh_so, runs the key exchange
+ * and then the authenticated session, and finally flushes, closes the socket and frees
+ * the buffers. The definition omits an explicit return type, so it is an old-style
+ * implicit-int function and never returns a value.
+ */
+static ssh_handle_connection(struct socket *so)
+{
+	/*
+	 * UMA caches are drained before the multi-kilobyte M_TEMP allocation below, because
+	 * the RP2350 port runs with a small pool of free pages and the allocation is only
+	 * needed for the duration of one connection.
+	 */
+	uma_reclaim(UMA_RECLAIM_DRAIN);
+	ssh_bufs = malloc(sizeof(*ssh_bufs), M_TEMP, M_WAITOK | M_ZERO);
+	ssh_in_session = true;
+	ssh_so = so;
+	ssh_channel_open = false;
+	ssh_in.active = false;
+	ssh_out.active = false;
+	bzero(&ssh_in, sizeof(ssh_in));
+	bzero(&ssh_out, sizeof(ssh_out));
+	printf("rp2350: sshd connection accepted\n");
+	/*
+	 * The whole session is served synchronously on this thread, one connection at a
+	 * time; a second client that connects while this one is active simply waits in the
+	 * listen completion queue.
+	 */
+	if (ssh_do_kex())
+		ssh_session_data();
+	ssh_tcp_flush();
+	if (ssh_so != NULL) {
+		ssh_so = NULL;
+		soclose(so);
+	}
+	printf("rp2350: sshd connection closed\n");
+	ssh_in_session = false;
+	/*
+	 * malloc() with M_WAITOK never returns NULL, so this test is defensive; clearing the
+	 * pointer afterwards guarantees a later connection cannot observe a stale block.
+	 */
+	if (ssh_bufs != NULL) {
+		free(ssh_bufs, M_TEMP);
+		ssh_bufs = NULL;
+	}
+}
+
+/*
+ * The sshd kernel thread body. It adopts thread0's credentials, waits for the Ethernet
+ * link and DHCP configuration, initialises the host key, creates a TCP listening socket
+ * on port 22 bound to the board address, and then serves connections in a loop. Every
+ * failure path jumps to done:, which closes the listener and parks the thread forever
+ * rather than letting it exit.
+ */
+static void
+rp_sshd_thread(void *arg __unused)
+{
+	struct sockaddr_in sin;
+	struct socket *lso = NULL, *cso = NULL;
+	uint32_t ip;
+	int error, i;
+
+	/*
+	 * A freshly created kernel thread has no credentials of its own, so it borrows
+	 * process 0's ucred. socreate() requires a valid ucred to attribute the socket, and
+	 * this is what makes the socket appear as owned by the kernel.
+	 */
+	curthread->td_ucred = thread0.td_ucred;
+	curthread->td_realucred = thread0.td_realucred;
+	uma_reclaim(UMA_RECLAIM_DRAIN);
+	if (rp_ssh_auth_seed() != 0)
+		printf("rp2350: sshd: authorized key seed failed\n");
+
+	/*
+	 * Waits for the CYW43439 link to come up, polling the Ethernet driver between 100
+	 * microsecond delays; without a carrier the listen socket would bind but never
+	 * receive a connection.
+	 */
+	for (i = 0; i < 20000 && !rp_eth_link_up(); i++) {
+		rp_eth_poll();
+		DELAY(100);
+	}
+	if (!rp_eth_link_up()) {
+		printf("rp2350: sshd failed: et0 link down\n");
+		goto done;
+	}
+	/*
+	 * Waits for DHCP to finish configuring an address, yielding to other threads between
+	 * polls so the scheduler keeps running while the network settles.
+	 */
+	for (i = 0; i < 20000 && !rp_eth_dhcp_configured(); i++) {
+		rp_eth_poll();
+		kern_yield(PRI_USER);
+		DELAY(100);
+	}
+	/*
+	 * Host key and RNG initialisation happens once, before the listener exists; a
+	 * failure here is fatal because the server could not authenticate any client.
+	 */
+	if (!ssh_crypto_ready && ssh_crypto_setup() != 0) {
+		printf("rp2350: sshd failed: crypto init\n");
+		goto done;
+	}
+	printf("rp2350: sshd: crypto ready (%u-byte host key blob)\n",
+	    (unsigned)ssh_host_key_blob_len);
+	/*
+	 * Creates the TCP listener with socreate() and binds it to port 22 on the current
+	 * board address. The backlog of 2 passed to solisten() is enough for the
+	 * single-connection model, since extra clients simply queue in sol_comp.
+	 */
+	error = socreate(PF_INET, &lso, SOCK_STREAM, IPPROTO_TCP,
+	    curthread->td_ucred, curthread);
+	if (error != 0) {
+		printf("rp2350: sshd: socreate failed: %d\n", error);
+		goto done;
+	}
+	bzero(&sin, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(22);
+	ip = rp_eth_get_ip();
+	sin.sin_addr.s_addr = htonl(ip);
+	error = sobind(lso, (struct sockaddr *)&sin, curthread);
+	if (error == 0)
+		error = solisten(lso, 2, curthread);
+	if (error != 0) {
+		printf("rp2350: sshd: bind/listen failed: %d\n", error);
+		goto done;
+	}
+	printf("rp2350: sshd listening on %u.%u.%u.%u:22 "
+	    "(FreeBSD TCP sockets)\n",
+	    (ip >> 24) & 0xff, (ip >> 16) & 0xff, (ip >> 8) & 0xff,
+	    ip & 0xff);
+	/*
+	 * Accept loop. Each iteration polls the Ethernet driver, then checks the listen
+	 * socket's completion queue under SOCK_LOCK; a completed connection is dequeued with
+	 * solisten_dequeue() and served inline by ssh_handle_connection(), so only one
+	 * session runs at a time. With nothing pending the thread sleeps on the socket for
+	 * one tick with PNOLOCK, which is safe because SOCK_UNLOCK was taken first.
+	 */
+	for (;;) {
+		rp_eth_poll();
+		SOCK_LOCK(lso);
+		if (!TAILQ_EMPTY(&lso->sol_comp)) {
+			error = solisten_dequeue(lso, &cso, 0);
+			if (error == 0 && cso != NULL)
+				ssh_handle_connection(cso);
+			cso = NULL;
+			continue;
+		}
+		SOCK_UNLOCK(lso);
+		tsleep(&lso, PNOLOCK, "sshacc", 1);
+	}
+/*
+ * Shutdown path: the listener is closed and the thread then sleeps forever, so a failed
+ * start never leaves a dead thread for the scheduler to reap.
+ */
+done:
+	if (lso != NULL)
+		soclose(lso);
+	for (;;)
+		tsleep(&lso, PNOLOCK, "sshdone", 0);
+}
+
+/*
+ * SYSINIT constructor that creates the sshd kernel thread. A failure to create the
+ * thread is treated as fatal, since the rest of the system has no way to notice a
+ * missing server.
+ */
+static void
+rp_sshd_start(void *dummy __unused)
+{
+	if (kthread_add(rp_sshd_thread, NULL, NULL, NULL, 0, 0,
+	    "sshd") != 0)
+		panic("sshd: kthread_add failed");
+}
+/*
+ * Registers rp_sshd_start() at SI_SUB_LAST, SI_ORDER_SEVENTH, placing it at the very end
+ * of the boot SYSINIT sequence so the Ethernet, flash and TRNG drivers it depends on are
+ * already initialised before the server starts listening.
+ */
+SYSINIT(rp2350_sshd_start, SI_SUB_LAST, SI_ORDER_SEVENTH, rp_sshd_start, NULL);

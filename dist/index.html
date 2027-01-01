@@ -61,9 +61,9 @@
     <h1>Read the Pico2BSD port</h1>
     <p class="hero-lede">A static source browser for the new and changed code that boots real FreeBSD 15.2 on the Raspberry Pi RP2350 — the Cortex-M33 machine layer, kernel SSH/VFS/networking glue, the core-1 CYW43439 raw bridge and the two upstream patches. Unmodified FreeBSD sources are not duplicated here; every upstream reference links to the annotated <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented</a> browser.</p>
     <div class="hero-stats">
-      <div><strong>133</strong><span>port files</span></div>
-      <div><strong>17,930</strong><span>source lines</span></div>
-      <div><strong>2</strong><span>upstream patches</span></div>
+      <div><strong>134</strong><span>port files</span></div>
+      <div><strong>18,285</strong><span>source lines</span></div>
+      <div><strong>44</strong><span>annotated files</span></div>
       <div><strong>64</strong><span>boot trace lines</span></div>
       <div><strong>6</strong><span>boot stages</span></div>
     </div>
@@ -90,9 +90,10 @@
   <div class="path-card">
     <div class="path-tag">Path 02 · Reference</div>
     <h2><a href="files.html">Browse the port source files</a></h2>
-    <p>Only the code that differs from upstream FreeBSD 15.2: port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling.</p>
-    <div class="path-meta">133 files across 12 directory groups</div>
+    <p>Only the code that differs from upstream FreeBSD 15.2: port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling. 44 C, header and assembly files carry side-by-side AI annotations generated with the local <code>Qwen4-35B-A3B</code> model.</p>
+    <div class="path-meta">134 files across 12 directory groups <span>·</span> 44 annotated <span>·</span> 2 upstream patches</div>
     <a class="path-cta" href="files.html">Open the file browser →</a>
+    <a class="link" href="files.annotated.html">Browse annotated files only →</a>
   </div>
   <div class="path-card">
     <div class="path-tag">Path 03 · Live</div>
@@ -116,75 +117,75 @@
       <div class="eyebrow">Start here · Port highlights</div>
       <h2>Eight key files from the port layer</h2>
     </div>
-    <a class="link" href="files.html">Browse all 133 port files →</a>
+    <a class="link" href="files.html">Browse all 134 port files →</a>
   </div>
   <div class="annotated-grid interesting-grid">
-    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/start.S.html">
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/start.S.html#annotated">
       <div class="annotated-card-top">
-        <span class="badge annotated">Port glue</span>
+        <span class="badge port">Port glue</span> <span class="badge annotated">Annotated</span>
         <span class="pill">Assembly</span>
       </div>
       <strong class="interesting-title">Cortex-M33 reset, .data copy and mi_startup() call</strong>
       <code class="annotated-path">freebsd/sys/arm/rp2350/start.S</code>
       <div class="annotated-meta">64 lines</div>
     </a>
-    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/machdep.c.html">
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/machdep.c.html#annotated">
       <div class="annotated-card-top">
-        <span class="badge annotated">Port glue</span>
+        <span class="badge port">Port glue</span> <span class="badge annotated">Annotated</span>
         <span class="pill">C</span>
       </div>
       <strong class="interesting-title">UART0/USB console, panic, dmesg and machine SYSINIT</strong>
       <code class="annotated-path">freebsd/sys/arm/rp2350/machdep.c</code>
       <div class="annotated-meta">216 lines</div>
     </a>
-    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/sched.c.html">
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/sched.c.html#annotated">
       <div class="annotated-card-top">
-        <span class="badge annotated">Port glue</span>
+        <span class="badge port">Port glue</span> <span class="badge annotated">Annotated</span>
         <span class="pill">C</span>
       </div>
       <strong class="interesting-title">RP2350 timer, DPCPU, kthreads, SysTick/PendSV and ULE glue</strong>
       <code class="annotated-path">freebsd/sys/arm/rp2350/sched.c</code>
       <div class="annotated-meta">927 lines</div>
     </a>
-    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/vfs.c.html">
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/vfs.c.html#annotated">
       <div class="annotated-card-top">
-        <span class="badge annotated">Port glue</span>
+        <span class="badge port">Port glue</span> <span class="badge annotated">Annotated</span>
         <span class="pill">C</span>
       </div>
       <strong class="interesting-title">Ramfs, /dev vnodes, sysent table, MPU/PSP userland and ELF loader</strong>
       <code class="annotated-path">freebsd/sys/arm/rp2350/vfs.c</code>
       <div class="annotated-meta">2894 lines</div>
     </a>
-    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/net.c.html">
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/net.c.html#annotated">
       <div class="annotated-card-top">
-        <span class="badge annotated">Port glue</span>
+        <span class="badge port">Port glue</span> <span class="badge annotated">Annotated</span>
         <span class="pill">C</span>
       </div>
       <strong class="interesting-title">Loopback ifnet/netisr around imported mbuf/socket/netinet</strong>
       <code class="annotated-path">freebsd/sys/arm/rp2350/net.c</code>
       <div class="annotated-meta">1549 lines</div>
     </a>
-    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/ethernet.c.html">
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/ethernet.c.html#annotated">
       <div class="annotated-card-top">
-        <span class="badge annotated">Port glue</span>
+        <span class="badge port">Port glue</span> <span class="badge annotated">Annotated</span>
         <span class="pill">C</span>
       </div>
       <strong class="interesting-title">et0 driver edge over core-1 raw CYW43439 rings and RIB/ARP</strong>
       <code class="annotated-path">freebsd/sys/arm/rp2350/ethernet.c</code>
       <div class="annotated-meta">871 lines</div>
     </a>
-    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/sshd.c.html">
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/sshd.c.html#annotated">
       <div class="annotated-card-top">
-        <span class="badge annotated">Port glue</span>
+        <span class="badge port">Port glue</span> <span class="badge annotated">Annotated</span>
         <span class="pill">C</span>
       </div>
       <strong class="interesting-title">Kernel SSH-2 server with per-device ECDSA host key and shell</strong>
       <code class="annotated-path">freebsd/sys/arm/rp2350/sshd.c</code>
       <div class="annotated-meta">1811 lines</div>
     </a>
-    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/console_shell.c.html">
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/console_shell.c.html#annotated">
       <div class="annotated-card-top">
-        <span class="badge annotated">Port glue</span>
+        <span class="badge port">Port glue</span> <span class="badge annotated">Annotated</span>
         <span class="pill">C</span>
       </div>
       <strong class="interesting-title">Interactive /dev/console shell kthread over UART0/USB RX</strong>
@@ -251,7 +252,7 @@
     <div><div class="eyebrow">How it is built</div><h2>A static site with no server required</h2></div>
   </div>
   <div class="feature-grid">
-    <div class="feature"><h3>Highlighted ahead of time</h3><p>Every port source file is tokenised by Pygments during the build and written with the same Chroma token classes and Iosevka font as the upstream browser. The page only loads HTML, CSS and a small progressive-enhancement script.</p></div>
+    <div class="feature"><h3>Annotated by local AI</h3><p>Port code is annotated with the same <code>freebsd-src-comment</code> annotator and local llama.cpp <code>Qwen4-35B-A3B</code> model used for the upstream browser. File pages offer side-by-side annotations aligned by line diff plus the full commented copy.</p></div>
     <div class="feature"><h3>Honest scope boundary</h3><p>Only port-specific and patched code is rendered locally. Port pages carry chips for the upstream FreeBSD files they wrap, patches link the exact upstream files they modify, and boot-trace lines link upstream sources externally.</p></div>
     <div class="feature"><h3>Real trace, real demo</h3><p>The boot trace is captured from a real rp2350sim console run of the final ELF image. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
   </div>

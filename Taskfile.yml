@@ -89,6 +89,11 @@ tasks:
     cmds:
       - python3 scripts/build_site.py
 
+  annotate:
+    desc: Annotate port C/header/assembly sources via local llama.cpp (pass flags/targets with --)
+    cmds:
+      - ./scripts/annotate_pico2bsd.sh {{.CLI_ARGS}}
+
   dist:serve:
     desc: Serve the GitHub Pages dist/ site locally on http://127.0.0.1:8789
     cmds:

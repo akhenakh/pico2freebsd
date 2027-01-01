@@ -1,0 +1,109 @@
+/*
+ * Userland Thumb-2 assembly providing user_syscall(), a generic wrapper that invokes an
+ * arbitrary FreeBSD system call on ARM. It implements the ARM EABI syscall interface:
+ * the call number is delivered in r7, up to four arguments in r0-r3, and the kernel is
+ * entered with svc #0. The kernel reports failure by setting the carry flag on return,
+ * so the stub negates r0 in that case to produce the negative errno that C callers
+ * expect. Callee-saved registers r4-r8 and the link register are preserved across the
+ * trap.
+ */
+/* FreeBSD ARM EABI syscall stub: r7 = syscall, r0-r5 args, svc #0. */
+	/*
+	 * Selects the unified ARM/Thumb assembly syntax, required for Thumb-2 constructs
+	 * such as the IT block used below and for interworking between ARM and Thumb state.
+	 */
+	.syntax unified
+	/*
+	 * Switches the assembler to Thumb instruction encoding (16-bit with 32-bit Thumb-2
+	 * extensions), matching the .thumb_func attribute applied to user_syscall.
+	 */
+	.thumb
+	/* Places the following code in the executable text (code) section. */
+	.text
+	/*
+	 * Aligns the function entry to a 4-byte boundary (2^2), the standard alignment for a
+	 * Thumb function entry and for efficient branching.
+	 */
+	.align 2
+	/*
+	 * Exports the user_syscall symbol so the linker makes it visible to other
+	 * translation units; userland code calls it to make raw system calls.
+	 */
+	.global user_syscall
+	/*
+	 * Tags the symbol as a function, helping the linker and debuggers treat it as
+	 * executable code rather than data.
+	 */
+	.type user_syscall, %function
+	/*
+	 * Marks user_syscall as a Thumb function, setting the appropriate bit in the symbol
+	 * address so branches and calls to it correctly target Thumb state.
+	 */
+	.thumb_func
+/*
+ * Entry point of user_syscall(). The prologue saves the callee-saved registers r4-r8 and
+ * the link register, then shuffles the incoming arguments into the ARM syscall register
+ * layout before trapping with svc #0. The function returns the syscall result in r0, or
+ * a negative errno on failure.
+ */
+user_syscall:
+	/*
+	 * Prologue: push the callee-saved registers r4-r8 and lr (24 bytes). r4 and r5 are
+	 * used as temporaries below, r7 will hold the syscall number, and lr is saved so the
+	 * epilogue can return. Saving these per the ARM AAPCS preserves them for the caller.
+	 */
+	push	{r4-r8, lr}
+	/*
+	 * Stash the syscall number (passed in r0) into callee-saved r4, because r0 is about
+	 * to be overwritten while the arguments are shifted into place.
+	 */
+	mov	r4, r0			/* syscall number */
+	/*
+	 * Load the fifth argument (a4) from the caller's stack. Under the AAPCS only r0-r3
+	 * carry arguments, so a4 sits at [sp] on entry; the 24-byte push above moved it to
+	 * [sp, #24]. It is saved in callee-saved r5 before r3 is reused.
+	 */
+	ldr	r5, [sp, #24]		/* fifth argument (a4) */
+	/*
+	 * Copy the syscall number from r4 into r7, the register the ARM kernel reads to
+	 * identify which system call to perform.
+	 */
+	mov	r7, r4
+	/*
+	 * Shift the remaining arguments into the syscall argument registers: a1 (r1) to r0,
+	 * a2 (r2) to r1, a3 (r3) to r2, and a4 (held in r5) to r3. After this block r7 holds
+	 * the call number and r0-r3 hold the four arguments, exactly the layout the svc trap
+	 * expects.
+	 */
+	mov	r0, r1
+	mov	r1, r2
+	mov	r2, r3
+	mov	r3, r5
+	/*
+	 * Raise the supervisor call (software interrupt) to enter the kernel. The kernel
+	 * dispatches on r7 and passes r0-r3 as arguments; on return r0 holds the result and
+	 * the carry flag indicates success or error.
+	 */
+	svc	#0
+	/*
+	 * Begin a Thumb-2 If-Then block conditioned on carry set (cs). Most Thumb
+	 * instructions cannot be conditional, so IT is used to make the following
+	 * instruction execute only when the kernel signalled an error.
+	 */
+	it	cs
+	/*
+	 * If carry is set, compute r0 = 0 - r0, negating the kernel error code into the
+	 * negative errno that C callers expect. When carry is clear the instruction is
+	 * skipped and r0 already holds the successful result.
+	 */
+	rsbcs	r0, r0, #0		/* carry => -errno */
+	/*
+	 * Epilogue: restore r4-r8 and load the saved link register into pc, returning to the
+	 * caller with the result in r0.
+	 */
+	pop	{r4-r8, pc}
+	/*
+	 * Record the size of user_syscall as the distance from its start to the current
+	 * location, for symbol tables and debuggers.
+	 */
+	.size user_syscall, .-user_syscall

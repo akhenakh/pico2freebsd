@@ -729,7 +729,7 @@
         if (f[1]) {
           var badge = document.createElement("span");
           badge.className = "badge annotated";
-          badge.textContent = "Port";
+          badge.textContent = "Annotated";
           a.appendChild(badge);
         }
         frag.appendChild(a);
@@ -976,7 +976,7 @@
     if (q === "") {
       var label = document.createElement("div");
       label.className = "search-section-label";
-      label.textContent = "Source files";
+      label.textContent = "Annotated files";
       resultsEl.appendChild(label);
     }
 
@@ -1003,8 +1003,8 @@
       if (fileAnnotated && fileAnnotated[r.path]) {
         var badge = document.createElement("span");
         badge.className = "res-kind";
-        badge.style.color = "var(--accent)";
-        badge.textContent = "port";
+        badge.style.color = "var(--annotated)";
+        badge.textContent = "annotated";
         a.appendChild(badge);
       }
       var p = document.createElement("span");

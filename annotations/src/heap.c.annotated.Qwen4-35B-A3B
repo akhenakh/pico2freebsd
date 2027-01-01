@@ -1,0 +1,91 @@
+/*
+ * SPDX license identifier: this file is distributed under the BSD-2-Clause license,
+ * matching the rest of the RP2350 port.
+ */
+/* SPDX-License-Identifier: BSD-2-Clause */
+/*
+ * File purpose: provides a strong _sbrk() implementation so that the core-1 Pico
+ * SDK/newlib heap (used by malloc/free on the second core) is confined below the FreeBSD
+ * SRAM aperture. Without this override the default newlib/Pico SDK break would grow into
+ * memory owned by the FreeBSD kernel image, so the bound enforced here is a link-time
+ * contract between the linker script and this routine.
+ */
+/* Keep the core-1 Pico SDK/newlib heap below the FreeBSD SRAM region. */
+/*
+ * Standard definitions header: supplies size_t, ptrdiff_t and NULL used by the pointer
+ * arithmetic and the error return below.
+ */
+#include <stddef.h>
+/*
+ * Standard integer types header: supplies the fixed-width integer types relied on by the
+ * surrounding Pico SDK/newlib build.
+ */
+#include <stdint.h>
+/*
+ * errno header: supplies the errno variable and the ENOMEM code set on the failure path
+ * when the heap would exceed __HeapLimit.
+ */
+#include <errno.h>
+
+/*
+ * Linker-provided symbol: &end marks the end of the BSS/data image and is the initial
+ * program break, i.e. the first address the heap may hand out. It is resolved by the
+ * linker script, not defined here.
+ */
+extern char end;
+/*
+ * Linker-provided symbol: &__HeapLimit is the highest address the core-1 heap is allowed
+ * to reach. It is placed by the linker script just below the FreeBSD SRAM region so that
+ * heap growth can never collide with the kernel image.
+ */
+extern char __HeapLimit;
+
+/*
+ * Current heap break: the first free byte above the allocated heap. Lazily initialised
+ * to &end on the first _sbrk() call and advanced by each successful request. This is a
+ * plain static with no locking, appropriate for the single-core-1 newlib heap it serves.
+ */
+static char *heap_end;
+
+/*
+ * _sbrk(): the newlib heap-growth syscall, called by malloc()/free() (and directly by
+ * newlib startup) to move the program break up by incr bytes and return the previous
+ * break. This strong definition replaces the default Pico SDK/newlib _sbrk so the break
+ * is clamped to __HeapLimit. On success it returns the old break and advances heap_end;
+ * on failure it sets errno to ENOMEM and returns (void *)-1, the convention newlib
+ * expects. There is no shrink path here (negative incr is not specially handled) and no
+ * synchronization, matching single-threaded core-1 use.
+ */
+void *
+_sbrk(int incr)
+{
+	char *prev, *next;
+
+	/*
+	 * Lazy initialisation: on the first call heap_end is NULL, so seed it with &end, the
+	 * linker-supplied start of the heap just above BSS. Subsequent calls skip this and
+	 * reuse the advanced break.
+	 */
+	if (heap_end == NULL)
+		heap_end = &end;
+	prev = heap_end;
+	next = prev + incr;
+	/*
+	 * Bound check: if advancing the break by incr would push past &__HeapLimit the
+	 * request is refused. This is the invariant that keeps the core-1 heap out of the
+	 * FreeBSD SRAM aperture; the caller sees the standard newlib failure signal (errno =
+	 * ENOMEM, return (void *)-1) and malloc() reports allocation failure rather than
+	 * corrupting the kernel image.
+	 */
+	if (next > &__HeapLimit) {
+		errno = ENOMEM;
+		return ((void *)-1);
+	}
+	/*
+	 * Commit the new break and return the previous one: heap_end is only updated after
+	 * the bound check passes, so a failed request leaves the heap unchanged and the
+	 * returned prev is the address the caller now owns.
+	 */
+	heap_end = next;
+	return (prev);
+}

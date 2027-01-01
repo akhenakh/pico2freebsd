@@ -1,0 +1,56 @@
+/*
+ * Compatibility shim that exposes just enough of the C time interface for mbedTLS to
+ * build against the RP2350 (Pico SDK) target. Rather than pulling in the full system
+ * time.h, it declares only the one entry point the library actually references, time(),
+ * plus the type it returns, so that mbedTLS translation units compiled for this board
+ * see a stable, minimal prototype set instead of whatever the SDK's libc headers happen
+ * to provide. The header is intended to be reachable through the include path used for
+ * the mbedTLS build, so any source that includes <time.h> in that context picks up these
+ * declarations.
+ */
+/* FreeBSD/RP2350 mbedTLS compat. */
+/*
+ * Include guard for this header. The same shim can be reached more than once through
+ * different include paths in the mbedTLS build, and the guard keeps repeated inclusion
+ * harmless and avoids redeclaring time() with a conflicting declaration.
+ */
+#ifndef _RP2350_TIME_H_
+#define _RP2350_TIME_H_
+/*
+ * Feature-test macro cleanup. _POSIX_C_SOURCE is a feature-test macro that changes which
+ * declarations system headers expose; if the surrounding build has already defined it,
+ * the declarations pulled in below could be gated or given different visibility than
+ * this shim expects. Undefining it here normalises the environment so that the
+ * sys/types.h inclusion and the time() prototype that follow are emitted
+ * unconditionally, independent of how the RP2350 toolchain was configured.
+ */
+#ifdef _POSIX_C_SOURCE
+#undef _POSIX_C_SOURCE
+#endif
+/*
+ * Supplies the basic system types used by the prototype below, in particular time_t (the
+ * arithmetic/calendar time type returned by time()). This is the only real dependency of
+ * the shim; nothing else from the system headers is needed, which is the point of
+ * keeping the header this small.
+ */
+#include <sys/types.h>
+/*
+ * Incomplete-type forward declaration of struct tm. It lets mbedTLS code that only forms
+ * pointers to, or passes around, a struct tm compile without requiring the full
+ * structure definition (year, month, mday, ... and any layout assumptions) to be visible
+ * in this build. Because the type is incomplete here, nothing may dereference or size a
+ * struct tm based solely on this header; the full definition must come from elsewhere if
+ * the code needs it.
+ */
+struct tm;
+/*
+ * Prototype for the standard library time(): it returns the current calendar time as a
+ * time_t counted in seconds since the Epoch, and, when its argument is non-NULL, also
+ * stores that value through the pointer. Declaring it here rather than including the
+ * real header means the RP2350 build must agree with the libc on the exact signature; a
+ * mismatch would be a link-time or compile-time error rather than a silent misbehaviour,
+ * since the definition lives in the target's C library and not in this tree.
+ */
+time_t time(time_t *);
+/* Closes the include guard opened above. */
+#endif

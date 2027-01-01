@@ -1,0 +1,821 @@
+/*
+ * Shared command engine for the two interactive front ends on FreeBSD/RP2350: the kernel
+ * SSH-2 daemon in freebsd/sys/arm/rp2350/sshd.c and the /dev/console shell in
+ * freebsd/sys/arm/rp2350/console_shell.c. Both call rp_shell_exec() with a
+ * per-connection struct rp_shell_ctx and a caller-supplied output buffer, and every
+ * command runs directly in kernel thread context against the real FreeBSD VFS and inet
+ * stack - there is no userland process, no fork and no privilege separation between
+ * commands. Responsibilities: (1) split a command line on ';' into individual commands,
+ * (2) dispatch each one to a handler that formats text into the output buffer, (3)
+ * return a shell-style status (0 success, 1 runtime failure, 127 unknown command).
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * FreeBSD/RP2350 shell command engine shared by the kernel SSH-2 daemon and
+ * the interactive /dev/console shell.  Commands run in kernel context over
+ * the real FreeBSD VFS and network stack.
+ */
+/*
+ * Basic kernel parameters and the common type/macro set (size_t and friends) used by
+ * every handler below.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel declarations: snprintf(), strlcpy(), bzero(), memcpy() and the string
+ * helpers that the command table is built from.
+ */
+#include <sys/systm.h>
+/*
+ * errno definitions; the VFS and route helpers report failure with non-zero or negative
+ * codes that the handlers turn into shell messages.
+ */
+#include <sys/errno.h>
+/*
+ * Socket domain/protocol constants and struct sockaddr, needed by the network commands
+ * and by the extern declarations further down.
+ */
+#include <sys/socket.h>
+/*
+ * struct socket and its send/receive buffers; the network helpers this shell drives
+ * (sosend/soreceive in freebsd/sys/arm/rp2350/dns.c) work on real sockets.
+ */
+#include <sys/socketvar.h>
+/*
+ * struct ucred credential definitions; commands execute with the calling kernel thread's
+ * credentials, which the RP2350 daemons set to thread0's.
+ */
+#include <sys/ucred.h>
+/*
+ * struct uio and struct iovec, used by the socket-based helpers the shell commands
+ * invoke.
+ */
+#include <sys/uio.h>
+
+/*
+ * IPv4 definitions (struct sockaddr_in, AF_INET, htons/htonl) used when formatting
+ * addresses for ifconfig and route output.
+ */
+#include <netinet/in.h>
+
+/*
+ * Local header freebsd/sys/arm/rp2350/shell.h, supplying struct rp_shell_ctx (the
+ * per-connection scratch buffers one, path, data and line2) and the RP_SHELL_CMD_MAX,
+ * RP_SHELL_LINE_MAX and RP_SHELL_OUT_MAX sizing macros.
+ */
+#include "shell.h"
+
+/*
+ * Hand-declared interface to the rest of the RP2350 kernel. These are the same
+ * prototypes freebsd/sys/arm/rp2350/sshd.c declares for itself; keeping them local
+ * avoids pulling extra headers into this translation unit. Each group maps to one
+ * command: rp_eth_* to freebsd/sys/arm/rp2350/ethernet.c, rp_vfs_* to the VFS layer,
+ * rp_dns_resolve() to freebsd/sys/arm/rp2350/dns.c, rp_sched_list_threads()/rp_vm_* to
+ * the scheduler and VM, and the dump helpers to their respective owners. All return a
+ * byte count in out on success or a negative value on failure.
+ */
+extern void rp_eth_poll(void);
+extern int rp_eth_link_up(void);
+extern const char *rp_eth_ssid(void);
+extern void rp_eth_get_mac(uint8_t mac[6]);
+extern uint32_t rp_eth_get_ip(void);
+extern uint32_t rp_eth_get_mask(void);
+extern uint32_t rp_eth_get_gateway(void);
+extern uint32_t rp_eth_get_dns(void);
+extern int rp_eth_dhcp_configured(void);
+extern int rp_vfs_read_file(const char *path, char *out, size_t cap);
+extern int rp_vfs_list_dir(const char *path, char *out, size_t cap);
+extern int rp_vfs_write_file(const char *path, const char *data, size_t len);
+extern int rp_vfs_mkdir(const char *path);
+extern int rp_vfs_unlink(const char *path);
+extern int rp_vfs_rename(const char *from, const char *to);
+extern int rp_vfs_df(char *out, size_t cap);
+extern int rp_eth_route_add(uint32_t net, uint32_t mask, uint32_t gw);
+extern int rp_eth_route_del(uint32_t net, uint32_t mask, uint32_t gw);
+extern int rp_dns_resolve(const char *name, char *out, size_t cap);
+extern int tcp_sendspace, tcp_recvspace;
+extern int rp_sched_list_threads(char *buf, size_t cap);
+extern uint32_t rp_vm_total_pages(void);
+extern uint32_t rp_vm_free_pages(void);
+extern uint32_t rp_eth_get_lease(void);
+extern int rp_eth_arp_dump(char *out, size_t cap);
+extern int rp_eth_route_dump(char *out, size_t cap);
+extern int rp_eth_stats_dump(char *out, size_t cap);
+extern int rp_eth_ntp_query(char *out, size_t cap);
+extern int rp_console_dmesg(char *out, size_t cap);
+extern void rp_usb_cdc_stats(uint32_t *tx, uint32_t *tx_drop, uint32_t *rx,
+    int *configured);
+extern int rp_vfs_trace_dump(char *out, size_t cap);
+/*
+ * The rp2350_* tick and preemption counters are volatile globals updated by the SysTick
+ * handler and the softclock. Reading them from a shell command is a plain unsynchronised
+ * load, which is acceptable for a diagnostic snapshot but means the values are only
+ * approximately consistent with each other.
+ */
+extern volatile uint32_t rp2350_systick_ticks;
+extern volatile uint32_t rp2350_hardclock_ticks;
+extern volatile uint32_t rp2350_softclock_runs;
+extern volatile uint32_t rp2350_preempts;
+extern volatile uint32_t rp2350_preempt_pending;
+extern int bootverbose;
+extern int hz;
+
+/*
+ * Append s to the caller's output buffer, stopping at cap - 1 bytes and always leaving a
+ * NUL terminator. Every handler in shell_one() builds its reply through this helper so
+ * that truncation is silent and the buffer is always a valid C string; the running
+ * length is carried in *len so successive appends concatenate. The guard on line 65
+ * means a zero-capacity buffer receives nothing at all, which is what lets
+ * rp_shell_exec() invoke a handler purely for its side effects.
+ */
+static void
+shell_out_append(char *out, size_t cap, size_t *len, const char *s)
+{
+	while (*s != '\0' && *len + 1 < cap)
+		out[(*len)++] = *s++;
+	if (cap > 0)
+		out[*len < cap ? *len : cap - 1] = '\0';
+}
+
+/*
+ * Strict dotted-quad parser: exactly four decimal octets in the range 0-255 separated by
+ * '.', with no leading-zero or shorthand forms accepted. The result is packed with the
+ * first octet in the most significant byte, the same convention as rp_eth_ip in
+ * freebsd/sys/arm/rp2350/ethernet.c, so it can be handed straight to rp_eth_route_add()
+ * or compared against rp_eth_get_ip() without byte swapping. *endp is set to the first
+ * unconsumed character so callers can continue parsing (shell_parse_dest() uses it for
+ * the /plen suffix, the route command for the trailing gateway). Returns 0 on success,
+ * -1 on any malformed input.
+ */
+static int
+shell_parse_ipv4(const char *s, uint32_t *out, const char **endp)
+{
+	uint32_t v = 0;
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		unsigned oct = 0;
+		int digits = 0;
+
+		while (*s >= '0' && *s <= '9') {
+			oct = oct * 10 + (unsigned)(*s - '0');
+			if (oct > 255)
+				return (-1);
+			digits++;
+			s++;
+		}
+		if (digits == 0)
+			return (-1);
+		v = (v << 8) | oct;
+		if (i < 3) {
+			if (*s != '.')
+				return (-1);
+			s++;
+		}
+	}
+	if (endp != NULL)
+		*endp = s;
+	*out = v;
+	return (0);
+}
+
+/*
+ * Parse a route destination: either the literal keyword default (0.0.0.0/0) or an
+ * address with an optional /prefix-length suffix. Returns the masked network in *net and
+ * the mask in *mask using the same big-endian packing as shell_parse_ipv4(). The prefix
+ * loop rejects values above 32, and the shift on line 131 is guarded against plen == 0
+ * because shifting a uint32_t by 32 would be undefined behaviour. *endp again reports
+ * where parsing stopped so the caller can look for a gateway argument.
+ */
+static int
+shell_parse_dest(const char *s, uint32_t *net, uint32_t *mask,
+    const char **endp)
+{
+	const char *p;
+	uint32_t addr;
+	int plen = 32;
+
+	if (strncmp(s, "default", 7) == 0 &&
+	    (s[7] == '\0' || s[7] == ' ' || s[7] == '\t')) {
+		*net = 0;
+		*mask = 0;
+		if (endp != NULL)
+			*endp = s + 7;
+		return (0);
+	}
+	if (shell_parse_ipv4(s, &addr, &p) != 0)
+		return (-1);
+	if (*p == '/') {
+		p++;
+		plen = 0;
+		if (*p < '0' || *p > '9')
+			return (-1);
+		while (*p >= '0' && *p <= '9') {
+			plen = plen * 10 + (*p - '0');
+			if (plen > 32)
+				return (-1);
+			p++;
+		}
+	}
+	*mask = plen == 0 ? 0 : (0xffffffffu << (32 - plen));
+	*net = addr & *mask;
+	if (endp != NULL)
+		*endp = p;
+	return (0);
+}
+
+/*
+ * Dispatch one command (already trimmed of surrounding blanks by rp_shell_exec()) and
+ * format its reply into out[0..cap). Returns 0 on success, 1 for a runtime failure that
+ * produced a message, and 127 for an unknown command, mirroring sh(1) exit statuses. The
+ * body is a linear if/else chain matched with strcmp()/strncmp() on the raw command
+ * text, so argument parsing is per-command and there is no quoting, globbing,
+ * redirection beyond echo's '>' or pipeline support. Handlers either append through
+ * shell_out_append() or call snprintf() directly and then set len = strlen(out); the
+ * latter assumes cap > 0 so that snprintf() has terminated the buffer. Scratch space for
+ * paths and intermediate text comes from the caller's struct rp_shell_ctx (ctx->path,
+ * ctx->data, ctx->line2), which is why the context is passed even to commands that do
+ * not need it.
+ */
+static int
+shell_one(struct rp_shell_ctx *ctx, const char *cmd, char *out,
+    size_t cap, size_t *out_len)
+{
+	size_t len = 0;
+
+	/*
+	 * An empty command - what a trailing ';' or a ';;' produces - is a successful no-op,
+	 * matching sh(1).
+	 */
+	if (cap > 0)
+		out[0] = '\0';
+	if (cmd[0] == '\0') {
+		*out_len = 0;
+		return (0);
+	}
+	if (strcmp(cmd, "uname") == 0 || strcmp(cmd, "uname -a") == 0) {
+		shell_out_append(out, cap, &len,
+		    "FreeBSD 15.2-RELEASE-p0 RP2350 (Cortex-M33) arm\n");
+		shell_out_append(out, cap, &len,
+		    "core0=FreeBSD kernel+SSH core1=CYW43439 raw bridge\n");
+	/*
+	 * cat reads straight through rp_vfs_read_file() into the caller's output buffer, so
+	 * the file contents are the reply and no intermediate copy is made. ctx->path is
+	 * filled in afterwards only so the error message can echo the requested name; note
+	 * that the copy happens on the success path too.
+	 */
+	} else if (strncmp(cmd, "cat ", 4) == 0) {
+		char *path = ctx->path;
+		int n = rp_vfs_read_file(cmd + 4, out, cap);
+		strlcpy(path, cmd + 4, sizeof(ctx->path));
+		if (n < 0) {
+			shell_out_append(out, cap, &len, "cat: ");
+			shell_out_append(out, cap, &len, path);
+			shell_out_append(out, cap, &len,
+			    ": No such file or directory\n");
+		} else {
+			len = (size_t)n;
+		}
+	/*
+	 * ls defaults to the root directory when given no argument, otherwise it lists the
+	 * text following the command word. rp_vfs_list_dir() writes the directory listing
+	 * directly into the output buffer.
+	 */
+	} else if (strcmp(cmd, "ls") == 0 || strncmp(cmd, "ls ", 3) == 0) {
+		const char *path = strcmp(cmd, "ls") == 0 ? "/" : cmd + 3;
+		int n = rp_vfs_list_dir(path, out, cap);
+		if (n < 0) {
+			shell_out_append(out, cap, &len, "ls: ");
+			shell_out_append(out, cap, &len, path);
+			shell_out_append(out, cap, &len, ": No such file or directory\n");
+		} else {
+			len = (size_t)n;
+		}
+	} else if (strcmp(cmd, "ps") == 0) {
+		int n = rp_sched_list_threads(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	/*
+	 * vmstat mixes VM page counts from rp_vm_total_pages()/rp_vm_free_pages() with the
+	 * raw clock and preemption counters exported by the scheduler. The pendsv column is
+	 * fed rp2350_systick_ticks, so it duplicates the systick figure rather than
+	 * reporting a separate counter.
+	 */
+	} else if (strcmp(cmd, "vmstat") == 0) {
+		snprintf(out, cap,
+		    "pages total=%u free=%u\n"
+		    "clock systick=%u hardclock=%u softclock=%u pendsv=%u preempts=%u pending=%u\n",
+		    (unsigned)rp_vm_total_pages(),
+		    (unsigned)rp_vm_free_pages(),
+		    (unsigned)rp2350_systick_ticks,
+		    (unsigned)rp2350_hardclock_ticks,
+		    (unsigned)rp2350_softclock_runs,
+		    (unsigned)rp2350_systick_ticks,
+		    (unsigned)rp2350_preempts,
+		    (unsigned)rp2350_preempt_pending);
+		len = strlen(out);
+	} else if (strcmp(cmd, "arp") == 0) {
+		int n = rp_eth_arp_dump(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	} else if (strcmp(cmd, "route") == 0) {
+		int n = rp_eth_route_dump(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	/*
+	 * route add/del parses the destination with shell_parse_dest() and then an optional
+	 * trailing gateway. For 'route del' with no gateway the current default from
+	 * rp_eth_get_gateway() is substituted, because rp_eth_route_del() in
+	 * freebsd/sys/arm/rp2350/ethernet.c forwards to rp_route_del_gateway_prefix() and
+	 * needs the gateway to identify the route; 'route add' without a gateway is rejected
+	 * outright. Every failure path writes a message and returns 1, while success
+	 * produces no output at all.
+	 */
+	} else if (strncmp(cmd, "route add ", 10) == 0 ||
+	    strncmp(cmd, "route del ", 10) == 0) {
+		const char *p = cmd + 10;
+		const char *next;
+		uint32_t net, mask, gw = 0;
+		int adding = cmd[6] == 'a';
+		int rc;
+
+		/*
+		 * Skip the whitespace between the keyword and the destination.
+		 * shell_parse_dest() accepts either the literal word "default" or a dotted-quad
+		 * with an optional /plen suffix, so p is advanced past any run of spaces before
+		 * it is handed to the parser.
+		 */
+		while (*p == ' ')
+			p++;
+		/*
+		 * Parse the destination prefix. On failure the branch reports the error and
+		 * returns exit status 1 immediately rather than falling through, because there
+		 * is no meaningful route operation to attempt without a valid net/mask pair.
+		 * Note that *out_len is set explicitly on every early return so rp_shell_exec()
+		 * can still account for the bytes written into the caller's buffer.
+		 */
+		if (shell_parse_dest(p, &net, &mask, &next) != 0) {
+			shell_out_append(out, cap, &len, "route: bad destination\n");
+			*out_len = len;
+			return (1);
+		}
+		p = next;
+		while (*p == ' ')
+			p++;
+		/*
+		 * Optional gateway argument. If anything follows the destination it must be a
+		 * single dotted-quad that consumes the rest of the string (checked via *next ==
+		 * '\0'), so trailing garbage is rejected. For "route del" with no gateway the
+		 * current default gateway from rp_eth_get_gateway() is substituted, since
+		 * rp_eth_route_del() in freebsd/sys/arm/rp2350/ethernet.c removes the
+		 * gateway-prefix route keyed on that address.
+		 */
+		if (*p != '\0') {
+			if (shell_parse_ipv4(p, &gw, &next) != 0 ||
+			    *next != '\0') {
+				shell_out_append(out, cap, &len, "route: bad gateway\n");
+				*out_len = len;
+				return (1);
+			}
+		} else if (!adding) {
+			gw = rp_eth_get_gateway();
+		}
+		/*
+		 * An add with no gateway is an error: rp_eth_route_add() ultimately calls
+		 * rp_route_add_gateway_prefix() in freebsd/sys/arm/rp2350/ethernet.c, which
+		 * cannot install a route with a zero next hop. A delete is allowed to proceed
+		 * with the substituted default gateway.
+		 */
+		if (adding && gw == 0) {
+			shell_out_append(out, cap, &len, "route: missing gateway\n");
+			*out_len = len;
+			return (1);
+		}
+		/*
+		 * Dispatch to the et0 route helpers, which wrap the FreeBSD routing socket-free
+		 * nhop path (rp_route_add_gateway_prefix()/rp_route_del_gateway_prefix()). A
+		 * non-zero return means the routing table rejected the operation and the command
+		 * reports failure with status 1.
+		 */
+		rc = adding ? rp_eth_route_add(net, mask, gw) :
+		    rp_eth_route_del(net, mask, gw);
+		if (rc != 0) {
+			shell_out_append(out, cap, &len, "route: operation failed\n");
+			*out_len = len;
+			return (1);
+		}
+	/*
+	 * Read-only observability commands. netstat, ntp, arp, route (dump form), ps, vmstat
+	 * and dmesg all follow the same shape: call a dump helper that formats directly into
+	 * the caller's buffer and returns a byte count, then clamp a negative or zero result
+	 * to 0 so *out_len is never a huge size_t. rp_eth_stats_dump() in
+	 * freebsd/sys/arm/rp2350/ethernet.c clamps its own snprintf() result the same way.
+	 */
+	} else if (strcmp(cmd, "netstat") == 0) {
+		int n = rp_eth_stats_dump(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	} else if (strcmp(cmd, "ntp") == 0) {
+		int n = rp_eth_ntp_query(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	/*
+	 * dns and nslookup are aliases: the argument offset is chosen from the first
+	 * character, leading blanks are skipped, and rp_dns_resolve() in
+	 * freebsd/sys/arm/rp2350/dns.c formats the A-record answer into the output buffer.
+	 */
+	} else if (strncmp(cmd, "dns ", 4) == 0 ||
+	    strncmp(cmd, "nslookup ", 9) == 0) {
+		const char *arg = cmd + (cmd[0] == 'd' ? 4 : 9);
+		int n;
+
+		while (*arg == ' ')
+			arg++;
+		n = rp_dns_resolve(arg, out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	/*
+	 * A hand-formatted snapshot rather than a real sysctl MIB walk: the values come from
+	 * the same globals the rest of the port uses (hz, bootverbose, tcp_sendspace,
+	 * tcp_recvspace) plus the VM page counts and clock counters.
+	 */
+	} else if (strcmp(cmd, "sysctl") == 0) {
+		snprintf(out, cap,
+		    "kern.osrelease=15.2-RELEASE-p0\n"
+		    "hw.machine=arm\n"
+		    "hw.ncpu=1\n"
+		    "kern.hz=%d\n"
+		    "vm.stats.vm.v_page_count=%u\n"
+		    "vm.stats.vm.v_free_count=%u\n"
+		    "kern.systick=%u\n"
+		    "kern.hardclock=%u\n"
+		    "kern.softclock=%u\n"
+		    "kern.preempts=%u\n"
+		    "kern.preempt_pending=%u\n"
+		    "kern.bootverbose=%d\n"
+		    "kern.unprivileged_userland=1\n"
+		    "hw.mpu=on\n"
+		    "net.inet.ip.forwarding=0\n"
+		    "net.inet.tcp.sendspace=%d\n"
+		    "net.inet.tcp.recvspace=%d\n",
+		    hz, (unsigned)rp_vm_total_pages(),
+		    (unsigned)rp_vm_free_pages(),
+		    (unsigned)rp2350_systick_ticks,
+		    (unsigned)rp2350_hardclock_ticks,
+		    (unsigned)rp2350_softclock_runs,
+		    (unsigned)rp2350_preempts,
+		    (unsigned)rp2350_preempt_pending,
+		    bootverbose, tcp_sendspace, tcp_recvspace);
+		len = strlen(out);
+	/*
+	 * Toggles the global bootverbose in place. The kernel's own verbose printing reads
+	 * this variable, so the command changes console output for the remainder of the
+	 * boot.
+	 */
+	} else if (strcmp(cmd, "verbose") == 0) {
+		bootverbose = bootverbose ? 0 : 1;
+		snprintf(out, cap, "kern.bootverbose=%d\n", bootverbose);
+		len = strlen(out);
+	} else if (strcmp(cmd, "usb") == 0) {
+		uint32_t tx, drop, rx;
+		int configured;
+
+		rp_usb_cdc_stats(&tx, &drop, &rx, &configured);
+		snprintf(out, cap,
+		    "usb: cdc-acm configured=%d tx=%u rx=%u dropped=%u\n",
+		    configured, (unsigned)tx, (unsigned)rx,
+		    (unsigned)drop);
+		len = strlen(out);
+	/*
+	 * dmesg replays the console ring maintained by rp_console_dmesg() in
+	 * freebsd/sys/arm/rp2350/machdep.c; trace replays the VFS call trace. Both write
+	 * directly into the caller's buffer and report the byte count.
+	 */
+	} else if (strcmp(cmd, "dmesg") == 0) {
+		/*
+		 * dmesg replays the console ring maintained by rp_console_dmesg() in
+		 * freebsd/sys/arm/rp2350/machdep.c, which copies the oldest retained bytes out
+		 * of rp_dmesg_ring and NUL-terminates them. trace dumps the VFS/syscall trace
+		 * ring via rp_vfs_trace_dump(). Both return a byte count that is clamped to 0 on
+		 * failure, matching the other dump commands.
+		 */
+		int n = rp_console_dmesg(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	} else if (strcmp(cmd, "trace") == 0) {
+		int n = rp_vfs_trace_dump(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	/*
+	 * labs is a teaching aid: a static help text pointing at the other commands and at
+	 * freebsd/TEACHING.md. It writes with snprintf() and then takes strlen(out) as the
+	 * length, which is safe because cap is always the caller's remaining buffer and
+	 * snprintf() NUL-terminates within it.
+	 */
+	} else if (strcmp(cmd, "labs") == 0) {
+		snprintf(out, cap,
+		    "Teaching labs:\n"
+		    "  labs -> uname/ps/sysctl/vmstat/ifconfig/route/arp/netstat/ntp/dns/usb\n"
+		    "  dmesg/trace/verbose -> boot log, syscall trace, SYSINIT verbose switch\n"
+		    "  cat, ls, mkdir, rm, mv, df, echo > -> FreeBSD VFS syscalls\n"
+		    "  userland: unprivileged PSP + MPU + copyin checks\n"
+		    "  source map: freebsd/TEACHING.md\n");
+		len = strlen(out);
+	/*
+	 * pwd and whoami are fixed strings: the RP2350 VFS has no per-process cwd, so the
+	 * working directory is always "/", and every shell thread runs with thread0's
+	 * credentials, so the effective user is always root. help prints the full command
+	 * list and is the discovery path for the console shell in
+	 * freebsd/sys/arm/rp2350/console_shell.c.
+	 */
+	} else if (strcmp(cmd, "pwd") == 0) {
+		shell_out_append(out, cap, &len, "/\n");
+	} else if (strcmp(cmd, "whoami") == 0) {
+		shell_out_append(out, cap, &len, "root\n");
+	} else if (strcmp(cmd, "help") == 0) {
+		shell_out_append(out, cap, &len,
+		    "FreeBSD/RP2350 shell: uname, cat PATH, ls [PATH], "
+		    "mkdir PATH, rm PATH, mv FROM TO, echo TEXT [> PATH], df, "
+		    "pwd, whoami, ifconfig [-a|lo0|et0], ps, vmstat, sysctl, "
+		    "arp, route [add|del], netstat, ntp, dns NAME, usb, "
+		    "verbose, dmesg, trace, labs\n");
+	/*
+	 * Mutating VFS commands. mkdir, rm and mv each call into the rp_vfs_* helpers and
+	 * treat any non-zero return as failure, emitting a short diagnostic and returning
+	 * status 1. The rm branch echoes the offending path back so the user can see which
+	 * argument failed; note that cmd + 3 points into the caller's command string, which
+	 * is still valid because rp_shell_exec() copied it into ctx->one.
+	 */
+	} else if (strncmp(cmd, "mkdir ", 6) == 0) {
+		int rc = rp_vfs_mkdir(cmd + 6);
+		if (rc != 0) {
+			shell_out_append(out, cap, &len, "mkdir: failed\n");
+			*out_len = len;
+			return (1);
+		}
+	} else if (strncmp(cmd, "rm ", 3) == 0) {
+		int rc = rp_vfs_unlink(cmd + 3);
+		if (rc != 0) {
+			shell_out_append(out, cap, &len, "rm: ");
+			shell_out_append(out, cap, &len, cmd + 3);
+			shell_out_append(out, cap, &len, ": failed\n");
+			*out_len = len;
+			return (1);
+		}
+	/*
+	 * mv splits at the first space into a fixed 128-byte frombuf and passes the
+	 * remainder, with leading blanks skipped, as the destination to rp_vfs_rename(). An
+	 * over-long source name is rejected rather than truncated, so a long path cannot
+	 * silently rename the wrong file.
+	 */
+	} else if (strncmp(cmd, "mv ", 3) == 0) {
+		const char *from = cmd + 3;
+		const char *sp = strchr(from, ' ');
+		char frombuf[128];
+		size_t flen;
+		int rc;
+
+		if (sp == NULL) {
+			shell_out_append(out, cap, &len, "mv: need FROM TO\n");
+			*out_len = len;
+			return (1);
+		}
+		flen = (size_t)(sp - from);
+		if (flen == 0 || flen >= sizeof(frombuf)) {
+			shell_out_append(out, cap, &len, "mv: bad path\n");
+			*out_len = len;
+			return (1);
+		}
+		memcpy(frombuf, from, flen);
+		frombuf[flen] = '\0';
+		while (*sp == ' ')
+			sp++;
+		rc = rp_vfs_rename(frombuf, sp);
+		if (rc != 0) {
+			shell_out_append(out, cap, &len, "mv: failed\n");
+			*out_len = len;
+			return (1);
+		}
+	} else if (strcmp(cmd, "df") == 0 || strcmp(cmd, "statfs") == 0) {
+		int n = rp_vfs_df(out, cap);
+		len = n > 0 ? (size_t)n : 0;
+	/*
+	 * echo has two forms. Without '>' it prints the argument plus a newline. With 'echo
+	 * TEXT > PATH' it stages the text in ctx->data and the path in ctx->path before
+	 * calling rp_vfs_write_file(). Trailing blanks before the '>' are trimmed back so
+	 * 'echo hi > /f' writes 'hi' and not 'hi ', and the data buffer is truncated to
+	 * sizeof(ctx->data) - 1 bytes to leave room for the newline that is appended.
+	 */
+	} else if (strncmp(cmd, "echo ", 5) == 0) {
+		const char *arg = cmd + 5;
+		/*
+		 * strchr() locates the redirect operator. Everything before it is the payload;
+		 * trailing spaces and tabs immediately before the '>' are trimmed by walking
+		 * dend backwards, so "echo hi > f" writes "hi\n" rather than "hi \n".
+		 */
+		const char *gt = strchr(arg, '>');
+		if (gt == NULL) {
+			shell_out_append(out, cap, &len, arg);
+			shell_out_append(out, cap, &len, "\n");
+		} else {
+			char *data = ctx->data;
+			char *path = ctx->path;
+			size_t dlen, plen;
+			const char *p = gt + 1;
+			const char *dend = gt;
+			int rc;
+			/*
+			 * Trim trailing blanks from the payload. The loop stops at arg, so an
+			 * all-blank payload collapses to a zero-length string and the file still
+			 * receives just the newline appended below.
+			 */
+			while (dend > arg && (dend[-1] == ' ' || dend[-1] == '\t'))
+				dend--;
+			dlen = (size_t)(dend - arg);
+			/*
+			 * Clamp the payload to the context scratch buffer, leaving room for the
+			 * appended newline. The write is a plain memcpy into ctx->data, so the
+			 * length must be bounded before copying; the same bound is enforced for the
+			 * path below.
+			 */
+			if (dlen >= sizeof(ctx->data))
+				dlen = sizeof(ctx->data) - 1;
+			memcpy(data, arg, dlen);
+			data[dlen] = '\n';
+			dlen++;
+			/*
+			 * The redirect target is the remainder after skipping blanks. An empty or
+			 * over-long path is an error, so the command reports "echo: bad path" and
+			 * returns 1 without touching the filesystem.
+			 */
+			while (*p == ' ' || *p == '\t')
+				p++;
+			plen = strlen(p);
+			if (plen == 0 || plen >= sizeof(ctx->path)) {
+				shell_out_append(out, cap, &len, "echo: bad path\n");
+				*out_len = len;
+				return (1);
+			}
+			memcpy(path, p, plen + 1);
+			/*
+			 * rp_vfs_write_file() performs the actual create-or-truncate-and-write
+			 * through the FreeBSD VFS; a non-zero return means the write failed and the
+			 * command reports it with status 1. On success echo produces no output at
+			 * all, matching the shell convention that a successful redirect is silent.
+			 */
+			rc = rp_vfs_write_file(path, data, dlen);
+			if (rc != 0) {
+				shell_out_append(out, cap, &len, "echo: write failed\n");
+				*out_len = len;
+				return (1);
+			}
+		}
+	/*
+	 * ifconfig lo0 is answered with a static description of the loopback interface. Only
+	 * et0 is a real ifnet in this port (see rp_eth_init() in
+	 * freebsd/sys/arm/rp2350/ethernet.c), so lo0 has no driver state to query and the
+	 * text is hard-coded rather than read from an ifnet.
+	 */
+	} else if (strcmp(cmd, "ifconfig lo0") == 0) {
+		shell_out_append(out, cap, &len,
+		    "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\n"
+		    "\tinet 127.0.0.1 netmask 0xff000000\n");
+	/*
+	 * The ifconfig output is synthesised from the et0 accessors in
+	 * freebsd/sys/arm/rp2350/ethernet.c rather than from struct ifnet: rp_eth_if is a
+	 * static interface built by rp_eth_init() there, and the shell only needs the
+	 * address, mask, broadcast, gateway, DNS, link and SSID state. The broadcast address
+	 * is recomputed here as (ip & mask) | ~mask, matching what rp_eth_configure()
+	 * installs in ia_broadaddr. Bare 'ifconfig' and 'ifconfig -a' append the static lo0
+	 * block; 'ifconfig et0' prints only et0.
+	 */
+	} else if (strcmp(cmd, "ifconfig") == 0 ||
+	    strcmp(cmd, "ifconfig -a") == 0 ||
+	    strcmp(cmd, "ifconfig et0") == 0) {
+		uint8_t mac[6];
+		char *line = ctx->line2;
+		uint32_t ip, mask, gw, dns, bcast;
+		rp_eth_get_mac(mac);
+		ip = rp_eth_get_ip();
+		mask = rp_eth_get_mask();
+		gw = rp_eth_get_gateway();
+		dns = rp_eth_get_dns();
+		bcast = (ip & mask) | (mask ^ 0xffffffffu);
+		snprintf(line, sizeof(ctx->line2),
+		    "et0: flags=8843<UP,BROADCAST,RUNNING,MULTICAST> mtu 1500\n"
+		    "\tether %02x:%02x:%02x:%02x:%02x:%02x\n"
+		    "\tinet %u.%u.%u.%u netmask 0x%08x broadcast %u.%u.%u.%u\n"
+		    "\tgw %u.%u.%u.%u dns %u.%u.%u.%u\n"
+		    "\tstatus: %s ssid \"%s\" dhcp %s\n",
+		    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+		    (ip >> 24) & 0xff, (ip >> 16) & 0xff, (ip >> 8) & 0xff,
+		    ip & 0xff, (unsigned)mask,
+		    (bcast >> 24) & 0xff, (bcast >> 16) & 0xff,
+		    (bcast >> 8) & 0xff, bcast & 0xff,
+		    (gw >> 24) & 0xff, (gw >> 16) & 0xff, (gw >> 8) & 0xff,
+		    gw & 0xff, (dns >> 24) & 0xff, (dns >> 16) & 0xff,
+		    (dns >> 8) & 0xff, dns & 0xff,
+		    rp_eth_link_up() ? "up" : "down", rp_eth_ssid(),
+		    rp_eth_dhcp_configured() ? "leased" : "pending");
+		shell_out_append(out, cap, &len, line);
+		if (strcmp(cmd, "ifconfig et0") != 0)
+			shell_out_append(out, cap, &len,
+			    "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> "
+			    "mtu 16384\n\tinet 127.0.0.1 netmask 0xff000000\n");
+	/*
+	 * The fall-through returns 127, the sh(1) status for command not found, so
+	 * rp_shell_exec() propagates it as the overall result.
+	 */
+	} else {
+		shell_out_append(out, cap, &len, "sh: ");
+		shell_out_append(out, cap, &len, cmd);
+		shell_out_append(out, cap, &len, ": command not found\n");
+		*out_len = len;
+		return (127);
+	}
+	*out_len = len;
+	return (0);
+}
+
+/*
+ * Public entry point, called by ssh_run_exec() and ssh_run_interactive_shell() in
+ * freebsd/sys/arm/rp2350/sshd.c and by rp_console_shell_thread() in
+ * freebsd/sys/arm/rp2350/console_shell.c. Splits cmd on ';' into individual commands,
+ * trims leading and trailing blanks from each, runs them in order and concatenates their
+ * output into out. The returned status is the last non-zero one seen, or 0 if every
+ * command succeeded. Each command's output is appended at out + total with only the
+ * remaining capacity, so a command that fills the buffer cannot overflow into the next
+ * one.
+ */
+int
+rp_shell_exec(struct rp_shell_ctx *ctx, const char *cmd, char *out,
+    size_t cap, size_t *out_len)
+{
+	const char *cursor = cmd;
+	size_t total = 0;
+	int result = 0;
+	char discard[1];
+
+	if (cap > 0)
+		out[0] = '\0';
+	/*
+	 * strchr() locates the next ';' so the command text can be copied out of the
+	 * caller's buffer; the copy exists because shell_one() and the VFS helpers expect
+	 * NUL-terminated, whitespace-trimmed strings.
+	 */
+	while (cursor != NULL) {
+		const char *semi = strchr(cursor, ';');
+		size_t n = semi != NULL ? (size_t)(semi - cursor) :
+		    strlen(cursor);
+		size_t avail, one_len = 0;
+		int rc;
+
+		/*
+		 * A command longer than ctx->one is truncated to fit rather than rejected. The
+		 * truncation happens before the NUL is written, so ctx->one is always a valid
+		 * string.
+		 */
+		if (n >= sizeof(ctx->one))
+			n = sizeof(ctx->one) - 1;
+		memcpy(ctx->one, cursor, n);
+		ctx->one[n] = '\0';
+		/*
+		 * Trim leading and trailing spaces and tabs in place by writing NULs over them,
+		 * then compute the space left in the caller's buffer. When the buffer is
+		 * exhausted the command is still executed, but with a zero-capacity output
+		 * buffer (the one-byte discard) so its side effects still happen and only its
+		 * output is dropped.
+		 */
+		{
+			char *c = ctx->one;
+			size_t cl;
+
+			while (*c == ' ' || *c == '\t')
+				c++;
+			cl = strlen(c);
+			while (cl > 0 && (c[cl - 1] == ' ' ||
+			    c[cl - 1] == '\t'))
+				c[--cl] = '\0';
+			avail = cap > total ? cap - total : 0;
+			if (avail > 0)
+				rc = shell_one(ctx, c, out + total, avail,
+				    &one_len);
+			else
+				rc = shell_one(ctx, c, discard, 0, &one_len);
+			/*
+			 * one_len is clamped to avail - 1 so total stays strictly below cap. Some
+			 * handlers pass cap straight to a helper that returns the number of bytes
+			 * written, which can equal the capacity, and advancing total by that much
+			 * would make out + total point one past the end of the buffer.
+			 */
+			if (avail > 0) {
+				if (one_len >= avail)
+					one_len = avail - 1;
+				total += one_len;
+			}
+		}
+		if (rc != 0)
+			result = rc;
+		/* Advance past the ';' and continue; a NULL semi ends the loop. */
+		cursor = semi != NULL ? semi + 1 : NULL;
+	}
+	/*
+	 * Report the total bytes of concatenated output. Callers use it to terminate or
+	 * transmit the reply - the SSH handlers send exactly out_len bytes over the channel.
+	 */
+	if (out_len != NULL)
+		*out_len = total;
+	return (result);
+}

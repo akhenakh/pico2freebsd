@@ -1,0 +1,283 @@
+/*
+ * Machine-dependent per-CPU state for the RP2350 port (dual Cortex-M33). This header
+ * contributes three things: the PCPU_MD_FIELDS fragment that sys/sys/pcpu.h pastes into
+ * struct pcpu, the PCPU_GET/PCPU_SET/PCPU_PTR accessors used throughout the kernel, and
+ * the current-thread and TLS-base accessors that this port implements with ordinary
+ * globals because Cortex-M33 exposes no CP15 thread pointer. Only the branch-predictor
+ * hardening constants and the field list are visible outside _KERNEL; the pointer,
+ * accessors and boot hook are kernel-only.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 1999 Luoqi Chen <luoqi@freebsd.org>
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	from: FreeBSD: src/sys/i386/include/globaldata.h,v 1.27 2001/04/27
+ */
+
+/*
+ * Standard include guard. The header is pulled in indirectly by sys/sys/pcpu.h and by
+ * machine-dependent code that needs curthread or PCPU_GET(), so it must tolerate
+ * repeated inclusion.
+ */
+#ifndef	_MACHINE_PCPU_H_
+#define	_MACHINE_PCPU_H_
+
+/*
+ * First _KERNEL block. The lock and mutex types below are only needed to describe the
+ * machine-dependent fields of struct pcpu, and the forward declaration of struct vmspace
+ * is only meaningful to kernel consumers, so both are confined to kernel builds.
+ */
+#ifdef _KERNEL
+
+/*
+ * Internal lock primitives header (the implementation behind sys/lock.h). It supplies
+ * struct lock, which the generic struct pcpu definition in sys/sys/pcpu.h embeds
+ * alongside the machine-dependent fields expanded from PCPU_MD_FIELDS below.
+ */
+#include <sys/_lock.h>
+/*
+ * Internal mutex header (behind sys/mutex.h). It supplies struct mtx, the exact type of
+ * the pc_cmap_lock member declared in PCPU_MD_FIELDS below, so this header must be
+ * visible before struct pcpu is defined.
+ */
+#include <sys/_mutex.h>
+
+/*
+ * Forward declaration only. The per-CPU structure holds a pointer to the current process
+ * address space, so the complete definition from sys/vm/vm_map.h is not required here
+ * and pulling it in would create a heavy include dependency from a header included very
+ * early.
+ */
+struct vmspace;
+
+#endif	/* _KERNEL */
+
+/*
+ * Branch predictor hardening selection, stored per core in pc_bp_harden_kind. NONE means
+ * no mitigation is applied; BPIALL and ICIALLU name the ARM maintenance operations
+ * (branch predictor invalidate-all, and inner-cache invalidate-all to the point of
+ * unification) that consumers may issue to limit predictor state leaking between
+ * contexts. Code that changes privilege or address-space state compares
+ * pc_bp_harden_kind against these values to decide which invalidation to perform.
+ */
+/* Branch predictor hardening method */
+/*
+ * No hardening: the port performs no branch-predictor invalidation on context switch.
+ * This is the default for CPUs whose predictor state is not treated as a cross-domain
+ * channel, and it keeps the switch path free of extra system coprocessor instructions.
+ */
+#define PCPU_BP_HARDEN_KIND_NONE		0
+/*
+ * Invalidate the whole branch predictor with the BPIALL operation, the generic
+ * ARMv7/AArch32 style invalidation used as the fallback when the CPU does not implement
+ * the more targeted variant.
+ */
+#define PCPU_BP_HARDEN_KIND_BPIALL		1
+/*
+ * Invalidate the inner cache unified line / branch predictor with ICIALLU, the more
+ * targeted ARMv7 operation selected when the port detects that the CPU supports it, so
+ * only the inner-shareable predictor state is flushed.
+ */
+#define PCPU_BP_HARDEN_KIND_ICIALLU		2
+
+/*
+ * The machine-dependent tail of struct pcpu. sys/sys/pcpu.h includes this header and
+ * expands PCPU_MD_FIELDS inside struct pcpu, so every member must be named pc_<field> to
+ * be reachable through the PCPU_GET/PCPU_SET macros at the bottom of this header. The
+ * layout is fixed once the per-CPU area is allocated at boot, which is why the block
+ * ends with an explicit padding array rather than being left to the compiler.
+ */
+#define PCPU_MD_FIELDS							\
+	unsigned int pc_vfpsid;						\
+	unsigned int pc_vfpmvfr0;					\
+	unsigned int pc_vfpmvfr1;					\
+	struct pmap *pc_curpmap;					\
+	struct mtx pc_cmap_lock;					\
+	void *pc_cmap1_pte2p;						\
+	void *pc_cmap2_pte2p;						\
+	caddr_t pc_cmap1_addr;						\
+	caddr_t pc_cmap2_addr;						\
+	vm_offset_t pc_qmap_addr;					\
+	void *pc_qmap_pte2p;						\
+	unsigned int pc_dbreg[32];					\
+	int pc_dbreg_cmd;						\
+	int pc_bp_harden_kind;						\
+	uint32_t pc_original_actlr;					\
+	uint64_t pc_clock;						\
+	uint32_t pc_mpidr;						\
+	char __pad[135]
+
+/*
+ * Second _KERNEL block: the per-CPU pointer, the thread and TLS accessors and the PCPU_*
+ * macros are kernel-only, while the hardening constants and the field list above remain
+ * available to any consumer of struct pcpu.
+ */
+#ifdef _KERNEL
+
+/*
+ * Command codes for the per-CPU debug register save area pc_dbreg[]: NONE means no
+ * operation is pending, LOAD asks the low-level code to write the saved values into the
+ * hardware debug registers.
+ */
+#define	PC_DBREG_CMD_NONE	0
+/*
+ * Selects the load path: the code that services pc_dbreg[] tests for this value before
+ * writing the saved register values, and clears the command back to PC_DBREG_CMD_NONE
+ * once the write has been performed so the operation is not repeated.
+ */
+#define	PC_DBREG_CMD_LOAD	1
+
+struct pcb;
+struct pcpu;
+
+/*
+ * pcpup is the global pointer to the struct pcpu belonging to the core currently
+ * executing. It is established once per CPU during boot and is the single input to
+ * get_pcpu(), so every PCPU_GET/PCPU_SET expansion ultimately dereferences it.
+ */
+extern struct pcpu *pcpup;
+
+/*
+ * CPU_MASK is the bit mask applied to a CPU id when indexing per-CPU data. The RP2350
+ * has two Cortex-M33 cores, so the low four bits are ample; the mask keeps the id
+ * arithmetic well defined for callers that compute an index from an affinity value.
+ */
+#define CPU_MASK (0xf)
+
+/*
+ * get_pcpu() is the funnel through which all per-CPU access passes. On this port it is a
+ * plain load of the global pcpup, because there is no CP15-based or thread-local way to
+ * locate the per-CPU area on Cortex-M33.
+ */
+#define get_pcpu() (pcpup)
+
+/*
+ * Cortex-M33 does not provide the CP15 thread pointer register that the ARMv7-A port
+ * uses to find the current thread, so this port keeps both the current thread and the
+ * TLS base in ordinary globals. The accessors below are the only sanctioned way to read
+ * or change them, and they must be updated as part of the context switch so that
+ * thread-local data always refers to the thread being run.
+ */
+/* RP2350 Cortex-M33 has no CP15 thread pointer; single-core boot uses globals. */
+extern struct thread *rp2350_curthread;
+extern void *rp2350_tls;
+
+/*
+ * Returns the thread structure for the code running on this core. curthread expands to
+ * this call, so it appears in nearly every kernel path; expressing it as a static inline
+ * function rather than a macro keeps a single definition and gives debuggers a real
+ * function boundary.
+ */
+static inline struct thread *
+get_curthread(void)
+{
+	return (rp2350_curthread);
+}
+
+/*
+ * Installs td as the current thread. Called by the context-switch code when a thread is
+ * dispatched. There is no locking here: the caller must already be running on the target
+ * core and must not be preempted between this store and the point where the new thread's
+ * state is consistent.
+ */
+static inline void
+set_curthread(struct thread *td)
+{
+	rp2350_curthread = td;
+}
+
+/*
+ * Returns the thread-local storage base for the current thread, the value used to
+ * resolve __thread references. On architectures with a dedicated TLS register this maps
+ * to that register; here it is a global maintained by set_tls().
+ */
+static inline void *
+get_tls(void)
+{
+	return (rp2350_tls);
+}
+
+/*
+ * Sets the TLS base. Must be called together with set_curthread() during a context
+ * switch so that thread-local data and the current thread never disagree.
+ */
+static inline void
+set_tls(void *tls)
+{
+	rp2350_tls = tls;
+}
+
+/*
+ * curthread is the kernel-wide spelling for the current thread. It expands to
+ * get_curthread() rather than to a register or a per-file macro, so this port has
+ * exactly one definition of how the current thread is found.
+ */
+#define curthread get_curthread()
+
+
+/*
+ * The per-CPU accessors shared with the rest of the kernel. The token paste (pc_ ##
+ * member) means callers pass the bare field name: PCPU_GET(clock),
+ * PCPU_SET(bp_harden_kind, kind), PCPU_PTR(dbreg). PCPU_ADD is the non-atomic accumulate
+ * form and is only safe where the caller already serialises access to the field; none of
+ * these macros provide atomicity or memory ordering, they are plain loads and stores
+ * through pcpup.
+ */
+#define	PCPU_GET(member)	(get_pcpu()->pc_ ## member)
+/*
+ * Non-atomic read-modify-write of a per-CPU member. It is safe only because the target
+ * is per-CPU state touched by its own CPU; using it on shared data would require an
+ * explicit atomic operation or a lock.
+ */
+#define	PCPU_ADD(member, value)	(get_pcpu()->pc_ ## member += (value))
+/*
+ * Address-of form of the accessor, used where code needs a pointer to the per-CPU member
+ * rather than its value, for example to pass it to a routine that updates it in place.
+ */
+#define	PCPU_PTR(member)	(&get_pcpu()->pc_ ## member)
+/*
+ * Plain assignment to a per-CPU member. No barrier is implied, so callers that publish
+ * data through a per-CPU field and expect other CPUs to observe it in order must add the
+ * appropriate memory barrier themselves.
+ */
+#define	PCPU_SET(member,value)	(get_pcpu()->pc_ ## member = (value))
+
+/*
+ * PCPU_GET_MPIDR() reads the affinity identifier of an arbitrary struct pcpu rather than
+ * of the running core, which is what code walking the CPU list needs in order to
+ * identify a CPU other than itself.
+ */
+#define	PCPU_GET_MPIDR(pc)	((pc)->pc_mpidr)
+
+/*
+ * pcpu0_init() is the boot-time entry point that prepares the per-CPU area for the boot
+ * core and points pcpup at it. It must run before any code uses PCPU_GET/PCPU_SET or
+ * curthread, and it is called once from the machine-dependent startup path.
+ */
+void pcpu0_init(void);
+#endif	/* _KERNEL */
+
+#endif	/* !_MACHINE_PCPU_H_ */

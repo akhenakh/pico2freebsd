@@ -1,0 +1,279 @@
+/*
+ * Interactive console shell for the RP2350 port: the kernel-thread half of the command
+ * engine shared with the SSH daemon. It owns the line-editing state machine (echo,
+ * backspace, Ctrl-C, CRLF handling), pulls bytes from the shared UART0/USB CDC RX ring
+ * via rp_console_getc() in freebsd/sys/arm/rp2350/machdep.c, and hands complete lines to
+ * rp_shell_exec() in freebsd/sys/arm/rp2350/shell.c so that the same VFS and network
+ * commands are available over /dev/console and over SSH. Because it is a plain kernel
+ * thread created by kthread_add() in freebsd/sys/arm/rp2350/sched.c, all command
+ * execution happens in kernel context with no userland process behind it.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Interactive /dev/console shell for FreeBSD/RP2350.  Runs as a kernel
+ * thread polling the shared UART0/USB CDC console input ring and dispatching
+ * commands through the same VFS/network shell engine used by sshd.
+ */
+/*
+ * Basic kernel parameters and types (size_t, NULL, howmany()) used by the line buffer
+ * bookkeeping below.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel prototypes: printf(), tsleep()/wakeup() declarations and the string
+ * helpers used by the shell loop.
+ */
+#include <sys/systm.h>
+/*
+ * Kernel startup and SYSINIT registration; the shell thread is started from a SYSINIT
+ * handler at the bottom of this file.
+ */
+#include <sys/kernel.h>
+/*
+ * kthread_add() prototype, the port's kernel-thread creation API implemented in
+ * freebsd/sys/arm/rp2350/sched.c.
+ */
+#include <sys/kthread.h>
+/*
+ * Process and thread structures; needed for curthread and the td_ucred/td_realucred
+ * fields assigned in the thread prologue.
+ */
+#include <sys/proc.h>
+
+/*
+ * The shared shell engine interface from freebsd/sys/arm/rp2350/shell.h: struct
+ * rp_shell_ctx (the per-session scratch buffers used by shell.c) plus RP_SHELL_LINE_MAX,
+ * RP_SHELL_OUT_MAX and RP_SHELL_CMD_MAX.
+ */
+#include "shell.h"
+
+/*
+ * Console I/O hooks implemented in freebsd/sys/arm/rp2350/machdep.c. rp_console_getc()
+ * drains the PL011 UART0 RX FIFO and the USB CDC ACM stream into the shared ring and
+ * returns one byte if available; cnputc()/cnputs() are the low-level console output
+ * routines that ultimately reach the UART and the USB CDC endpoint.
+ */
+extern int rp_console_getc(char *out);
+extern void cnputc(int c);
+extern void cnputs(const char *s);
+
+/*
+ * Alias for the engine's line limit so the console buffer and the shell context agree on
+ * the maximum command length; shell.c copies at most RP_SHELL_LINE_MAX-1 bytes into
+ * ctx->one per semicolon-separated command.
+ */
+#define	CONSOLE_SHELL_LINE_MAX	RP_SHELL_LINE_MAX
+
+/*
+ * Per-session state, all static because this port runs exactly one console shell.
+ * console_shell_ctx is the struct rp_shell_ctx that shell.c fills with its scratch
+ * buffers (one, path, data, line2); console_shell_line holds the line being edited,
+ * console_shell_out receives the command output, and console_shell_chan is the tsleep
+ * identifier (wait channel) for the input poll. Only rp_console_shell_thread touches
+ * these, so no locking is required; the SSH daemon in freebsd/sys/arm/rp2350/sshd.c uses
+ * its own context.
+ */
+static struct rp_shell_ctx console_shell_ctx;
+static char console_shell_line[CONSOLE_SHELL_LINE_MAX];
+static char console_shell_out[RP_SHELL_OUT_MAX];
+static int console_shell_chan;
+
+/*
+ * Emit a string to the console, expanding newlines to CRLF. The PL011 UART and the USB
+ * CDC ACM console both expect CR before LF for a clean line break on terminal emulators,
+ * so every '\n' is preceded by a '\r'. Output goes through cnputc() in
+ * freebsd/sys/arm/rp2350/machdep.c, which itself services the USB CDC path and appends
+ * to the dmesg ring.
+ */
+static void
+console_shell_puts(const char *s)
+{
+	for (; *s != '\0'; s++) {
+		if (*s == '\n')
+			cnputc('\r');
+		cnputc((unsigned char)*s);
+	}
+}
+
+/*
+ * Print the shell prompt. Kept separate from the main loop because it is emitted at
+ * three points: at startup, after a command completes, and after Ctrl-C discards the
+ * current line.
+ */
+static void
+console_shell_prompt(void)
+{
+	cnputs("pico2bsd# ");
+}
+
+/*
+ * Body of the console shell kernel thread, started by the SYSINIT handler below and
+ * never returning: it is a cooperative byte-at-a-time line editor that dispatches
+ * finished lines to rp_shell_exec(). It runs with interrupts enabled like any other
+ * kernel thread, and blocks in tsleep() when the input ring is empty so it does not spin
+ * the CPU.
+ */
+static void
+rp_console_shell_thread(void *arg __unused)
+{
+	char c;
+	size_t line_len = 0;
+	int skip_lf = 0;
+
+	/*
+	 * kthread_add() in freebsd/sys/arm/rp2350/sched.c does not populate the new thread's
+	 * credentials, so the shell adopts thread0's ucred (the root credentials of the
+	 * swapper process). This is what lets shell.c commands operate on the VFS and
+	 * network stack without a privilege check failure; priv_check() in
+	 * freebsd/sys/arm/rp2350/machdep.c accepts everything anyway.
+	 */
+	curthread->td_ucred = thread0.td_ucred;
+	curthread->td_realucred = thread0.td_realucred;
+	console_shell_puts("\r\n");
+	console_shell_prompt();
+	/*
+	 * Main input loop. Each iteration tries to consume one byte; there is no
+	 * interrupt-driven wakeup, so the loop is driven by the one-tick tsleep timeout
+	 * below.
+	 */
+	for (;;) {
+		/*
+		 * rp_console_getc() in freebsd/sys/arm/rp2350/machdep.c first calls
+		 * rp_console_poll(), which drains the UART0 RX FIFO into the ring and services
+		 * the USB CDC ACM stream, then pops one byte. When the ring is empty the thread
+		 * sleeps on console_shell_chan for a single tick (10 ms at hz = 100) rather than
+		 * indefinitely: nothing ever calls wakeup() on this channel, and the periodic
+		 * timeout is what keeps the USB CDC and UART polled often enough for the console
+		 * to stay responsive.
+		 */
+		if (!rp_console_getc(&c)) {
+			tsleep(&console_shell_chan, PNOLOCK, "conrd", 1);
+			continue;
+		}
+		/*
+		 * CRLF collapsing. Terminals and telnet-style clients send CR followed by LF;
+		 * after a CR has terminated the line, the immediately following LF must be
+		 * swallowed or it would be seen as an empty command.
+		 */
+		if (c == '\n' && skip_lf) {
+			skip_lf = 0;
+			continue;
+		}
+		skip_lf = 0;
+		/*
+		 * End-of-line handling: terminate the buffer, run the command, reset the line
+		 * length and reprint the prompt. An empty line simply reprints the prompt, which
+		 * is what makes a bare Enter look like a normal shell.
+		 */
+		if (c == '\r' || c == '\n') {
+			if (c == '\r')
+				skip_lf = 1;
+			cnputs("\r\n");
+			console_shell_line[line_len] = '\0';
+			if (line_len > 0) {
+				/*
+				 * exit and logout are deliberately refused. The console shell is the
+				 * only interactive path on this port and nothing can restart it once the
+				 * thread blocks or exits, so the request is acknowledged with a message
+				 * instead.
+				 */
+				if (strcmp(console_shell_line, "exit") == 0 ||
+				    strcmp(console_shell_line, "logout") == 0) {
+					console_shell_puts(
+					    "console shell stays active\n");
+				} else {
+					size_t out_len = 0;
+
+					/*
+					 * Hand the whole line to the shared engine in
+					 * freebsd/sys/arm/rp2350/shell.c. rp_shell_exec() splits on
+					 * semicolons, trims whitespace, runs each command through
+					 * shell_one() and accumulates the output in console_shell_out,
+					 * clamping the total so it never reaches the end of the buffer. The
+					 * return status is ignored: a failing command has already written
+					 * its diagnostic into the output buffer.
+					 */
+					(void)rp_shell_exec(&console_shell_ctx,
+					    console_shell_line,
+					    console_shell_out,
+					    sizeof(console_shell_out),
+					    &out_len);
+					/*
+					 * Print the command output only when something was produced.
+					 * rp_shell_exec() guarantees out_len stays below the buffer
+					 * capacity, so the terminating NUL written here is always in bounds;
+					 * console_shell_puts() then expands any embedded newlines to CRLF on
+					 * the way to the console.
+					 */
+					if (out_len > 0) {
+						console_shell_out[out_len] = '\0';
+						console_shell_puts(
+						    console_shell_out);
+					}
+				}
+			}
+			line_len = 0;
+			console_shell_prompt();
+			continue;
+		}
+		/*
+		 * Backspace (DEL 0x7f or BS 0x08). The visible erase sequence back-space, space,
+		 * back-space moves the cursor onto the character and blanks it; at the start of
+		 * a line the key is a no-op so the prompt is never overwritten.
+		 */
+		if (c == 0x7f || c == '\b') {
+			if (line_len > 0) {
+				line_len--;
+				cnputs("\b \b");
+			}
+			continue;
+		}
+		/*
+		 * Ctrl-C aborts the line being edited. There is no signal delivery here - kernel
+		 * threads have no signal machinery in this port - so the effect is purely local:
+		 * the buffer is truncated, the cursor is moved to a fresh line and the prompt is
+		 * redrawn.
+		 */
+		if (c == 0x03) {
+			line_len = 0;
+			cnputs("^C\r\n");
+			console_shell_prompt();
+			continue;
+		}
+		/*
+		 * Accept only printable ASCII and keep room for the terminating NUL. Control
+		 * characters other than the ones handled above are dropped rather than echoed,
+		 * so stray bytes from a misconfigured terminal cannot corrupt the line buffer or
+		 * the console output.
+		 */
+		if (c >= 0x20 && c < 0x7f &&
+		    line_len < sizeof(console_shell_line) - 1) {
+			console_shell_line[line_len++] = c;
+			cnputc((unsigned char)c);
+		}
+	}
+}
+
+/*
+ * SYSINIT handler that creates the console shell thread. It is registered at SI_SUB_LAST
+ * so the scheduler, locks and console are already up (freebsd/sys/arm/rp2350/sched.c
+ * runs its own SI_ORDER_SECOND handler earlier in the same sublevel). Failure is
+ * reported but not fatal: a missing interactive shell must not stop the rest of the
+ * system from booting.
+ */
+static void
+rp_console_shell_start(void *dummy __unused)
+{
+	if (kthread_add(rp_console_shell_thread, NULL, NULL, NULL, 0, 0,
+	    "console") != 0)
+		printf("rp2350: console shell: kthread_add failed\n");
+}
+
+/*
+ * Register the shell startup at SI_SUB_LAST / SI_ORDER_EIGHTH, late enough that
+ * kthread_add() and the ULE scheduler from freebsd/sys/arm/rp2350/sched.c are functional
+ * and the UART/USB console from freebsd/sys/arm/rp2350/machdep.c can accept input.
+ */
+SYSINIT(rp2350_console_shell_start, SI_SUB_LAST, SI_ORDER_EIGHTH,
+    rp_console_shell_start, NULL);

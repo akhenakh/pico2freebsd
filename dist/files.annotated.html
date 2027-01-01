@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Source Files — Annotated · Pico2BSD (FreeBSD 15.2 on RP2350)</title>
+<meta name="description" content="Browse the port-specific and patched source files of Pico2BSD.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("theme");
+    if (saved !== "light" && saved !== "dark") {
+      saved = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) {
+    document.documentElement.setAttribute("data-theme", "dark");
+  }
+})();
+</script>
+<link rel="stylesheet" href="assets/chroma.css">
+<link rel="stylesheet" href="assets/chroma-light.css">
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/pico2bsd.css">
+</head>
+<body data-root="" data-search-src="data/search.js">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">P</span>
+      <span class="brand-text">Pico2BSD <small>RP2350 · FreeBSD 15.2</small></span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a class="" href="index.html">Home</a>
+      <a class="" href="boot-sequence.html">Boot Sequence</a>
+      <a class="active" href="files.html">Source Files</a>
+      <a class="" href="demo/index.html">Web Demo</a>
+      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream FreeBSD ↗</a>
+      <a class="" href="help.html">Help</a>
+    </nav>
+    <div class="topbar-actions">
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>
+      </button>
+      <button class="search-trigger" id="search-open" type="button" aria-label="Search files">
+        <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+        <span class="search-label">Search files</span>
+        <kbd>/</kbd>
+      </button>
+    </div>
+  </div>
+</header>
+<main id="main">
+
+<header class="page-head">
+  <div class="eyebrow">Path 02 · Annotated source reference</div>
+  <h1>Source Files — Annotated</h1>
+  <p class="page-lede">44 annotated port files out of 134 total (44 with Qwen4-35B-A3B side-by-side annotations). Unmodified FreeBSD 15.2 files are linked to <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a> instead of being copied here.</p>
+</header>
+
+<div class="filter-bar">
+  <div class="filter-input">
+    <span aria-hidden="true">⌕</span>
+    <input id="file-filter" type="search" placeholder="Fuzzy search port files: vfs, ethernet, sshd, console…" autocomplete="off" spellcheck="false" aria-label="Fuzzy search port source files">
+  </div>
+  <label class="filter-check"><input id="annotated-only" type="checkbox" checked> Annotated only</label>
+  <button class="btn" id="expand-all" type="button">Expand all</button>
+  <button class="btn" id="collapse-all" type="button">Collapse all</button>
+  <span class="muted" id="filter-count" aria-live="polite"></span>
+</div>
+<p class="muted page-note" id="file-search-note">Fuzzy search matches 44 port files by full path, basename or tokens (case-insensitive). Clear the box to browse directory groups; directory paths open their own listing page. <a href="files.html">Show all port files →</a></p>
+
+<div class="fuzzy-results" id="fuzzy-results" hidden></div>
+
+<div id="files-browse" data-files-mode="annotated">
+<div class="dir-groups" id="file-groups">
+  <details class="dir-group" data-dir="src">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/src/index.html" title="Open directory listing">src/</a>
+      <span class="dir-count">5 files</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="src/heap.c" data-annotated="1">
+        <a class="file-name" href="file/src/heap.c.html">heap.c</a>
+        <span class="badge port">Core 1 bridge</span> <a class="badge annotated" href="file/src/heap.c.html#annotated">Annotated</a>
+        <span class="file-meta">27 lines · 480 B</span>
+      </li>
+      <li class="file-row" data-path="src/main.c" data-annotated="1">
+        <a class="file-name" href="file/src/main.c.html">main.c</a>
+        <span class="badge port">Core 1 bridge</span> <a class="badge annotated" href="file/src/main.c.html#annotated">Annotated</a>
+        <span class="file-meta">199 lines · 4.9 KiB</span>
+      </li>
+      <li class="file-row" data-path="src/rawbridge.c" data-annotated="1">
+        <a class="file-name" href="file/src/rawbridge.c.html">rawbridge.c</a>
+        <span class="badge port">Core 1 bridge</span> <a class="badge annotated" href="file/src/rawbridge.c.html#annotated">Annotated</a>
+        <span class="file-meta">183 lines · 3.6 KiB</span>
+      </li>
+      <li class="file-row" data-path="src/rawbridge.h" data-annotated="1">
+        <a class="file-name" href="file/src/rawbridge.h.html">rawbridge.h</a>
+        <span class="badge port">Core 1 bridge</span> <a class="badge annotated" href="file/src/rawbridge.h.html#annotated">Annotated</a>
+        <span class="file-meta">15 lines · 331 B</span>
+      </li>
+      <li class="file-row" data-path="src/rawbridge_abi.h" data-annotated="1">
+        <a class="file-name" href="file/src/rawbridge_abi.h.html">rawbridge_abi.h</a>
+        <span class="badge port">Core 1 bridge</span> <a class="badge annotated" href="file/src/rawbridge_abi.h.html#annotated">Annotated</a>
+        <span class="file-meta">52 lines · 1.3 KiB</span>
+      </li>
+    </ul>
+  </details>
+  <details class="dir-group" data-dir="boards">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/boards/index.html" title="Open directory listing">boards/</a>
+      <span class="dir-count">1 file</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="boards/waveshare_rp2350b_plus_w.h" data-annotated="1">
+        <a class="file-name" href="file/boards/waveshare_rp2350b_plus_w.h.html">waveshare_rp2350b_plus_w.h</a>
+        <span class="badge port">Board definition</span> <a class="badge annotated" href="file/boards/waveshare_rp2350b_plus_w.h.html#annotated">Annotated</a>
+        <span class="file-meta">72 lines · 1.8 KiB</span>
+      </li>
+    </ul>
+  </details>
+  <details class="dir-group" data-dir="freebsd/sys/arm/rp2350">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/freebsd/sys/arm/rp2350/index.html" title="Open directory listing">freebsd/sys/arm/rp2350/</a>
+      <span class="dir-count">20 files</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/console_shell.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/console_shell.c.html">console_shell.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/console_shell.c.html#annotated">Annotated</a>
+        <span class="file-meta">123 lines · 2.7 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/context.S" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/context.S.html">context.S</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/context.S.html#annotated">Annotated</a>
+        <span class="file-meta">182 lines · 4.7 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/dhcp.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/dhcp.c.html">dhcp.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/dhcp.c.html#annotated">Annotated</a>
+        <span class="file-meta">357 lines · 7.9 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/dns.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/dns.c.html">dns.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/dns.c.html#annotated">Annotated</a>
+        <span class="file-meta">245 lines · 6.1 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/ethernet.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/ethernet.c.html">ethernet.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/ethernet.c.html#annotated">Annotated</a>
+        <span class="file-meta">871 lines · 23.2 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/kernel_stubs.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/kernel_stubs.c.html">kernel_stubs.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/kernel_stubs.c.html#annotated">Annotated</a>
+        <span class="file-meta">127 lines · 3.5 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/machdep.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/machdep.c.html">machdep.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/machdep.c.html#annotated">Annotated</a>
+        <span class="file-meta">216 lines · 5.0 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/net.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/net.c.html">net.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/net.c.html#annotated">Annotated</a>
+        <span class="file-meta">1549 lines · 36.6 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/net_stubs.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/net_stubs.c.html">net_stubs.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/net_stubs.c.html#annotated">Annotated</a>
+        <span class="file-meta">586 lines · 10.8 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/rp_flash.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/rp_flash.c.html">rp_flash.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/rp_flash.c.html#annotated">Annotated</a>
+        <span class="file-meta">183 lines · 4.4 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/sched.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/sched.c.html">sched.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/sched.c.html#annotated">Annotated</a>
+        <span class="file-meta">927 lines · 22.2 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/shell.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/shell.c.html">shell.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/shell.c.html#annotated">Annotated</a>
+        <span class="file-meta">505 lines · 14.8 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/shell.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/shell.h.html">shell.h</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/shell.h.html#annotated">Annotated</a>
+        <span class="file-meta">30 lines · 921 B</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/ssh_auth.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/ssh_auth.c.html">ssh_auth.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/ssh_auth.c.html#annotated">Annotated</a>
+        <span class="file-meta">239 lines · 6.5 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/sshd.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/sshd.c.html">sshd.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/sshd.c.html#annotated">Annotated</a>
+        <span class="file-meta">1811 lines · 47.7 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/start.S" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/start.S.html">start.S</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/start.S.html#annotated">Annotated</a>
+        <span class="file-meta">64 lines · 1.3 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/trng.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/trng.c.html">trng.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/trng.c.html#annotated">Annotated</a>
+        <span class="file-meta">65 lines · 1.7 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/usb_cdc.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/usb_cdc.c.html">usb_cdc.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/usb_cdc.c.html#annotated">Annotated</a>
+        <span class="file-meta">734 lines · 18.8 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/vfs.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/vfs.c.html">vfs.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/vfs.c.html#annotated">Annotated</a>
+        <span class="file-meta">2894 lines · 70.1 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/vm_stubs.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.html">vm_stubs.c</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.html#annotated">Annotated</a>
+        <span class="file-meta">482 lines · 12.3 KiB</span>
+      </li>
+    </ul>
+  </details>
+  <details class="dir-group" data-dir="freebsd/userland">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/freebsd/userland/index.html" title="Open directory listing">freebsd/userland/</a>
+      <span class="dir-count">3 files</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="freebsd/userland/hello.S" data-annotated="1">
+        <a class="file-name" href="file/freebsd/userland/hello.S.html">hello.S</a>
+        <span class="badge port">Userland</span> <a class="badge annotated" href="file/freebsd/userland/hello.S.html#annotated">Annotated</a>
+        <span class="file-meta">85 lines · 1.1 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/userland/user.c" data-annotated="1">
+        <a class="file-name" href="file/freebsd/userland/user.c.html">user.c</a>
+        <span class="badge port">Userland</span> <a class="badge annotated" href="file/freebsd/userland/user.c.html#annotated">Annotated</a>
+        <span class="file-meta">666 lines · 14.3 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/userland/user_syscall.S" data-annotated="1">
+        <a class="file-name" href="file/freebsd/userland/user_syscall.S.html">user_syscall.S</a>
+        <span class="badge port">Userland</span> <a class="badge annotated" href="file/freebsd/userland/user_syscall.S.html#annotated">Annotated</a>
+        <span class="file-meta">22 lines · 461 B</span>
+      </li>
+    </ul>
+  </details>
+  <details class="dir-group" data-dir="freebsd/include">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/freebsd/include/index.html" title="Open directory listing">freebsd/include/</a>
+      <span class="dir-count">4 files</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="freebsd/include/authorized_key.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/authorized_key.h.html">authorized_key.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/authorized_key.h.html#annotated">Annotated</a>
+        <span class="file-meta">7 lines · 635 B</span>
+      </li>
+      <li class="file-row" data-path="freebsd/include/rp2350_mbedtls_config.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/rp2350_mbedtls_config.h.html">rp2350_mbedtls_config.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/rp2350_mbedtls_config.h.html#annotated">Annotated</a>
+        <span class="file-meta">46 lines · 1.5 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/include/stdint.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/stdint.h.html">stdint.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/stdint.h.html#annotated">Annotated</a>
+        <span class="file-meta">5 lines · 158 B</span>
+      </li>
+      <li class="file-row" data-path="freebsd/include/string.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/string.h.html">string.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/string.h.html#annotated">Annotated</a>
+        <span class="file-meta">6 lines · 186 B</span>
+      </li>
+    </ul>
+  </details>
+  <details class="dir-group" data-dir="freebsd/include/mbedtls-compat">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/freebsd/include/mbedtls-compat/index.html" title="Open directory listing">freebsd/include/mbedtls-compat/</a>
+      <span class="dir-count">7 files</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="freebsd/include/mbedtls-compat/assert.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/mbedtls-compat/assert.h.html">assert.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/mbedtls-compat/assert.h.html#annotated">Annotated</a>
+        <span class="file-meta">5 lines · 124 B</span>
+      </li>
+      <li class="file-row" data-path="freebsd/include/mbedtls-compat/inttypes.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/mbedtls-compat/inttypes.h.html">inttypes.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/mbedtls-compat/inttypes.h.html#annotated">Annotated</a>
+        <span class="file-meta">17 lines · 351 B</span>
+      </li>
+      <li class="file-row" data-path="freebsd/include/mbedtls-compat/limits.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/mbedtls-compat/limits.h.html">limits.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/mbedtls-compat/limits.h.html#annotated">Annotated</a>
+        <span class="file-meta">5 lines · 120 B</span>
+      </li>
+      <li class="file-row" data-path="freebsd/include/mbedtls-compat/stdio.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/mbedtls-compat/stdio.h.html">stdio.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/mbedtls-compat/stdio.h.html#annotated">Annotated</a>
+        <span class="file-meta">12 lines · 353 B</span>
+      </li>
+      <li class="file-row" data-path="freebsd/include/mbedtls-compat/stdlib.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/mbedtls-compat/stdlib.h.html">stdlib.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/mbedtls-compat/stdlib.h.html#annotated">Annotated</a>
+        <span class="file-meta">13 lines · 331 B</span>
+      </li>
+      <li class="file-row" data-path="freebsd/include/mbedtls-compat/string.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/mbedtls-compat/string.h.html">string.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/mbedtls-compat/string.h.html#annotated">Annotated</a>
+        <span class="file-meta">9 lines · 262 B</span>
+      </li>
+      <li class="file-row" data-path="freebsd/include/mbedtls-compat/time.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/include/mbedtls-compat/time.h.html">time.h</a>
+        <span class="badge port">Port header</span> <a class="badge annotated" href="file/freebsd/include/mbedtls-compat/time.h.html#annotated">Annotated</a>
+        <span class="file-meta">10 lines · 202 B</span>
+      </li>
+    </ul>
+  </details>
+  <details class="dir-group" data-dir="freebsd/sys/arm/rp2350/include">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/freebsd/sys/arm/rp2350/include/index.html" title="Open directory listing">freebsd/sys/arm/rp2350/include/</a>
+      <span class="dir-count">4 files</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/include/atomic.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/include/atomic.h.html">atomic.h</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/include/atomic.h.html#annotated">Annotated</a>
+        <span class="file-meta">387 lines · 14.8 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/include/pcpu.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/include/pcpu.h.html">pcpu.h</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/include/pcpu.h.html#annotated">Annotated</a>
+        <span class="file-meta">123 lines · 3.3 KiB</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/include/sf_buf.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/include/sf_buf.h.html">sf_buf.h</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/include/sf_buf.h.html#annotated">Annotated</a>
+        <span class="file-meta">9 lines · 372 B</span>
+      </li>
+      <li class="file-row" data-path="freebsd/sys/arm/rp2350/include/vmparam.h" data-annotated="1">
+        <a class="file-name" href="file/freebsd/sys/arm/rp2350/include/vmparam.h.html">vmparam.h</a>
+        <span class="badge port">Port glue</span> <a class="badge annotated" href="file/freebsd/sys/arm/rp2350/include/vmparam.h.html#annotated">Annotated</a>
+        <span class="file-meta">56 lines · 1.5 KiB</span>
+      </li>
+    </ul>
+  </details>
+</div>
+<div class="empty-state" id="no-files-match" hidden>No files match the current filter.</div>
+</div>
+
+</main>
+<footer class="footer">
+  <div class="footer-inner">
+    <span>Pico2BSD · FreeBSD 15.2 RP2350 port source viewer · port-specific and patched code only · unmodified upstream FreeBSD is on <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a></span>
+    <span>Generated by <code>scripts/build_site.py</code></span>
+  </div>
+</footer>
+<div class="search-overlay" id="search-overlay" hidden>
+  <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
+    <div class="search-input-row">
+      <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+      <input id="search-input" type="search" placeholder="Jump to a port file…" autocomplete="off" spellcheck="false">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="search-results" id="search-results"></div>
+    <div class="search-hint">Use <kbd>↑</kbd> <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open. Files are matched by path.</div>
+  </div>
+</div>
+<script src="assets/app.js" defer></script>
+</body>
+</html>

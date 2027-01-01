@@ -1,0 +1,69 @@
+/*
+ * Compatibility shim header for the RP2350 build that bridges the standard library
+ * allocation entry points used by mbedTLS. The leading comment records the key design
+ * decision: on this target kernel memory allocation is routed through the mbedTLS
+ * platform layer rather than the host libc, so the declarations below expose the
+ * calloc/free hooks that layer expects.
+ */
+/* FreeBSD/RP2350 mbedTLS compat: kernel allocation is via mbedtls platform. */
+/*
+ * Start of the include guard. Because this header can be reached through more than one
+ * include chain in the RP2350 build, the guard keeps repeated inclusion harmless and
+ * avoids redeclaring the prototypes below.
+ */
+#ifndef _RP2350_STDLIB_H_
+/*
+ * Guard macro _RP2350_STDLIB_H_. Defined once on first inclusion so subsequent includes
+ * of this header are skipped.
+ */
+#define _RP2350_STDLIB_H_
+/*
+ * Feature-test macro cleanup. _POSIX_C_SOURCE is undefined here, before sys/types.h is
+ * pulled in, so that the system headers do not expose POSIX-only declarations that would
+ * conflict with the minimal set of types and prototypes this shim provides.
+ */
+#ifdef _POSIX_C_SOURCE
+#undef _POSIX_C_SOURCE
+#endif
+/*
+ * Brings in the basic system types, most importantly size_t, which is the argument type
+ * of rp_mbedtls_calloc() below. The include index notes this resolves to a
+ * generated/config header in this tree rather than a literal sys/types.h source file.
+ */
+#include <sys/types.h>
+/*
+ * Fallback definition of NULL. If the surrounding environment has not already provided
+ * NULL, it is defined here as ((void *)0) so that callers and the mbedTLS platform code
+ * can use NULL in pointer contexts without depending on a particular system header.
+ */
+#ifndef NULL
+/*
+ * Defines NULL as the null pointer constant ((void *)0) only if it is not already
+ * defined. The cast form is used rather than plain 0 so that NULL keeps pointer type in
+ * assignments and comparisons, which matters for the
+ * rp_mbedtls_calloc()/rp_mbedtls_free() prototypes below and for any mbedTLS code that
+ * stores the result in a void * or typed pointer. The #ifndef guard is the important
+ * part: if a system header has already defined NULL, redefining it here would be a
+ * conflicting redefinition, so the existing definition always wins and this header stays
+ * a fallback rather than an authority.
+ */
+#define NULL ((void *)0)
+#endif
+/*
+ * Prototype for the calloc-style allocator used by the mbedTLS platform layer. It takes
+ * a count and an element size (both size_t) and returns a pointer to zeroed storage, or
+ * NULL on failure. This is the hook the platform allocation code calls instead of the
+ * host libc calloc().
+ */
+void *rp_mbedtls_calloc(size_t, size_t);
+/*
+ * Prototype for the matching deallocator. It takes a pointer previously returned by
+ * rp_mbedtls_calloc() and releases it. Pairing this with the allocator above keeps the
+ * mbedTLS platform allocation and free paths consistent on this target.
+ */
+void rp_mbedtls_free(void *);
+/*
+ * End of the include guard, closing the #ifndef started above so that later re-inclusion
+ * of this header is a no-op.
+ */
+#endif

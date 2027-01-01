@@ -1,0 +1,1466 @@
+/*
+ * Driver edge for the RP2350 Ethernet interface et0: it glues the imported FreeBSD
+ * ifnet/ARP/IPv4 stack running on core 0 to the CYW43439 Wi-Fi firmware on core 1
+ * through a lock-free shared-SRAM ring pair. Responsibilities: (1) publish et0 with
+ * ether_ifattach() and a static in_ifaddr, (2) implement if_transmit() by copying frames
+ * into the tx ring and waking core 1, (3) drain the rx ring into
+ * ether_input()/if_input(), (4) resolve next hops through the real ARP/LLTABLE path, (5)
+ * expose the DHCP lease, ARP table, routing table and inet counters to the kernel shell
+ * in freebsd/sys/arm/rp2350/shell.c, and (6) run the boot-time link/DHCP/ARP/NTP
+ * self-test. The core-1 image runs no lwIP or SSH; only bare Ethernet frames cross the
+ * boundary.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Raw Ethernet bridge between the FreeBSD network stack on
+ * core 0 and the CYW43439 Wi-Fi driver on core 1.  The core-1 image runs no
+ * lwIP/SSH; it exchanges bare Ethernet frames through the shared-SRAM rings
+ * defined in src/rawbridge_abi.h.
+ *
+ * This file is the CYW43439 driver edge: it attaches et0 through FreeBSD
+ * ether_ifattach(), hands received frames to ether_input(), and transmits
+ * frames built by ether_output() over the shared-SRAM raw bridge rings.
+ */
+/*
+ * Basic kernel parameters and types (u_int, size_t, roundup and friends) used throughout
+ * the driver.
+ */
+#include <sys/param.h>
+/*
+ * Kernel core prototypes: printf(), bzero(), memcpy(), DELAY() and the panic() used by
+ * the bring-up and self-test paths below.
+ */
+#include <sys/systm.h>
+/*
+ * errno values returned to the network stack: EMSGSIZE and ENOBUFS from
+ * rp_eth_transmit(), EINVAL from the address helpers.
+ */
+#include <sys/errno.h>
+/*
+ * SYSINIT/SI_SUB registration macros used at the bottom of this file to attach et0 and
+ * start the self-test thread.
+ */
+#include <sys/kernel.h>
+/* kthread_add(), used by rp_eth_start() to create the ethnet self-test thread. */
+#include <sys/kthread.h>
+/*
+ * mbuf layer: struct mbuf, m_freem(), m_getcl(), m_copydata(), mtod(), M_PKTHDR and
+ * m_pkthdr fields used by the transmit and receive paths.
+ */
+#include <sys/mbuf.h>
+/*
+ * Process/thread structures: curthread, thread0 and td_ucred/td_realucred, which the
+ * socket-opening paths borrow from thread0 because kernel threads do not inherit
+ * credentials.
+ */
+#include <sys/proc.h>
+/*
+ * Socket API: socreate(), sosend(), soreceive(), PF_INET, SOCK_DGRAM, IPPROTO_UDP and
+ * MSG_DONTWAIT used by the NTP query and self-test.
+ */
+#include <sys/socket.h>
+/*
+ * struct socket and soclose(), for the lifetime of the UDP sockets opened by
+ * rp_eth_ntp_query() and the self-test thread.
+ */
+#include <sys/socketvar.h>
+/*
+ * Time structures; also pulls in the DELAY()/timebase declarations relied on by the
+ * polling loops.
+ */
+#include <sys/time.h>
+/* struct ucred, the credential type stored in curthread->td_ucred before socreate(). */
+#include <sys/ucred.h>
+/*
+ * struct uio and struct iovec with UIO_READ/UIO_WRITE and UIO_SYSSPACE, the kernel-space
+ * I/O descriptors every sosend()/soreceive() here must build by hand.
+ */
+#include <sys/uio.h>
+/*
+ * counter_u64_alloc()/counter_u64_fetch()/counter_u64_add(), used for the per-ifaddr
+ * packet/byte counters and for the ipstat/tcpstat/udpstat readout.
+ */
+#include <sys/counter.h>
+
+/*
+ * ifnet basics: struct ifnet, if_xname, if_index, if_flags (IFF_UP, IFF_BROADCAST,
+ * IFF_MULTICAST) and if_drv_flags set during bring-up.
+ */
+#include <net/if.h>
+/*
+ * Internal ifnet interface: if_transmit, if_input, if_refcount,
+ * IF_AFDATA_WLOCK()/IF_AFDATA_WUNLOCK() and the if_addrhead list.
+ */
+#include <net/if_var.h>
+/* Private ifnet fields that the imported netif code expects to be initialised. */
+#include <net/if_private.h>
+/* Interface type constants; IFT_ETHER is what this driver reports. */
+#include <net/if_types.h>
+/* AF_LINK sockaddr_dl, the link-layer address ether_ifattach() builds for et0. */
+#include <net/if_dl.h>
+/*
+ * Link-layer address table: struct lltable, struct llentry, LLTABLE(),
+ * lltable_foreach_lle() and LLE_VALID, used by the ARP dump and by arpresolve().
+ */
+#include <net/if_llatbl.h>
+/*
+ * Ethernet constants and the ether_ifattach() entry point (ETHER_ADDR_LEN,
+ * ETHER_HDR_LEN).
+ */
+#include <net/ethernet.h>
+/* Routing structures: struct rtentry and rt_get_family() used by the route-table dump. */
+#include <net/route.h>
+/*
+ * Next-hop objects: struct nhop_object, NHF_GATEWAY and gw_sa, which distinguish gateway
+ * routes from on-link routes in the dump.
+ */
+#include <net/route/nhop.h>
+/*
+ * Routing control API: rib_walk(), rt_get_raw_nhop() and rt_get_inet_prefix_plen() used
+ * to enumerate the IPv4 RIB.
+ */
+#include <net/route/route_ctl.h>
+/*
+ * netisr protocol numbers; the deferred RX queue itself lives in
+ * freebsd/sys/arm/rp2350/net.c.
+ */
+#include <net/netisr.h>
+/*
+ * struct sockaddr_in plus htonl()/ntohl() and the INADDR_* constants used for every
+ * address conversion here.
+ */
+#include <netinet/in.h>
+/*
+ * struct ether_header and arpresolve(), the ARP resolution entry point that
+ * rp_eth_wait_arp() drives.
+ */
+#include <netinet/if_ether.h>
+/*
+ * struct in_ifaddr, INADDR_HASH(), V_in_ifaddrhead and the inet statistics arrays used
+ * by the address setup and stats dump.
+ */
+#include <netinet/in_var.h>
+/*
+ * struct inpcb; included for the IPv4 control-block definitions the imported netinet
+ * code needs.
+ */
+#include <netinet/in_pcb.h>
+/* struct ip, the IPv4 header layout. */
+#include <netinet/ip.h>
+/* struct ipstat and the ipstat[] counter array read by rp_eth_stats_dump(). */
+#include <netinet/ip_var.h>
+/*
+ * struct tcpstat and tcpstat[], source of the TCP connection, retransmit and timeout
+ * counters shown by netstat.
+ */
+#include <netinet/tcp_var.h>
+/* struct udpstat and udpstat[], source of the UDP input counter. */
+#include <netinet/udp_var.h>
+
+/*
+ * Shared-SRAM ring ABI shared with the core-1 firmware: struct rb_shared, struct
+ * rb_ring, struct rb_slot, RB_MAGIC, RB_RING_SLOTS, RB_FRAME_MAX and the
+ * link_up/wifi_status/ssid fields.
+ */
+#include "rawbridge_abi.h"
+/*
+ * Link-time address of the shared SRAM block, supplied as RP_RAWBRIDGE_ADDR and cast to
+ * struct rb_shared * below.
+ */
+#include "rawbridge_addrs.h"
+
+/*
+ * et0 is ifnet index 2 (lo0 is 1). freebsd/sys/arm/rp2350/net.c:ifnet_byindex() and
+ * ifaof_ifpforaddr() hard-code this pairing, so the two files must agree.
+ */
+#define	RP_ETH_ETH_INDEX	2
+
+/*
+ * Constant pointer to the raw-bridge control block in shared SRAM. It is never NULL at
+ * runtime, only a fixed physical address, so every access below is a plain load/store to
+ * memory another core also writes; the dmb barriers in rp_eth_dmb() order those
+ * accesses.
+ */
+static struct rb_shared * const rp_rb =
+    (struct rb_shared *)(uintptr_t)RP_RAWBRIDGE_ADDR;
+/*
+ * The et0 ifnet itself, a static object rather than a malloc'd one: it lives for the
+ * lifetime of the kernel and is referenced by index 2.
+ */
+static struct ifnet rp_eth_if;
+/*
+ * The single IPv4 address of et0, a static in_ifaddr whose ia_ifa is linked onto
+ * if_addrhead and V_in_ifaddrhead during bring-up.
+ */
+static struct in_ifaddr rp_eth_ia;
+/*
+ * Copy of the CYW43439 MAC address read from the shared SRAM at boot; the ifnet hardware
+ * address points at this buffer.
+ */
+static uint8_t rp_eth_mac[ETHER_ADDR_LEN];
+/* IPv4 configuration is rewritten from the DHCP lease (static defaults are
+ * only fallbacks until the DHCP client completes). */
+/*
+ * Host-order IPv4 configuration state. These are the authoritative values for the shell
+ * and for route programming; rp_eth_configure() rewrites them from the DHCP lease and
+ * rp_eth_get_*() publishes them.
+ */
+static uint32_t rp_eth_ip;
+static uint32_t rp_eth_mask;
+static uint32_t rp_eth_gateway;
+static uint32_t rp_eth_dns;
+static uint32_t rp_eth_lease;
+static int rp_eth_dhcp_bound;
+
+/*
+ * Externs into the rest of the port: the global ifnet list and the deferred netisr drain
+ * in freebsd/sys/arm/rp2350/net.c, the rp2350_net_poll hook that cpu_idle() calls, and
+ * the route helpers
+ * rp_route_add_prefix()/rp_route_del_prefix()/rp_route_add_gateway()/rp_route_del_gateway()
+ * and their prefix forms, all defined in freebsd/sys/arm/rp2350/net.c.
+ */
+extern struct ifnethead ifnet;
+extern void rp_netisr_drain(void);
+extern void (*rp2350_net_poll)(void);
+extern int rp_route_add_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net, uint32_t mask);
+extern int rp_route_del_prefix(if_t ifp, uint32_t net, uint32_t mask);
+extern int rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw);
+extern int rp_route_del_gateway(if_t ifp, uint32_t gw);
+extern int rp_route_add_gateway_prefix(if_t ifp, struct ifaddr *ifa,
+    uint32_t net, uint32_t mask, uint32_t gw);
+extern int rp_route_del_gateway_prefix(if_t ifp, uint32_t net,
+    uint32_t mask, uint32_t gw);
+void rp_eth_poll(void);
+
+/*
+ * ARM data memory barrier. Every producer/consumer handoff across the two cores is
+ * bracketed by this: it guarantees that slot data written before the index update is
+ * visible to the other core before the index itself becomes visible.
+ */
+static inline void
+rp_eth_dmb(void)
+{
+	__asm __volatile("dmb" ::: "memory");
+}
+
+/*
+ * ARM Send Event. After publishing a new tx tail the driver issues SEV so a core-1 WFE
+ * waiting on the ring wakes immediately instead of spinning.
+ */
+static inline void
+rp_eth_sev(void)
+{
+	__asm __volatile("sev" ::: "memory");
+}
+
+/*
+ * if_get_counter hook installed on et0. The imported ifnet code calls it for every
+ * counter query, so it must exist; returning 0 keeps if_get_counter() from dereferencing
+ * a NULL function pointer while the real per-interface statistics are reported by
+ * rp_eth_stats_dump() instead.
+ */
+static uint64_t
+rp_eth_get_counter(if_t ifp __unused, ift_counter cnt __unused)
+{
+	return (0);
+}
+
+/*
+ * if_transmit for et0: copy one mbuf into the next free tx ring slot and hand it to core
+ * 1. Called from the ether_output() path with the mbuf owned by the caller, so the mbuf
+ * is always freed here before returning. Returns 0 on success, EMSGSIZE for a frame that
+ * is too short to contain an Ethernet header or too long for RB_FRAME_MAX, and ENOBUFS
+ * when the ring is full; in both failure cases the frame is dropped and the counter in
+ * the shared block is bumped.
+ */
+static int
+rp_eth_transmit(struct ifnet *ifp __unused, struct mbuf *m)
+{
+	struct rb_ring *tx = &rp_rb->tx;
+	struct rb_slot *slot;
+	uint32_t tail, next, len;
+
+	len = m->m_pkthdr.len;
+	/*
+	 * Length sanity check on the packet header length. A frame shorter than
+	 * ETHER_HDR_LEN cannot be a valid Ethernet frame, and anything above RB_FRAME_MAX
+	 * would not fit a slot, so both are counted as tx drops rather than corrupting the
+	 * ring.
+	 */
+	if (len < ETHER_HDR_LEN || len > RB_FRAME_MAX) {
+		rp_rb->tx_dropped++;
+		m_freem(m);
+		return (EMSGSIZE);
+	}
+	/*
+	 * Barrier before reading tx->head: the head index is written by core 1 as it
+	 * consumes slots, so it must be re-read from memory rather than cached.
+	 */
+	rp_eth_dmb();
+	tail = tx->tail;
+	next = tail + 1;
+	/*
+	 * Ring-full test written as an unsigned difference so it stays correct across the
+	 * 32-bit index wrap. next - head exceeding RB_RING_SLOTS means every slot is still
+	 * occupied by an unconsumed frame.
+	 */
+	if (next - tx->head > RB_RING_SLOTS) {
+		rp_rb->tx_dropped++;
+		m_freem(m);
+		return (ENOBUFS);
+	}
+	/*
+	 * Produce the frame: fill the slot length and payload first, barrier, then publish
+	 * the new tail, barrier again, then SEV. Reordering any of these steps would let
+	 * core 1 read a slot whose data is not yet written.
+	 */
+	slot = &tx->slots[tail % RB_RING_SLOTS];
+	slot->len = len;
+	m_copydata(m, 0, (int)len, (caddr_t)(uintptr_t)slot->data);
+	rp_eth_dmb();
+	tx->tail = next;
+	rp_eth_dmb();
+	rp_eth_sev();
+	/*
+	 * The payload has already been copied into shared SRAM by m_copydata(), so the mbuf
+	 * can be released immediately; the caller does not wait for transmission to
+	 * complete.
+	 */
+	m_freem(m);
+	return (0);
+}
+
+/* Resolve an IPv4 next hop through the FreeBSD LLTABLE/ARP path.  The
+ * returned ether_header carries the destination MAC in ether_dhost. */
+/*
+ * Resolve an IPv4 next hop to a link-layer address through the real FreeBSD ARP path.
+ * arpresolve() drives the LLTABLE state machine, sends ARP requests out through
+ * if_transmit and waits for a reply; because replies only arrive when the rx ring is
+ * drained, the loop must keep calling rp_eth_poll(). Up to 5000 attempts of 100
+ * microseconds each are made before giving up. On success the caller receives the
+ * destination MAC in eh->ether_dhost.
+ */
+static int
+rp_eth_wait_arp(uint32_t ip_host, struct ether_header *eh)
+{
+	struct sockaddr_in sin;
+	int i, error;
+
+	bzero(&sin, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(ip_host);
+	for (i = 0; i < 5000; i++) {
+		bzero(eh, sizeof(*eh));
+		/*
+		 * arpresolve() with a NULL route and NULL lle hint: the address is looked up in
+		 * the interface LLTABLE and, if no entry exists, one is created and resolution
+		 * started. The sockaddr must be in network byte order, hence the htonl().
+		 */
+		error = arpresolve(&rp_eth_if, 0, NULL,
+		    (const struct sockaddr *)&sin, (u_char *)eh, NULL, NULL);
+		if (error == 0)
+			return (0);
+		rp_eth_poll();
+		DELAY(100);
+	}
+	return (-1);
+}
+
+/*
+ * Public wrapper used by freebsd/sys/arm/rp2350/dns.c:rp_dns_resolve() to force ARP
+ * resolution of the configured resolver before sending a query. The resolved header is
+ * discarded; only success or failure matters.
+ */
+int
+rp_eth_arp_resolve(uint32_t ip_host)
+{
+	struct ether_header eh;
+
+	return (rp_eth_wait_arp(ip_host, &eh));
+}
+
+/*
+ * Shell-facing route insertion: adds a gateway route for net/mask via gw on et0, using
+ * the et0 ifaddr as the attached interface address. Called from shell_one() in
+ * freebsd/sys/arm/rp2350/shell.c for the route add command.
+ */
+int
+rp_eth_route_add(uint32_t net, uint32_t mask, uint32_t gw)
+{
+	return (rp_route_add_gateway_prefix(&rp_eth_if,
+	    &rp_eth_ia.ia_ifa, net, mask, gw));
+}
+
+/*
+ * Shell-facing route removal, the counterpart of rp_eth_route_add(); a gw of 0 makes the
+ * underlying helper delete the plain prefix route instead.
+ */
+int
+rp_eth_route_del(uint32_t net, uint32_t mask, uint32_t gw)
+{
+	return (rp_route_del_gateway_prefix(&rp_eth_if, net, mask, gw));
+}
+
+/*
+ * Consume frames the CYW43439 firmware placed in the rx ring and inject them into the
+ * FreeBSD stack. This is the only place received traffic enters the kernel, and it runs
+ * cooperatively: rp_eth_poll() is called from the idle loop, from the SSH daemon, from
+ * DHCP, from DNS and from the ARP wait loop, so no interrupt is involved. Frames are
+ * delivered one at a time to if_input(), which for et0 is ether_input() installed by
+ * ether_ifattach().
+ */
+static void
+rp_eth_bridge_poll_rx(void)
+{
+	struct rb_ring *rx = &rp_rb->rx;
+
+	/*
+	 * Guard against a missing or uninitialised firmware image: if the magic word does
+	 * not match RB_MAGIC the shared block is not a valid bridge and nothing may be read
+	 * from it.
+	 */
+	if (rp_rb->magic != RB_MAGIC)
+		return;
+	for (;;) {
+		struct rb_slot *slot;
+		struct mbuf *m;
+		uint32_t head, len;
+
+		/*
+		 * Re-read the producer index after a barrier; core 1 advances rx->tail as it
+		 * fills slots.
+		 */
+		rp_eth_dmb();
+		head = rx->head;
+		/* head == tail means the ring is empty and the drain is finished for now. */
+		if (head == rx->tail)
+			break;
+		slot = &rx->slots[head % RB_RING_SLOTS];
+		len = slot->len;
+		/*
+		 * A frame with an impossible length is skipped rather than passed up the stack,
+		 * but the head index is still advanced so the consumer and producer stay in
+		 * step; otherwise one bad slot would wedge the ring forever.
+		 */
+		if (len < ETHER_HDR_LEN || len > RB_FRAME_MAX) {
+			rp_rb->rx_dropped++;
+			rx->head = head + 1;
+			rp_eth_dmb();
+			continue;
+		}
+		/*
+		 * Allocate a clustered mbuf with a packet header. M_NOWAIT is required because
+		 * this runs in cooperative polling context where sleeping is not safe; on
+		 * failure the slot is skipped and counted as an rx drop, again keeping the
+		 * indices consistent.
+		 */
+		m = m_getcl(M_NOWAIT, MT_DATA, M_PKTHDR);
+		if (m == NULL) {
+			rp_rb->rx_dropped++;
+			rx->head = head + 1;
+			rp_eth_dmb();
+			continue;
+		}
+		/*
+		 * Copy the frame into the mbuf cluster, set both m_len and m_pkthdr.len, and
+		 * record the receiving interface so ether_input() can dispatch by if_index. The
+		 * head index is published only after the copy completes, then the packet and
+		 * byte counters are updated and the frame is handed to the stack.
+		 */
+		memcpy(mtod(m, void *), (const void *)slot->data, len);
+		m->m_len = (int)len;
+		m->m_pkthdr.len = (int)len;
+		m->m_pkthdr.rcvif = &rp_eth_if;
+		rx->head = head + 1;
+		rp_eth_dmb();
+		counter_u64_add(rp_eth_ia.ia_ifa.ifa_ipackets, 1);
+		counter_u64_add(rp_eth_ia.ia_ifa.ifa_ibytes, len);
+		rp_eth_if.if_input(&rp_eth_if, m);
+	}
+}
+
+/*
+ * The cooperative pump for the whole network path: first move frames from the firmware
+ * into the kernel, then run the deferred netisr queue built in
+ * freebsd/sys/arm/rp2350/net.c so that ip_input()/tcp_input() work happens outside the
+ * transmit path. Installed as rp2350_net_poll during bring-up and called by cpu_idle()
+ * in freebsd/sys/arm/rp2350/sched.c.
+ */
+void
+rp_eth_poll(void)
+{
+	rp_eth_bridge_poll_rx();
+	rp_netisr_drain();
+}
+
+/*
+ * Accessors for the current IPv4 configuration, all in host byte order. The shell in
+ * freebsd/sys/arm/rp2350/shell.c and the SSH daemon in freebsd/sys/arm/rp2350/sshd.c use
+ * these to render ifconfig-style output and to pick the listening address.
+ */
+uint32_t
+rp_eth_get_ip(void)
+{
+	return (rp_eth_ip);
+}
+
+/*
+ * Accessor for the et0 netmask held in host byte order (rp_eth_mask). The value is the
+ * bootstrap 0xffffff00 set by rp_eth_init() and is replaced by the DHCP option 1 mask in
+ * rp_eth_configure(); it is also the mask used by rp_eth_ifa_ifwithnet() to decide
+ * whether a destination is on-link. Callers such as shell_one() in
+ * freebsd/sys/arm/rp2350/shell.c print it via the ifconfig path, so it must always be a
+ * valid IPv4 netmask (never zero) once the interface is configured.
+ */
+uint32_t
+rp_eth_get_mask(void)
+{
+	return (rp_eth_mask);
+}
+
+/*
+ * Accessor for the et0 default gateway in host byte order (rp_eth_gateway). It is seeded
+ * to the bootstrap 10.0.2.2 by rp_eth_init(), overwritten from the DHCP router option by
+ * rp_eth_configure(), and read by the shell route command in
+ * freebsd/sys/arm/rp2350/shell.c to supply an implicit gateway for route del.
+ * rp_eth_ntp_query() and the self-test use it as the ARP target and UDP destination, so
+ * a zero value means no lease has been applied yet.
+ */
+uint32_t
+rp_eth_get_gateway(void)
+{
+	return (rp_eth_gateway);
+}
+
+/*
+ * Accessor for the et0 DNS resolver address in host byte order (rp_eth_dns), taken from
+ * DHCP option 6 or defaulted to the gateway in rp_eth_init().
+ * freebsd/sys/arm/rp2350/dns.c calls this from rp_dns_resolve() and refuses to send a
+ * query when it returns 0, which is the state before the first lease is installed.
+ */
+uint32_t
+rp_eth_get_dns(void)
+{
+	return (rp_eth_dns);
+}
+
+
+/*
+ * Accessor for the DHCP lease time in seconds (rp_eth_lease), recorded by
+ * rp_eth_configure() from DHCP option 51 and reported by the shell ifconfig/netstat
+ * output. Nothing in this file acts on the lease: there is no renewal timer, so the
+ * value is purely informational and stays at the bootstrap 0 until rp_dhcp_run() in
+ * freebsd/sys/arm/rp2350/dhcp.c succeeds.
+ */
+uint32_t
+rp_eth_get_lease(void)
+{
+	return (rp_eth_lease);
+}
+
+/*
+ * Callback context for the ARP table walk: the destination buffer, its capacity and how
+ * much of it has been consumed.
+ */
+struct rp_eth_arp_dump_ctx {
+	char *out;
+	size_t cap;
+	size_t used;
+};
+
+/*
+ * Per-entry callback for lltable_foreach_lle(). Entries without LLE_VALID or without a
+ * link-layer address are incomplete resolutions and are skipped. Returns 1 to stop the
+ * walk once the output buffer is full, 0 to continue.
+ */
+static int
+rp_eth_arp_dump_cb(struct lltable *llt __unused, struct llentry *lle,
+    void *farg)
+{
+	struct rp_eth_arp_dump_ctx *ctx = farg;
+	uint32_t ip;
+	const uint8_t *mac;
+	int n;
+
+	if ((lle->la_flags & LLE_VALID) == 0 || lle->ll_addr == NULL)
+		return (0);
+	ip = ntohl(lle->r_l3addr.addr4.s_addr);
+	mac = (const uint8_t *)lle->ll_addr;
+	n = snprintf(ctx->out + ctx->used, ctx->cap - ctx->used,
+	    "%u.%u.%u.%u %02x:%02x:%02x:%02x:%02x:%02x\n",
+	    (ip >> 24) & 0xff, (ip >> 16) & 0xff,
+	    (ip >> 8) & 0xff, ip & 0xff,
+	    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	if (n < 0 || (size_t)n >= ctx->cap - ctx->used)
+		return (1);
+	ctx->used += (size_t)n;
+	return (0);
+}
+
+/*
+ * Render the et0 ARP table into the caller's buffer for the shell arp command. The
+ * LLTABLE is walked under IF_AFDATA_WLOCK because llentry contents are only stable while
+ * the per-interface AF_DATA lock is held. Returns the number of bytes written.
+ */
+int
+rp_eth_arp_dump(char *out, size_t cap)
+{
+	struct lltable *llt;
+	struct rp_eth_arp_dump_ctx ctx;
+
+	if (cap == 0)
+		return (0);
+	out[0] = '\0';
+	bzero(&ctx, sizeof(ctx));
+	ctx.out = out;
+	ctx.cap = cap;
+	llt = LLTABLE(&rp_eth_if);
+	if (llt == NULL)
+		return (0);
+	IF_AFDATA_WLOCK(&rp_eth_if);
+	(void)lltable_foreach_lle(llt, rp_eth_arp_dump_cb, &ctx);
+	IF_AFDATA_WUNLOCK(&rp_eth_if);
+	return ((int)ctx.used);
+}
+
+/* Callback context for the routing table walk. */
+struct rp_eth_route_dump_ctx {
+	char *out;
+	size_t cap;
+	size_t used;
+};
+
+/*
+ * Per-route callback for rib_walk(). Non-IPv4 routes are skipped, and so are routes with
+ * no next hop. NHF_GATEWAY routes print a via address taken from the nexthop's gw_sa,
+ * while on-link routes print link#index, which is how netstat distinguishes directly
+ * attached prefixes from routed ones. Returns 1 to stop the walk when the buffer fills.
+ */
+static int
+rp_eth_route_dump_cb(struct rtentry *rt, void *farg)
+{
+	struct rp_eth_route_dump_ctx *ctx = farg;
+	struct in_addr paddr;
+	uint32_t scopeid;
+	const struct nhop_object *nh;
+	uint32_t ip, gw;
+	int plen, n;
+
+	if (rt_get_family(rt) != AF_INET)
+		return (0);
+	rt_get_inet_prefix_plen(rt, &paddr, &plen, &scopeid);
+	ip = ntohl(paddr.s_addr);
+	nh = rt_get_raw_nhop(rt);
+	if (nh == NULL)
+		return (0);
+	if (nh->nh_flags & NHF_GATEWAY) {
+		gw = ntohl(((const struct sockaddr_in *)&nh->gw_sa)
+		    ->sin_addr.s_addr);
+		n = snprintf(ctx->out + ctx->used, ctx->cap - ctx->used,
+		    "%u.%u.%u.%u/%d via %u.%u.%u.%u %s\n",
+		    (ip >> 24) & 0xff, (ip >> 16) & 0xff,
+		    (ip >> 8) & 0xff, ip & 0xff, plen,
+		    (gw >> 24) & 0xff, (gw >> 16) & 0xff,
+		    (gw >> 8) & 0xff, gw & 0xff, nh->nh_ifp->if_xname);
+	} else {
+		n = snprintf(ctx->out + ctx->used, ctx->cap - ctx->used,
+		    "%u.%u.%u.%u/%d link#%u %s\n",
+		    (ip >> 24) & 0xff, (ip >> 16) & 0xff,
+		    (ip >> 8) & 0xff, ip & 0xff, plen,
+		    nh->nh_ifp->if_index, nh->nh_ifp->if_xname);
+	}
+	if (n < 0 || (size_t)n >= ctx->cap - ctx->used)
+		return (1);
+	ctx->used += (size_t)n;
+	return (0);
+}
+
+/*
+ * Walk the IPv4 RIB of FIB 0 and format every route for the shell route command. Returns
+ * the number of bytes written.
+ */
+int
+rp_eth_route_dump(char *out, size_t cap)
+{
+	struct rp_eth_route_dump_ctx ctx;
+
+	if (cap == 0)
+		return (0);
+	out[0] = '\0';
+	bzero(&ctx, sizeof(ctx));
+	ctx.out = out;
+	ctx.cap = cap;
+	rib_walk(0, AF_INET, false, rp_eth_route_dump_cb, &ctx);
+	return ((int)ctx.used);
+}
+
+/*
+ * Send an NTP client request to the DHCP gateway and report the reply, for the shell ntp
+ * command. The credentials are borrowed from thread0 because this runs in a kernel
+ * thread that has no credential of its own. The request is a 48-byte UDP datagram whose
+ * first byte 0x23 selects NTP version 4 client mode; the destination is the gateway
+ * address, which in the QEMU/RP2350 setup also answers on port 123. The receive loop
+ * polls the bridge up to 5000 times before declaring a timeout, and the socket is always
+ * closed on every exit path.
+ */
+int
+rp_eth_ntp_query(char *out, size_t cap)
+{
+	struct sockaddr_in dst;
+	struct socket *so = NULL;
+	uint8_t ntp[48], reply[48];
+	struct ether_header gw_eh;
+	struct uio uio;
+	struct iovec iov;
+	uint32_t gw;
+	int error = 0, i, got = 0;
+
+	/*
+	 * Kernel threads created by kthread_add() do not inherit thread0's credential, so
+	 * socreate() would be handed a NULL ucred. Borrowing thread0's credentials is the
+	 * same trick used by the other kernel-originated sockets in this port.
+	 */
+	curthread->td_ucred = thread0.td_ucred;
+	curthread->td_realucred = thread0.td_realucred;
+	/*
+	 * Without a lease there is no meaningful gateway to query, so the command reports
+	 * that instead of sending to an unconfigured address.
+	 */
+	if (rp_eth_gateway == 0 || !rp_eth_dhcp_bound)
+		return (snprintf(out, cap, "ntp: no gateway/lease\n"));
+	gw = htonl(rp_eth_gateway);
+	if (rp_eth_wait_arp(rp_eth_gateway, &gw_eh) != 0)
+		return (snprintf(out, cap, "ntp: ARP timeout\n"));
+	error = socreate(PF_INET, &so, SOCK_DGRAM, IPPROTO_UDP,
+	    curthread->td_ucred, curthread);
+	if (error != 0)
+		return (snprintf(out, cap, "ntp: socreate failed %d\n", error));
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(123);
+	dst.sin_addr.s_addr = gw;
+	bzero(ntp, sizeof(ntp));
+	ntp[0] = 0x23;
+	bzero(&uio, sizeof(uio));
+	iov.iov_base = ntp;
+	iov.iov_len = sizeof(ntp);
+	uio.uio_iov = &iov;
+	uio.uio_iovcnt = 1;
+	uio.uio_resid = (ssize_t)sizeof(ntp);
+	uio.uio_rw = UIO_WRITE;
+	uio.uio_segflg = UIO_SYSSPACE;
+	uio.uio_td = curthread;
+	error = sosend(so, (struct sockaddr *)&dst, &uio, NULL, NULL,
+	    MSG_DONTWAIT, curthread);
+	if (error != 0) {
+		soclose(so);
+		return (snprintf(out, cap, "ntp: send failed %d\n", error));
+	}
+	/*
+	 * Polling receive loop: each iteration drains the raw bridge and the netisr queue,
+	 * then attempts a non-blocking soreceive(). The 100 microsecond DELAY keeps the
+	 * cooperative scheduler from starving other work.
+	 */
+	for (i = 0; i < 5000; i++) {
+		int flags = MSG_DONTWAIT;
+
+		rp_eth_poll();
+		bzero(reply, sizeof(reply));
+		bzero(&uio, sizeof(uio));
+		iov.iov_base = reply;
+		iov.iov_len = sizeof(reply);
+		uio.uio_iov = &iov;
+		uio.uio_iovcnt = 1;
+		uio.uio_resid = (ssize_t)sizeof(reply);
+		uio.uio_rw = UIO_READ;
+		uio.uio_segflg = UIO_SYSSPACE;
+		uio.uio_td = curthread;
+		error = soreceive(so, NULL, &uio, NULL, NULL, &flags);
+		if (error == 0) {
+			got = (int)(sizeof(reply) - (size_t)uio.uio_resid);
+			break;
+		}
+		DELAY(100);
+	}
+	soclose(so);
+	if (got != (int)sizeof(reply))
+		return (snprintf(out, cap, "ntp: timeout got=%d err=%d\n",
+		    got, error));
+	/*
+	 * Report the reply size, the server stratum byte and the two 32-bit halves of the
+	 * server transmit timestamp at offsets 40 and 44 of the NTP response.
+	 */
+	return (snprintf(out, cap,
+	    "ntp: 10.0.2.2:123 reply %d bytes stratum=%u tx=%08x%08x\n",
+	    got, (unsigned)reply[1],
+	    ((unsigned)reply[40] << 24) | ((unsigned)reply[41] << 16) |
+	    ((unsigned)reply[42] << 8) | reply[43],
+	    ((unsigned)reply[44] << 24) | ((unsigned)reply[45] << 16) |
+	    ((unsigned)reply[46] << 8) | reply[47]));
+}
+
+/*
+ * Format the et0 statistics block for the shell netstat command: raw-bridge frame and
+ * drop counters, the current IPv4 configuration and lease state, plus a handful of real
+ * FreeBSD inet counters.
+ */
+int
+rp_eth_stats_dump(char *out, size_t cap)
+{
+	uint32_t ip = rp_eth_ip, gw = rp_eth_gateway, dns = rp_eth_dns;
+	uint64_t ips = 0, tcps = 0, udps = 0, rexmit = 0, rexmtto = 0;
+	counter_u64_t *ipsp = NULL, *tcpsp = NULL, *udpsp = NULL;
+	counter_u64_t *rexp = NULL, *ttop = NULL;
+	int n;
+
+	if (cap == 0)
+		return (0);
+	/*
+	 * The inet statistics are reached by taking the address of a counter slot inside
+	 * ipstat[], tcpstat[] and udpstat[] using offsetof. Each slot is checked for
+	 * non-NULL before counter_u64_fetch(), because the imported netinet code may not
+	 * have allocated every counter; a NULL slot is simply reported as zero.
+	 */
+	{
+		/*
+		 * The imported netinet statistics arrays are declared here rather than through a
+		 * header because this port only pulls in the subset of sys/netinet that it
+		 * needs. Each counter is located by taking the byte offset of the named field in
+		 * struct ipstat/tcpstat/udpstat and dividing by sizeof(uint64_t), which is how
+		 * FreeBSD's own counter_u64 arrays are indexed; this keeps the dump correct if
+		 * the structs grow.
+		 */
+		extern counter_u64_t ipstat[], tcpstat[], udpstat[];
+		ipsp = &ipstat[offsetof(struct ipstat, ips_total) /
+		    sizeof(uint64_t)];
+		tcpsp = &tcpstat[offsetof(struct tcpstat, tcps_connattempt) /
+		    sizeof(uint64_t)];
+		udpsp = &udpstat[offsetof(struct udpstat, udps_ipackets) /
+		    sizeof(uint64_t)];
+		rexp = &tcpstat[offsetof(struct tcpstat, tcps_sndrexmitpack) /
+		    sizeof(uint64_t)];
+		ttop = &tcpstat[offsetof(struct tcpstat, tcps_rexmttimeo) /
+		    sizeof(uint64_t)];
+		/*
+		 * Every counter_u64_t slot is only allocated on demand, so each pointer is
+		 * tested for NULL before counter_u64_fetch() is called; an unallocated slot
+		 * simply leaves the reported value at zero. The five values gathered here are
+		 * the ones the shell netstat command shows: total IPv4 input packets, TCP
+		 * connection attempts, TCP retransmitted segments, TCP retransmit timeouts and
+		 * UDP input packets.
+		 */
+		if (*ipsp != 0)
+			ips = counter_u64_fetch(*ipsp);
+		if (*tcpsp != 0)
+			tcps = counter_u64_fetch(*tcpsp);
+		if (*udpsp != 0)
+			udps = counter_u64_fetch(*udpsp);
+		if (*rexp != 0)
+			rexmit = counter_u64_fetch(*rexp);
+		if (*ttop != 0)
+			rexmtto = counter_u64_fetch(*ttop);
+	}
+	/*
+	 * The formatted report mixes bridge-level counters read directly from the shared
+	 * SRAM (rx_frames, tx_frames, tx_dropped, rx_dropped, link_up) with the FreeBSD inet
+	 * counters collected above, so a single netstat line shows both the raw-bridge and
+	 * the stack view of the same traffic. The addresses are snapshotted into locals at
+	 * the top of the function so the output stays internally consistent even though
+	 * rp_eth_configure() may rewrite them concurrently.
+	 */
+	n = snprintf(out, cap,
+	    "et0: in=%u out=%u tx_drop=%u rx_drop=%u link=%s\n"
+	    "ip %u.%u.%u.%u/24 gw %u.%u.%u.%u dns %u.%u.%u.%u dhcp=%s\n"
+	    "inet: ip=%llu tcp_conn=%llu tcp_rexmit=%llu tcp_timeouts=%llu "
+	    "udp_in=%llu (FreeBSD counters)\n",
+	    (unsigned)rp_rb->rx_frames, (unsigned)rp_rb->tx_frames,
+	    (unsigned)rp_rb->tx_dropped, (unsigned)rp_rb->rx_dropped,
+	    rp_rb->link_up ? "up" : "down",
+	    (ip >> 24) & 0xff, (ip >> 16) & 0xff,
+	    (ip >> 8) & 0xff, ip & 0xff,
+	    (gw >> 24) & 0xff, (gw >> 16) & 0xff,
+	    (gw >> 8) & 0xff, gw & 0xff,
+	    (dns >> 24) & 0xff, (dns >> 16) & 0xff,
+	    (dns >> 8) & 0xff, dns & 0xff,
+	    rp_eth_dhcp_bound ? "bound" : "pending",
+	    (unsigned long long)ips, (unsigned long long)tcps,
+	    (unsigned long long)rexmit, (unsigned long long)rexmtto,
+	    (unsigned long long)udps);
+	/*
+	 * snprintf() returns the number of characters it would have written, so a negative
+	 * value means an encoding error and a value at or beyond cap means the text was
+	 * truncated. Both cases are clamped so the returned length is always a valid byte
+	 * count for the caller's buffer, which shell_one() in freebsd/sys/arm/rp2350/shell.c
+	 * uses directly as the output length.
+	 */
+	if (n < 0)
+		n = 0;
+	if ((size_t)n >= cap)
+		n = (int)cap - 1;
+	return (n);
+}
+
+/*
+ * Predicate used by the SSH daemon and the shell to decide whether the interface has a
+ * usable lease yet.
+ */
+int
+rp_eth_dhcp_configured(void)
+{
+	return (rp_eth_dhcp_bound);
+}
+
+/*
+ * Apply a DHCP lease to et0. Called by rp_dhcp_run() in freebsd/sys/arm/rp2350/dhcp.c
+ * once an ACK is received. It removes the previously installed routes only if the
+ * interface was already DHCP-bound (so the bootstrap routes installed at boot are not
+ * deleted twice), rewrites the in_ifaddr, rehashes it into INADDR_HASH, and then
+ * programs a prefix route for the new subnet plus a default route through the new
+ * gateway. Route failures are reported but not fatal: the interface keeps its address
+ * and simply lacks connectivity.
+ */
+void
+rp_eth_configure(uint32_t ip, uint32_t mask, uint32_t gateway,
+    uint32_t dns, uint32_t lease)
+{
+	struct in_ifaddr *ia = &rp_eth_ia;
+	uint32_t old_net, old_mask, old_gw;
+	int error;
+
+	/*
+	 * A lease with a zero netmask is treated as a /24, matching the assumption the rest
+	 * of the port makes about the QEMU/CYW43439 network.
+	 */
+	if (mask == 0)
+		mask = 0xffffff00u;
+	old_net = rp_eth_ip & rp_eth_mask;
+	old_mask = rp_eth_mask;
+	old_gw = rp_eth_gateway;
+	/*
+	 * Only tear down routes that this function itself installed. On the first call after
+	 * boot the prefix and default routes came from rp_eth_init(), and deleting them here
+	 * would leave the interface unroutable until the new ones are added.
+	 */
+	if (rp_eth_dhcp_bound) {
+		(void)rp_route_del_gateway(&rp_eth_if, old_gw);
+		(void)rp_route_del_prefix(&rp_eth_if, old_net, old_mask);
+	}
+	rp_eth_ip = ip;
+	rp_eth_mask = mask;
+	rp_eth_gateway = gateway;
+	rp_eth_dns = dns;
+	rp_eth_lease = lease;
+	rp_eth_dhcp_bound = 1;
+
+	/*
+	 * The in_ifaddr must be removed from the INADDR_HASH bucket list before its address
+	 * changes and re-inserted under the new hash, otherwise lookups would follow a stale
+	 * bucket chain.
+	 */
+	CK_LIST_REMOVE(ia, ia_hash);
+	ia->ia_addr.sin_addr.s_addr = htonl(ip);
+	ia->ia_sockmask.sin_addr.s_addr = htonl(mask);
+	ia->ia_broadaddr.sin_addr.s_addr = htonl((ip & mask) |
+	    (mask ^ 0xffffffffu));
+	ia->ia_subnet = ip & mask;
+	ia->ia_subnetmask = mask;
+	CK_LIST_INSERT_HEAD(INADDR_HASH(ia->ia_addr.sin_addr.s_addr), ia,
+	    ia_hash);
+	error = rp_route_add_prefix(&rp_eth_if, &ia->ia_ifa,
+	    ip & mask, mask);
+	if (error != 0)
+		printf("rp2350: et0: prefix route add failed: %d\n", error);
+	if (gateway != 0) {
+		error = rp_route_add_gateway(&rp_eth_if, &ia->ia_ifa, gateway);
+		if (error != 0)
+			printf("rp2350: et0: default route add failed: %d\n",
+			    error);
+	}
+}
+
+/*
+ * Link state as reported by the core-1 firmware in the shared block; the SSH daemon
+ * waits on this before binding port 22.
+ */
+int
+rp_eth_link_up(void)
+{
+	return (rp_rb != NULL && rp_rb->link_up != 0);
+}
+
+/*
+ * The SSID the firmware is associated with, for diagnostic output. Returns an empty
+ * string if the shared block is not present.
+ */
+const char *
+rp_eth_ssid(void)
+{
+	if (rp_rb == NULL)
+		return ("");
+	return ((const char *)rp_rb->ssid);
+}
+
+/* Copy the six-byte hardware address out of the driver's private copy. */
+void
+rp_eth_get_mac(uint8_t mac[6])
+{
+	memcpy(mac, rp_eth_mac, 6);
+}
+
+/*
+ * Resolve ifnet index 2 to et0; used by ifnet_byindex() in freebsd/sys/arm/rp2350/net.c
+ * so that route and socket code can find the interface by index.
+ */
+struct ifnet *
+rp_eth_ifbyindex(u_int idx)
+{
+	return (idx == RP_ETH_ETH_INDEX ? &rp_eth_if : NULL);
+}
+
+/* Resolve the name et0 to the ifnet, used by ifunit() in freebsd/sys/arm/rp2350/net.c. */
+if_t
+rp_eth_unit(const char *name)
+{
+	if (name != NULL && strcmp(name, "et0") == 0)
+		return (&rp_eth_if);
+	return (NULL);
+}
+
+/*
+ * Exact-address match against the et0 in_ifaddr, consulted by ifa_ifwithaddr() in
+ * freebsd/sys/arm/rp2350/net.c when binding or connecting to the local address.
+ */
+struct ifaddr *
+rp_eth_ifa_ifwithaddr(const struct sockaddr *addr)
+{
+	const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
+
+	if (sin != NULL && sin->sin_family == AF_INET &&
+	    sin->sin_addr.s_addr == rp_eth_ia.ia_addr.sin_addr.s_addr)
+		return (&rp_eth_ia.ia_ifa);
+	return (NULL);
+}
+
+/*
+ * On-link match: an address belongs to et0 when masking it with the current netmask
+ * yields the same subnet as the interface address. The rp_eth_mask != 0 test avoids a
+ * spurious match before a lease has been applied.
+ */
+struct ifaddr *
+rp_eth_ifa_ifwithnet(const struct sockaddr *addr)
+{
+	const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
+
+	if (sin != NULL && sin->sin_family == AF_INET &&
+	    rp_eth_mask != 0 &&
+	    (ntohl(sin->sin_addr.s_addr) & rp_eth_mask) ==
+	    (rp_eth_ip & rp_eth_mask))
+		return (&rp_eth_ia.ia_ifa);
+	return (NULL);
+}
+
+/*
+ * Bring et0 up. Registered at SI_SUB_PROTO_DOMAIN with SI_ORDER_SIXTH, which places it
+ * just after rp_net_init() in freebsd/sys/arm/rp2350/net.c (SI_ORDER_FIFTH) so the
+ * loopback interface, the route helpers and the netisr queue already exist. It validates
+ * the shared block, copies the firmware MAC, installs a bootstrap IPv4 configuration,
+ * fills in the ifnet, calls ether_ifattach(), builds the in_ifaddr with its counters,
+ * programs the bootstrap prefix and default routes, and finally publishes rp_eth_poll as
+ * the system-wide network poll hook.
+ */
+static void
+rp_eth_init(void *arg __unused)
+{
+	struct sockaddr_in *sin = &rp_eth_ia.ia_addr;
+	struct sockaddr_in *mask = &rp_eth_ia.ia_sockmask;
+	struct sockaddr_in *bcast = &rp_eth_ia.ia_broadaddr;
+	extern void (*rp2350_net_poll)(void);
+/*
+ * These extern declarations repeat the file-scope ones above and are redundant; they are
+ * harmless but show the declarations were duplicated when the function was written.
+ */
+extern int rp_route_add_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net, uint32_t mask);
+extern int rp_route_del_prefix(if_t ifp, uint32_t net, uint32_t mask);
+extern int rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw);
+extern int rp_route_del_gateway(if_t ifp, uint32_t gw);
+extern int rp_route_add_gateway_prefix(if_t ifp, struct ifaddr *ifa,
+    uint32_t net, uint32_t mask, uint32_t gw);
+extern int rp_route_del_gateway_prefix(if_t ifp, uint32_t net,
+    uint32_t mask, uint32_t gw);
+void rp_eth_poll(void);
+
+	/*
+	 * If the firmware did not publish the shared block there is nothing to drive, so et0
+	 * is left unattached and the boot log records why.
+	 */
+	if (rp_rb->magic != RB_MAGIC) {
+		printf("rp2350: et0: raw bridge missing (magic=%x)\n",
+		    (unsigned)rp_rb->magic);
+		return;
+	}
+	/*
+	 * The MAC address is owned by the core-1 firmware; core 0 only reads it once at
+	 * attach time.
+	 */
+	memcpy(rp_eth_mac, (const void *)rp_rb->mac, ETHER_ADDR_LEN);
+	/* Bootstrap address for the DHCP exchange; the DHCP client rewrites
+	 * the interface, broadcast and gateway from the lease. */
+	/*
+	 * Bootstrap addressing used only until DHCP completes: 10.0.2.15/24 with gateway and
+	 * resolver at 10.0.2.2, the addresses the QEMU/RP2350 test network uses.
+	 * rp_eth_configure() replaces all of it from the lease.
+	 */
+	rp_eth_ip = 0x0a00020fu;
+	rp_eth_mask = 0xffffff00u;
+	rp_eth_gateway = 0x0a000202u;
+	rp_eth_dns = 0x0a000202u;
+
+	bzero(&rp_eth_if, sizeof(rp_eth_if));
+	bzero(&rp_eth_ia, sizeof(rp_eth_ia));
+
+	/*
+	 * Populate the ifnet by hand rather than through the normal device probe path: name
+	 * et0, driver et, index 2, type IFT_ETHER, six-byte address length, and the
+	 * if_transmit/if_get_counter hooks. ether_ifattach() then installs if_input as
+	 * ether_input(), builds the AF_LINK sockaddr_dl and the broadcast address, and
+	 * registers the interface with the ether multi-address machinery.
+	 */
+	strlcpy(rp_eth_if.if_xname, "et0",
+	    sizeof(rp_eth_if.if_xname));
+	rp_eth_if.if_dname = "et";
+	rp_eth_if.if_dunit = 0;
+	rp_eth_if.if_index = RP_ETH_ETH_INDEX;
+	rp_eth_if.if_type = IFT_ETHER;
+	rp_eth_if.if_addrlen = ETHER_ADDR_LEN;
+	rp_eth_if.if_flags = IFF_UP | IFF_BROADCAST | IFF_MULTICAST;
+	rp_eth_if.if_drv_flags = IFF_DRV_RUNNING;
+	rp_eth_if.if_pcp = IFNET_PCP_NONE;
+	rp_eth_if.if_fib = 0;
+	rp_eth_if.if_transmit = rp_eth_transmit;
+	rp_eth_if.if_get_counter = rp_eth_get_counter;
+	rp_eth_if.if_refcount = 1;
+	CK_STAILQ_INIT(&rp_eth_if.if_addrhead);
+	CK_STAILQ_INIT(&rp_eth_if.if_multiaddrs);
+	ether_ifattach(&rp_eth_if, rp_eth_mac);
+
+	/*
+	 * Build the static in_ifaddr: address, netmask and broadcast sockaddr_in, the
+	 * host-order subnet fields, and the ia_ifa back-pointers that route programming and
+	 * ifa lookups rely on. The four per-interface counters are allocated here and panic
+	 * on failure, because a missing counter would be dereferenced by the RX path.
+	 */
+	sin->sin_len = sizeof(*sin);
+	/*
+	 * Fill in the AF_INET sockaddr fields for the interface address, netmask and
+	 * broadcast address before copying them into rp_eth_ia. sin_len/sin_family must be
+	 * set explicitly because the imported in_ifaddr code and the route layer read them;
+	 * the broadcast address is derived as (ip & mask) | ~mask, which is the standard
+	 * on-link broadcast for a classless mask.
+	 */
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = htonl(rp_eth_ip);
+	mask->sin_len = sizeof(*mask);
+	mask->sin_family = AF_INET;
+	mask->sin_addr.s_addr = htonl(rp_eth_mask);
+	bcast->sin_len = sizeof(*bcast);
+	bcast->sin_family = AF_INET;
+	bcast->sin_addr.s_addr = htonl((rp_eth_ip & rp_eth_mask) | (rp_eth_mask ^ 0xffffffffu));
+	rp_eth_ia.ia_addr = *sin;
+	rp_eth_ia.ia_sockmask = *mask;
+	rp_eth_ia.ia_broadaddr = *bcast;
+	/*
+	 * Populate the legacy in_ifaddr fields that the imported route and ifaddr code still
+	 * consults: ia_subnet and ia_subnetmask describe the on-link prefix in host byte
+	 * order, and ia_ifp plus the embedded ia_ifa back-pointers tie the address to et0.
+	 * The ia_ifa address/netmask/dstaddr pointers all refer back into this static
+	 * structure, so they remain valid for the lifetime of the kernel and never need to
+	 * be freed.
+	 */
+	rp_eth_ia.ia_subnet = ntohl(sin->sin_addr.s_addr) & rp_eth_mask;
+	rp_eth_ia.ia_subnetmask = rp_eth_mask;
+	rp_eth_ia.ia_ifp = &rp_eth_if;
+	rp_eth_ia.ia_ifa.ifa_ifp = &rp_eth_if;
+	rp_eth_ia.ia_ifa.ifa_addr = (struct sockaddr *)&rp_eth_ia.ia_addr;
+	rp_eth_ia.ia_ifa.ifa_netmask =
+	    (struct sockaddr *)&rp_eth_ia.ia_sockmask;
+	rp_eth_ia.ia_ifa.ifa_dstaddr =
+	    (struct sockaddr *)&rp_eth_ia.ia_broadaddr;
+	rp_eth_ia.ia_ifa.ifa_refcnt = 1;
+	/*
+	 * Allocate the per-interface packet and byte counters that if_get_counter() and the
+	 * shell ifconfig output read. They are allocated with M_WAITOK because this SYSINIT
+	 * runs before any user-visible activity, and the NULL check below turns an
+	 * allocation failure into a panic rather than leaving a dangling counter pointer
+	 * that rp_eth_bridge_poll_rx() would dereference on every received frame.
+	 */
+	rp_eth_ia.ia_ifa.ifa_ipackets = counter_u64_alloc(M_WAITOK);
+	rp_eth_ia.ia_ifa.ifa_opackets = counter_u64_alloc(M_WAITOK);
+	rp_eth_ia.ia_ifa.ifa_ibytes = counter_u64_alloc(M_WAITOK);
+	rp_eth_ia.ia_ifa.ifa_obytes = counter_u64_alloc(M_WAITOK);
+	/*
+	 * Register the address in the three places the imported stack expects: the
+	 * per-interface if_addrhead list, the global V_in_ifaddrhead list, and the
+	 * INADDR_HASH bucket keyed on the network-order address. The hash insert is what
+	 * lets in_pcbladdr()/ifa_ifwithaddr-style lookups find et0's address;
+	 * rp_eth_configure() removes and re-inserts this same entry when the DHCP lease
+	 * replaces the bootstrap address.
+	 */
+	CK_STAILQ_INSERT_TAIL(&rp_eth_if.if_addrhead,
+	    &rp_eth_ia.ia_ifa, ifa_link);
+	CK_STAILQ_INSERT_TAIL(&V_in_ifaddrhead, &rp_eth_ia, ia_link);
+	CK_LIST_INSERT_HEAD(INADDR_HASH(rp_eth_ia.ia_addr.sin_addr.s_addr),
+	    &rp_eth_ia, ia_hash);
+
+	/*
+	 * Fail loudly if any of the four counter allocations failed. Continuing with a NULL
+	 * counter_u64_t would fault inside counter_u64_add() on the first received frame,
+	 * long after the boot log had scrolled past, so the boot path panics here instead.
+	 */
+	if (rp_eth_ia.ia_ifa.ifa_ipackets == NULL ||
+	    rp_eth_ia.ia_ifa.ifa_opackets == NULL ||
+	    rp_eth_ia.ia_ifa.ifa_ibytes == NULL ||
+	    rp_eth_ia.ia_ifa.ifa_obytes == NULL)
+		panic("ethernet: counter allocation failed");
+	/*
+	 * Program the bootstrap routes through the imported RIB: a pinned prefix route for
+	 * the local /24 and a default route via the gateway. Both panic on failure since a
+	 * non-routable et0 would make every later network step meaningless.
+	 */
+	{
+		int error;
+
+		error = rp_route_add_prefix(&rp_eth_if,
+		    &rp_eth_ia.ia_ifa, rp_eth_ip & rp_eth_mask,
+		    rp_eth_mask);
+		if (error != 0)
+			panic("ethernet: prefix route add failed: %d", error);
+		error = rp_route_add_gateway(&rp_eth_if,
+		    &rp_eth_ia.ia_ifa, rp_eth_gateway);
+		if (error != 0)
+			panic("ethernet: default route add failed: %d", error);
+	}
+
+	/*
+	 * Hand the network pump to the scheduler: cpu_idle() in
+	 * freebsd/sys/arm/rp2350/sched.c calls this hook whenever every thread is asleep,
+	 * which is what keeps ARP, DHCP and TCP timers alive on an otherwise idle system.
+	 */
+	rp2350_net_poll = rp_eth_poll;
+	printf("rp2350: et0: raw Ethernet bridge up (CYW43439, bootstrap "
+	    "10.0.2.15/24, MAC %02x:%02x:%02x:%02x:%02x:%02x)\n",
+	    rp_eth_mac[0], rp_eth_mac[1], rp_eth_mac[2],
+	    rp_eth_mac[3], rp_eth_mac[4], rp_eth_mac[5]);
+}
+/* Register et0 bring-up in the SYSINIT sequence at SI_SUB_PROTO_DOMAIN, SI_ORDER_SIXTH. */
+SYSINIT(rp2350_eth_init, SI_SUB_PROTO_DOMAIN, SI_ORDER_SIXTH,
+    rp_eth_init, NULL);
+
+/*
+ * Boot self-test for the whole Ethernet path: wait for the firmware link, obtain a DHCP
+ * lease, resolve the gateway with ARP, then send a UDP NTP request to the gateway and
+ * verify the reply echoes the marker placed in the request. Any failure is reported with
+ * the firmware's Wi-Fi state and the thread parks forever, so a failed test never blocks
+ * the rest of the system.
+ */
+static void
+rp_eth_selftest_thread(void *arg __unused)
+{
+	struct sockaddr_in dst;
+	struct socket *so = NULL;
+	uint8_t ntp[48], reply[48];
+	struct ether_header gw_eh;
+	struct uio uio;
+	struct iovec iov;
+	uint32_t gw_nbo;
+	int error, i, got;
+	static const uint8_t marker[8] = {
+		0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88
+	};
+
+	/*
+	 * Borrow thread0's credentials so socreate() has a valid ucred; kernel threads
+	 * created by kthread_add() start with none.
+	 */
+	curthread->td_ucred = thread0.td_ucred;
+	curthread->td_realucred = thread0.td_realucred;
+
+	printf("rp2350: et0: Ethernet self-test starting\n");
+	if (rp_rb->magic != RB_MAGIC) {
+		printf("rp2350: et0: self-test failed: bridge missing\n");
+		goto done;
+	}
+	/*
+	 * Wait up to two seconds of wall time for the firmware to report link up, pumping
+	 * the bridge on every iteration so the shared block is re-read rather than cached.
+	 */
+	for (i = 0; i < 20000 && !rp_rb->link_up; i++) {
+		rp_eth_poll();
+		DELAY(100);
+	}
+	if (!rp_rb->link_up) {
+		const char *wifi_state;
+
+		/*
+		 * Translate the firmware's Wi-Fi status codes into text so a failed boot log
+		 * identifies whether the association never started, found no matching 2.4GHz
+		 * network, or was rejected by authentication.
+		 */
+		switch ((int)rp_rb->wifi_status) {
+		case 0: wifi_state = "down"; break;
+		case 1: wifi_state = "joining"; break;
+		case -1: wifi_state = "failed"; break;
+		case -2: wifi_state = "no matching 2.4GHz SSID"; break;
+		case -3: wifi_state = "bad password/auth"; break;
+		default: wifi_state = "unknown"; break;
+		}
+		printf("rp2350: et0: self-test failed: link down (wifi init=%d "
+		    "join=%d status=%d %s, ssid \"%s\")\n",
+		    (int)rp_rb->wifi_init_rc, (int)rp_rb->wifi_join_rc,
+		    (int)rp_rb->wifi_status, wifi_state,
+		    (const char *)rp_rb->ssid);
+		goto done;
+	}
+
+	/*
+	 * Run the DHCP client from freebsd/sys/arm/rp2350/dhcp.c; on success it has already
+	 * called rp_eth_configure() and rewritten the interface address, routes and
+	 * resolver.
+	 */
+	{
+		extern int rp_dhcp_run(void);
+		if (rp_dhcp_run() != 0) {
+			printf("rp2350: et0: self-test failed: DHCP\n");
+			goto done;
+		}
+	}
+	gw_nbo = htonl(rp_eth_gateway);
+	/*
+	 * Force ARP resolution of the gateway before the first UDP send, so the test
+	 * exercises the LLTABLE path and can print the resolved MAC.
+	 */
+	if (rp_eth_wait_arp(rp_eth_gateway, &gw_eh) != 0) {
+		printf("rp2350: et0: self-test failed: ARP timeout\n");
+		goto done;
+	}
+	printf("rp2350: et0: ARP %u.%u.%u.%u resolved to "
+	    "%02x:%02x:%02x:%02x:%02x:%02x\n",
+	    (rp_eth_gateway >> 24) & 0xff,
+	    (rp_eth_gateway >> 16) & 0xff,
+	    (rp_eth_gateway >> 8) & 0xff,
+	    rp_eth_gateway & 0xff,
+	    gw_eh.ether_dhost[0], gw_eh.ether_dhost[1],
+	    gw_eh.ether_dhost[2], gw_eh.ether_dhost[3],
+	    gw_eh.ether_dhost[4], gw_eh.ether_dhost[5]);
+
+	error = socreate(PF_INET, &so, SOCK_DGRAM, IPPROTO_UDP,
+	    curthread->td_ucred, curthread);
+	if (error != 0) {
+		printf("rp2350: et0: self-test failed: socreate=%d\n", error);
+		goto done;
+	}
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(123);
+	dst.sin_addr.s_addr = gw_nbo;
+	bzero(&ntp, sizeof(ntp));
+	/*
+	 * NTP v4 client mode request. The eight-byte marker at offset 40 is the client
+	 * transmit timestamp field, which a conforming server copies into bytes 24-31 of the
+	 * reply; comparing there proves the datagram really came back from the network
+	 * rather than being a local artefact.
+	 */
+	ntp[0] = 0x23;	/* NTP v4 client request */
+	memcpy(ntp + 40, marker, sizeof(marker));
+	bzero(&uio, sizeof(uio));
+	iov.iov_base = ntp;
+	iov.iov_len = sizeof(ntp);
+	uio.uio_iov = &iov;
+	uio.uio_iovcnt = 1;
+	uio.uio_resid = (ssize_t)sizeof(ntp);
+	uio.uio_rw = UIO_WRITE;
+	uio.uio_segflg = UIO_SYSSPACE;
+	uio.uio_td = curthread;
+	error = sosend(so, (struct sockaddr *)&dst, &uio, NULL, NULL,
+	    MSG_DONTWAIT, curthread);
+	if (error != 0) {
+		printf("rp2350: et0: self-test failed: UDP send=%d\n", error);
+		goto done;
+	}
+	got = 0;
+	/*
+	 * Polling receive loop, identical in shape to the one in rp_eth_ntp_query(): drain
+	 * the bridge, attempt a non-blocking receive, and back off 100 microseconds between
+	 * attempts.
+	 */
+	for (i = 0; i < 5000; i++) {
+		int flags = MSG_DONTWAIT;
+
+		rp_eth_poll();
+		bzero(reply, sizeof(reply));
+		bzero(&uio, sizeof(uio));
+		iov.iov_base = reply;
+		iov.iov_len = sizeof(reply);
+		uio.uio_iov = &iov;
+		uio.uio_iovcnt = 1;
+		uio.uio_resid = (ssize_t)sizeof(reply);
+		uio.uio_rw = UIO_READ;
+		uio.uio_segflg = UIO_SYSSPACE;
+		uio.uio_td = curthread;
+		error = soreceive(so, NULL, &uio, NULL, NULL, &flags);
+		if (error == 0) {
+			got = (int)(sizeof(reply) - (size_t)uio.uio_resid);
+			break;
+		}
+		DELAY(100);
+	}
+	/*
+	 * Accept the reply only if it is a full 48 bytes and echoes the marker. A
+	 * zero-length result is treated as a benign timeout because the gateway may simply
+	 * not run an NTP responder, while a short or mismatched reply is a real failure.
+	 */
+	if (got != (int)sizeof(reply) ||
+	    memcmp(reply + 24, marker, sizeof(marker)) != 0) {
+		if (got == 0)
+			printf("rp2350: et0: UDP/NTP reply timeout (gateway "
+			    "has no NTP responder; UDP send ok)\n");
+		else
+			printf("rp2350: et0: self-test failed: NTP reply "
+			    "got=%d err=%d\n", got, error);
+		goto done;
+	}
+	printf("rp2350: et0: UDP/NTP self-test passed "
+	    "(%d bytes via CYW43439)\n", got);
+/*
+ * Single cleanup path: close the socket if it was created, then park the thread forever
+ * so the self-test never exits and never frees its stack.
+ */
+done:
+	if (so != NULL)
+		soclose(so);
+	for (;;)
+		tsleep(&rp_eth_if, PNOLOCK, "ethdone", 0);
+}
+
+/*
+ * Start the self-test only when the raw bridge is present; without the firmware there is
+ * nothing to test and no thread is created.
+ */
+static void
+rp_eth_start(void *dummy __unused)
+{
+	if (rp_rb->magic != RB_MAGIC)
+		return;
+	if (kthread_add(rp_eth_selftest_thread, NULL, NULL, NULL, 0, 0,
+	    "ethnet") != 0)
+		panic("ethernet: kthread_add failed");
+}
+/*
+ * Register the self-test launcher at SI_SUB_LAST, SI_ORDER_SIXTH, after the scheduler,
+ * network and SSH SYSINITs have run, so the test thread starts once the rest of the
+ * kernel is up.
+ */
+SYSINIT(rp2350_eth_start, SI_SUB_LAST, SI_ORDER_SIXTH, rp_eth_start, NULL);

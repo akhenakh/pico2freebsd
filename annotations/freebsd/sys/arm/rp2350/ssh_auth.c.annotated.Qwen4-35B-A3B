@@ -1,0 +1,413 @@
+/*
+ * File header. This translation unit implements SSH-2 RSA public-key authentication for
+ * the in-kernel sshd in freebsd/sys/arm/rp2350/sshd.c. It has three responsibilities:
+ * seed the ramfs file /etc/authorized_keys from flash or from a built-in fixture, parse
+ * the OpenSSH authorized_keys text line and decode its base64 public key blob, and
+ * verify an RSASSA-PKCS1-v1_5 signature over the SSH userauth request with mbedTLS.
+ * Everything here runs in kernel context on the sshd thread, and the routines report
+ * success with 0 or 1 and failure with -1 or 0 rather than with errno values.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * SSH RSA public-key authentication for the FreeBSD/RP2350
+ * kernel sshd.  The authorized key is seeded into the ramfs at
+ * /etc/authorized_keys, parsed as OpenSSH text, and verified with mbedTLS
+ * RSASSA-PKCS1-v1_5 over the SSH userauth request.
+ */
+/*
+ * Basic kernel parameters and types (size_t, NULL, integer macros) used by the blob
+ * parsers below.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel prototypes: printf() for the boot messages and the string helpers (memcpy,
+ * memcmp, strlen, strchr) used to scan the authorized_keys line.
+ */
+#include <sys/systm.h>
+/*
+ * Kernel errno definitions. The routines in this file use their own 0/1 and -1
+ * conventions, so this is included for the standard errno namespace rather than for
+ * values actually returned here.
+ */
+#include <sys/errno.h>
+/*
+ * malloc()/free() declarations. The parsers deliberately use only file-scope static
+ * buffers, so no allocation happens; the header is kept for consistency with the rest of
+ * the RP2350 port.
+ */
+#include <sys/malloc.h>
+
+/*
+ * mbedTLS base64 decoder: mbedtls_base64_decode() turns the base64 token of the
+ * authorized_keys line into the binary public key blob.
+ */
+#include <mbedtls/base64.h>
+/*
+ * mbedTLS message-digest layer: supplies mbedtls_md_type_t and the MBEDTLS_MD_NONE /
+ * MBEDTLS_MD_SHA1 / MBEDTLS_MD_SHA256 / MBEDTLS_MD_SHA512 constants passed to the RSA
+ * verifier.
+ */
+#include <mbedtls/md.h>
+/*
+ * mbedTLS RSA module: mbedtls_rsa_context plus mbedtls_rsa_init(),
+ * mbedtls_rsa_import_raw(), mbedtls_rsa_complete(),
+ * mbedtls_rsa_rsassa_pkcs1_v15_verify() and mbedtls_rsa_free().
+ */
+#include <mbedtls/rsa.h>
+/* SHA-1 context used for the legacy ssh-rsa signature algorithm. */
+#include <mbedtls/sha1.h>
+/* SHA-256 context used for rsa-sha2-256 (RFC 8332) signatures. */
+#include <mbedtls/sha256.h>
+/*
+ * SHA-512 context used for rsa-sha2-512 (RFC 8332) signatures; also the reason the
+ * digest buffer below is 64 bytes.
+ */
+#include <mbedtls/sha512.h>
+
+/*
+ * Build-time generated header providing ssh_authorized_key_line, the built-in fallback
+ * authorized_keys text used when flash slot 0 holds no valid record.
+ */
+#include "authorized_key.h"
+
+/*
+ * Extern prototypes for the ramfs helpers defined in freebsd/sys/arm/rp2350/vfs.c
+ * (rp_vfs_mkdir, rp_vfs_write_file, rp_vfs_read_file) and the flash key store in
+ * freebsd/sys/arm/rp2350/rp_flash.c (rp_flash_key_ptr, rp_flash_key_save). Declaring
+ * them locally avoids pulling in extra headers; the signatures must match those
+ * definitions exactly, including the unsigned slot argument and the size_t length
+ * out-parameter.
+ */
+extern int rp_vfs_mkdir(const char *path);
+extern int rp_vfs_write_file(const char *path, const char *data, size_t len);
+extern int rp_vfs_read_file(const char *path, char *out, size_t cap);
+extern const void *rp_flash_key_ptr(unsigned slot, size_t *lenp);
+extern int rp_flash_key_save(unsigned slot, const void *data, size_t len);
+
+/*
+ * Decode one SSH binary string item (RFC 4253 section 5): a 4-byte big-endian length
+ * followed by that many bytes. *pp is advanced past the item so a caller can walk a blob
+ * field by field, while *out and *outlen point into the caller's buffer without copying.
+ * Both bounds checks - the 4-byte header and the payload - are made against the
+ * caller-supplied end pointer, so a truncated or hostile blob is rejected instead of
+ * being read out of bounds. On any failure *pp is left untouched and false is returned.
+ */
+static bool
+ssh_get_string(const uint8_t **pp, const uint8_t *end,
+    const uint8_t **out, size_t *outlen)
+{
+	const uint8_t *p = *pp;
+	uint32_t n;
+
+	if (end - p < 4)
+		return (false);
+	n = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+	    ((uint32_t)p[2] << 8) | p[3];
+	p += 4;
+	if ((size_t)(end - p) < n)
+		return (false);
+	*out = p;
+	*outlen = n;
+	*pp = p + n;
+	return (true);
+}
+
+/*
+ * Decode an SSH mpint item: a length-prefixed string holding a big-endian signed
+ * integer. SSH encodes positive integers with a leading 0x00 byte so the value is never
+ * read as negative; that single padding byte is stripped here so the caller gets the
+ * bare magnitude that mbedtls_rsa_import_raw() expects for the RSA exponent and modulus.
+ * A zero-length magnitude is rejected because an empty value is not a valid exponent or
+ * modulus, and only one leading zero is removed, which is what a conforming encoder
+ * emits.
+ */
+static bool
+ssh_get_mpint(const uint8_t **pp, const uint8_t *end,
+    const uint8_t **out, size_t *outlen)
+{
+	const uint8_t *p;
+	size_t len;
+
+	if (!ssh_get_string(pp, end, &p, &len))
+		return (false);
+	if (len > 0 && p[0] == 0) {
+		p++;
+		len--;
+	}
+	if (len == 0)
+		return (false);
+	*out = p;
+	*outlen = len;
+	return (true);
+}
+
+/*
+ * File-scope scratch buffers shared by every routine here: ssh_auth_blob holds the
+ * decoded authorized public key blob, ssh_auth_line holds the raw authorized_keys text,
+ * and ssh_auth_b64 is the base64 decode scratch. They are static rather than stack
+ * variables because the sshd thread runs with a limited kernel stack and these total
+ * roughly 2.5 KiB. Being static also makes the routines non-reentrant, which is safe
+ * only because rp_sshd_thread() in freebsd/sys/arm/rp2350/sshd.c serves one connection
+ * at a time.
+ */
+static uint8_t ssh_auth_blob[768];
+static char ssh_auth_line[1024];
+static unsigned char ssh_auth_b64[768];
+
+/*
+ * Seed the authorized key material at sshd startup. Called once from rp_sshd_thread() in
+ * freebsd/sys/arm/rp2350/sshd.c before the listening socket is created. /etc is created
+ * first because the ramfs is built with only /, /bin and /dev. Flash slot 0 is then
+ * probed with rp_flash_key_ptr(): if a valid record exists its text is copied into
+ * ssh_auth_line and written to /etc/authorized_keys. Otherwise the built-in fixture
+ * ssh_authorized_key_line is used and persisted to flash with rp_flash_key_save() so
+ * later boots see the same key. The return value is the rp_vfs_write_file() result (0 or
+ * a negated errno); the mkdir and flash-save results are intentionally ignored because
+ * the ramfs file is what the verifier actually consumes.
+ */
+int
+rp_ssh_auth_seed(void)
+{
+	size_t len = 0;
+	const char *line;
+
+	/*
+	 * (void) cast documents that a failure here is not fatal: if /etc already exists
+	 * rp_vfs_mkdir() returns an error, and the subsequent write is what matters.
+	 */
+	(void)rp_vfs_mkdir("/etc");
+	line = rp_flash_key_ptr(0, &len);
+	if (line != NULL && len > 0 && len < sizeof(ssh_auth_line)) {
+		memcpy(ssh_auth_line, line, len);
+		ssh_auth_line[len] = '\0';
+		printf("rp2350: loaded authorized_keys from flash\n");
+		return (rp_vfs_write_file("/etc/authorized_keys",
+		    ssh_auth_line, len));
+	}
+	line = ssh_authorized_key_line;
+	len = strlen(line);
+	(void)rp_flash_key_save(0, line, len);
+	return (rp_vfs_write_file("/etc/authorized_keys", line, len));
+}
+
+/*
+ * Read /etc/authorized_keys and extract the base64 public key blob into the caller's
+ * buffer. The file is expected to hold a single OpenSSH authorized_keys line: options,
+ * space, key type, space, base64 blob, optional comment. Only the second
+ * whitespace-delimited token is taken, so the key type field and any trailing comment
+ * are ignored; the algorithm is validated later, when the decoded blob is parsed in
+ * rp_ssh_auth_verify_pubkey(). Every failure path returns -1, and the length checks
+ * against ssh_auth_b64 and against cap guarantee the decode cannot overflow either
+ * buffer.
+ */
+static int
+ssh_auth_load_blob(uint8_t *blob, size_t cap, size_t *blob_len)
+{
+	char *line = ssh_auth_line;
+	const char *b64, *end;
+	size_t b64len;
+	int n, ret;
+	unsigned char *tmp = ssh_auth_b64;
+	size_t olen = 0;
+
+	/*
+	 * rp_vfs_read_file() NUL-terminates its output and clamps to cap-1 bytes, so a
+	 * non-positive return means either the lookup failed or the file is empty; in both
+	 * cases there is nothing to verify.
+	 */
+	n = rp_vfs_read_file("/etc/authorized_keys", line, sizeof(ssh_auth_line));
+	if (n <= 0)
+		return (-1);
+	line[n] = '\0';
+	/*
+	 * Token scan: the first space separates the options field from the key type, so a
+	 * line without one is not a valid authorized_keys entry. The scan then skips further
+	 * whitespace and stops at the next space, tab or end of line, and rejects an empty
+	 * or over-long token before any decoding is attempted.
+	 */
+	b64 = strchr(line, ' ');
+	if (b64 == NULL)
+		return (-1);
+	while (*b64 == ' ' || *b64 == '\t')
+		b64++;
+	end = b64;
+	while (*end != '\0' && *end != ' ' && *end != '\t' &&
+	    *end != '\r' && *end != '\n')
+		end++;
+	b64len = (size_t)(end - b64);
+	if (b64len == 0 || b64len >= sizeof(ssh_auth_b64))
+		return (-1);
+	/*
+	 * Decode into the shared ssh_auth_b64 scratch and only then copy olen bytes to the
+	 * caller's blob, after checking olen against cap. A non-zero mbedtls_base64_decode()
+	 * return means malformed base64 and is treated as a plain failure.
+	 */
+	ret = mbedtls_base64_decode(tmp, sizeof(ssh_auth_b64), &olen,
+	    (const unsigned char *)b64, b64len);
+	if (ret != 0 || olen > cap)
+		return (-1);
+	memcpy(blob, tmp, olen);
+	*blob_len = olen;
+	return (0);
+}
+
+/*
+ * Compare a client-offered public key blob against the single authorized key. Called
+ * from ssh_do_auth() in freebsd/sys/arm/rp2350/sshd.c both for the unsigned publickey
+ * probe (which decides whether to answer SSH_MSG_USERAUTH_PK_OK) and from
+ * rp_ssh_auth_verify_pubkey() before any crypto is run. Returns 1 on an exact match and
+ * 0 otherwise; a missing or unreadable /etc/authorized_keys simply means no match. The
+ * comparison is a plain memcmp, so it is not constant time with respect to key content.
+ */
+int
+rp_ssh_auth_key_matches(const uint8_t *keyblob, size_t keyblob_len)
+{
+	size_t auth_len;
+
+	if (ssh_auth_load_blob(ssh_auth_blob, sizeof(ssh_auth_blob),
+	    &auth_len) != 0)
+		return (0);
+	return (auth_len == keyblob_len &&
+	    memcmp(ssh_auth_blob, keyblob, auth_len) == 0);
+}
+
+/*
+ * Verify the client's signature over the SSH userauth request. Returns 1 when the
+ * signature is valid and 0 for every rejection - wrong key, unsupported algorithm,
+ * malformed blob or bad signature - and never an errno. signed_data is the prefix of the
+ * received SSH_MSG_USERAUTH_REQUEST packet up to but not including the signature field,
+ * exactly as RFC 4253 section 8.2 requires; sshd.c in freebsd/sys/arm/rp2350/sshd.c
+ * passes ssh_rx_payload together with the parse offset it had reached. The pkey and
+ * pkey_len locals are declared but unused.
+ */
+int
+rp_ssh_auth_verify_pubkey(const uint8_t *keyblob, size_t keyblob_len,
+    const uint8_t *sigblob, size_t sigblob_len,
+    const uint8_t *session_id, size_t session_id_len,
+    const uint8_t *signed_data, size_t signed_data_len)
+{
+	const uint8_t *p, *end, *alg, *pkey, *inner_alg, *sig;
+	size_t alg_len, pkey_len, inner_alg_len, sig_len;
+	size_t elen, nlen;
+	const uint8_t *e, *n;
+	mbedtls_rsa_context rsa;
+	mbedtls_md_type_t md_alg = MBEDTLS_MD_NONE;
+	uint8_t hash[64];
+	size_t hashlen;
+	uint8_t sidlen_be[4];
+	int ret = 0;
+
+	/*
+	 * Reject before any parsing or crypto if the offered key is not the authorized one.
+	 * This is also what makes the unsigned probe path in ssh_do_auth() cheap, since no
+	 * digest or RSA work happens for an unknown key.
+	 */
+	if (!rp_ssh_auth_key_matches(keyblob, keyblob_len))
+		return (0);
+
+	/*
+	 * Parse the authorized key blob: a string algorithm name that must be ssh-rsa,
+	 * followed by the RSA public exponent E and modulus N as mpints. Only these two
+	 * fields are needed for verification, so the blob is not required to carry anything
+	 * else, and any parse failure is a plain rejection.
+	 */
+	/* Parse authorized client public key blob: string "ssh-rsa", mpint E, N. */
+	p = keyblob;
+	end = keyblob + keyblob_len;
+	if (!ssh_get_string(&p, end, &alg, &alg_len) ||
+	    alg_len != 7 || memcmp(alg, "ssh-rsa", 7) != 0)
+		return (0);
+	if (!ssh_get_mpint(&p, end, &e, &elen) ||
+	    !ssh_get_mpint(&p, end, &n, &nlen))
+		return (0);
+
+	/*
+	 * Parse the signature blob (string algorithm name, then the raw signature string)
+	 * and map the SSH algorithm name onto an mbedTLS digest. rsa-sha2-256 and
+	 * rsa-sha2-512 are the RFC 8332 variants and ssh-rsa is the legacy SHA-1 form;
+	 * anything else is rejected. The sig_len test against nlen/8 is only a coarse lower
+	 * bound - the authoritative length and padding validation happens inside
+	 * mbedtls_rsa_rsassa_pkcs1_v15_verify().
+	 */
+	/* Parse signature blob: string alg, string raw signature. */
+	p = sigblob;
+	end = sigblob + sigblob_len;
+	if (!ssh_get_string(&p, end, &inner_alg, &inner_alg_len) ||
+	    !ssh_get_string(&p, end, &sig, &sig_len))
+		return (0);
+	if (inner_alg_len == 12 &&
+	    memcmp(inner_alg, "rsa-sha2-256", 12) == 0) {
+		md_alg = MBEDTLS_MD_SHA256;
+		hashlen = 32;
+	} else if (inner_alg_len == 12 &&
+	    memcmp(inner_alg, "rsa-sha2-512", 12) == 0) {
+		md_alg = MBEDTLS_MD_SHA512;
+		hashlen = 64;
+	} else if (inner_alg_len == 7 &&
+	    memcmp(inner_alg, "ssh-rsa", 7) == 0) {
+		md_alg = MBEDTLS_MD_SHA1;
+		hashlen = 20;
+	} else {
+		return (0);
+	}
+	if (sig_len < nlen / 8)
+		return (0);
+
+	/*
+	 * Build the digest input H(session_id || signed request) with the session id length
+	 * prefixed as a 4-byte big-endian count, per RFC 4253 section 8.2. hash[64] is sized
+	 * for the SHA-512 case, and each branch uses the matching mbedTLS context and frees
+	 * it before falling through, so no context outlives the call.
+	 */
+	/* Hash string session_id || signed request prefix. */
+	sidlen_be[0] = (uint8_t)(session_id_len >> 24);
+	sidlen_be[1] = (uint8_t)(session_id_len >> 16);
+	sidlen_be[2] = (uint8_t)(session_id_len >> 8);
+	sidlen_be[3] = (uint8_t)session_id_len;
+	if (md_alg == MBEDTLS_MD_SHA256) {
+		mbedtls_sha256_context ctx;
+		mbedtls_sha256_init(&ctx);
+		mbedtls_sha256_starts(&ctx, 0);
+		mbedtls_sha256_update(&ctx, sidlen_be, 4);
+		mbedtls_sha256_update(&ctx, session_id, session_id_len);
+		mbedtls_sha256_update(&ctx, signed_data, signed_data_len);
+		mbedtls_sha256_finish(&ctx, hash);
+		mbedtls_sha256_free(&ctx);
+	} else if (md_alg == MBEDTLS_MD_SHA512) {
+		mbedtls_sha512_context ctx;
+		mbedtls_sha512_init(&ctx);
+		mbedtls_sha512_starts(&ctx, 0);
+		mbedtls_sha512_update(&ctx, sidlen_be, 4);
+		mbedtls_sha512_update(&ctx, session_id, session_id_len);
+		mbedtls_sha512_update(&ctx, signed_data, signed_data_len);
+		mbedtls_sha512_finish(&ctx, hash);
+		mbedtls_sha512_free(&ctx);
+	} else {
+		mbedtls_sha1_context ctx;
+		mbedtls_sha1_init(&ctx);
+		mbedtls_sha1_starts(&ctx);
+		mbedtls_sha1_update(&ctx, sidlen_be, 4);
+		mbedtls_sha1_update(&ctx, session_id, session_id_len);
+		mbedtls_sha1_update(&ctx, signed_data, signed_data_len);
+		mbedtls_sha1_finish(&ctx, hash);
+		mbedtls_sha1_free(&ctx);
+	}
+
+	/*
+	 * Import only N and E, then complete the context from those fields - no private
+	 * components are present or needed for verification - and run the PKCS#1 v1.5 check
+	 * with the digest computed above. mbedtls_rsa_free() is called unconditionally on
+	 * every path, and the boolean result is ret == 0.
+	 */
+	mbedtls_rsa_init(&rsa);
+	ret = mbedtls_rsa_import_raw(&rsa, n, nlen, NULL, 0, NULL, 0,
+	    NULL, 0, e, elen);
+	if (ret == 0)
+		ret = mbedtls_rsa_complete(&rsa);
+	if (ret == 0)
+		ret = mbedtls_rsa_rsassa_pkcs1_v15_verify(&rsa, md_alg,
+		    (unsigned int)hashlen, hash, sig);
+	mbedtls_rsa_free(&rsa);
+	return (ret == 0);
+}

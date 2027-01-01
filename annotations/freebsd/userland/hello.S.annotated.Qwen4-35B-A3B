@@ -1,0 +1,243 @@
+/*
+ * Entry point of a minimal ELF32 Thumb binary installed as /bin/hello and executed by
+ * the kernel's execve(2) path. The port's flat exec ABI hands the process three
+ * registers on entry: r0=argc, r1=argv, r2=envp, matching the classic ARM EABI
+ * process-startup convention. The program writes a banner, optionally echoes argv[1] and
+ * envp[0], then exits; it never returns to a caller.
+ */
+/* Tiny ELF32 Thumb program installed as /bin/hello and loaded by execve.
+ * On entry: r0=argc, r1=argv, r2=envp (port's flat exec ABI). */
+	/*
+	 * Select the unified assembly syntax so the same source assembles under both ARM and
+	 * Thumb modes; required for the .thumb directive and the Thumb-only instruction
+	 * encodings used below.
+	 */
+	.syntax unified
+	/*
+	 * Assemble all following instructions in the 16-bit Thumb instruction set, which is
+	 * what the ELF32 Thumb image expects the CPU to execute.
+	 */
+	.thumb
+	/* Place the code in the executable .text section. */
+	.text
+	/*
+	 * Align the entry point to a 4-byte boundary (2^2); Thumb code is halfword-aligned
+	 * but the loader and symbol table expect the image entry to be word-aligned.
+	 */
+	.align 2
+	/*
+	 * Export _start as the global symbol the ELF header records as the program entry
+	 * point (e_entry), so execve transfers control here.
+	 */
+	.global _start
+	/*
+	 * Mark _start as a Thumb function so the assembler emits the correct interworking
+	 * (BX/BL) semantics for callers and the debugger.
+	 */
+	.thumb_func
+/* Process entry label. On arrival r0=argc, r1=argv, r2=envp per the flat exec ABI. */
+_start:
+	/*
+	 * Save the callee-saved registers r4-r6 and the link register lr on the stack. r4-r6
+	 * are used below to preserve argc/argv/envp across the write syscalls, and lr is
+	 * preserved because write_cstr is called with bl and returns via bx lr.
+	 */
+	push	{r4-r6, lr}
+	/*
+	 * Copy argc from r0 into r4 so it survives the svc-based syscalls that clobber
+	 * argument registers.
+	 */
+	mov	r4, r0
+	/* Copy argv from r1 into r5 for the same reason. */
+	mov	r5, r1
+	/* Copy envp from r2 into r6 for the same reason. */
+	mov	r6, r2
+	/* Set up the write(2) syscall: r0=1 selects file descriptor 1 (stdout). */
+	movs	r0, #1
+	/*
+	 * adr r1, msg loads the address of the banner string into r1, the syscall's buffer
+	 * pointer.
+	 */
+	adr	r1, msg
+	/*
+	 * r2=43 is the byte length of the banner literal at msg (the count passed to the
+	 * write syscall).
+	 */
+	movs	r2, #43
+	/*
+	 * r7=4 is the ARM EABI syscall number for write; the kernel dispatches on this
+	 * register on svc.
+	 */
+	movs	r7, #4
+	/* svc #0 traps into the kernel to perform write(1, msg, 43). */
+	svc	#0
+	/*
+	 * Compare argc against 1; the argv[1] echo block only runs when at least one
+	 * argument was supplied.
+	 */
+	cmp	r4, #1
+	/* Branch to label 1 (the envp block) when argc <= 1, skipping the argv[1] output. */
+	ble	1f
+	/* Defensive check that argv itself is non-NULL before dereferencing it. */
+	cmp	r5, #0
+	/* If argv is NULL, jump to label 1 and skip the argv[1] block. */
+	beq	1f
+	/*
+	 * Load argv[1] (the second pointer in the argv array, at offset 4 on a 32-bit
+	 * target) into r0.
+	 */
+	ldr	r0, [r5, #4]
+	/* Check that argv[1] is a non-NULL string pointer. */
+	cmp	r0, #0
+	/* If argv[1] is NULL, jump to label 1 and skip the echo. */
+	beq	1f
+	/* adr r1, argmsg loads the address of the "argv1: " prefix string. */
+	adr	r1, argmsg
+	/* r2=7 is the length of the "argv1: " prefix. */
+	movs	r2, #7
+	/* r0=1 selects stdout for the write syscall. */
+	movs	r0, #1
+	/* r7=4 selects the write syscall number. */
+	movs	r7, #4
+	/* svc #0 writes the "argv1: " prefix to stdout. */
+	svc	#0
+	/*
+	 * Reload argv[1] into r0 as the argument to write_cstr (r0 was clobbered by the
+	 * prefix write).
+	 */
+	ldr	r0, [r5, #4]
+	/*
+	 * bl write_cstr writes the NUL-terminated argv[1] string to stdout, preserving lr
+	 * for the return.
+	 */
+	bl	write_cstr
+	/* adr r1, nl loads the address of the single newline byte. */
+	adr	r1, nl
+	/* r2=1 is the length of the newline. */
+	movs	r2, #1
+	/* r0=1 selects stdout. */
+	movs	r0, #1
+	/* r7=4 selects the write syscall. */
+	movs	r7, #4
+	/* svc #0 emits the trailing newline after argv[1]. */
+	svc	#0
+/* Label 1: convergence point for the argv block and the skip paths above. */
+1:
+	/* Check that envp itself is non-NULL before dereferencing it. */
+	cmp	r6, #0
+	/* If envp is NULL, jump to label 2 (exit) and skip the envp[0] block. */
+	beq	2f
+	/* Load envp[0] (the first environment pointer, at offset 0) into r0. */
+	ldr	r0, [r6, #0]
+	/* Check that envp[0] is a non-NULL string pointer. */
+	cmp	r0, #0
+	/* If envp[0] is NULL, jump to label 2 and skip the echo. */
+	beq	2f
+	/* adr r1, envmsg loads the address of the "envp0: " prefix string. */
+	adr	r1, envmsg
+	/* r2=7 is the length of the "envp0: " prefix. */
+	movs	r2, #7
+	/* r0=1 selects stdout. */
+	movs	r0, #1
+	/* r7=4 selects the write syscall. */
+	movs	r7, #4
+	/* svc #0 writes the "envp0: " prefix to stdout. */
+	svc	#0
+	/*
+	 * Reload envp[0] into r0 as the argument to write_cstr (r0 was clobbered by the
+	 * prefix write).
+	 */
+	ldr	r0, [r6, #0]
+	/* bl write_cstr writes the NUL-terminated envp[0] string to stdout. */
+	bl	write_cstr
+	/* adr r1, nl loads the address of the single newline byte. */
+	adr	r1, nl
+	/* r2=1 is the length of the newline. */
+	movs	r2, #1
+	/* r0=1 selects stdout. */
+	movs	r0, #1
+	/* r7=4 selects the write syscall. */
+	movs	r7, #4
+	/* svc #0 emits the trailing newline after envp[0]. */
+	svc	#0
+/* Label 2: convergence point before termination. */
+2:
+	/* Set r0=0, the exit status passed to the exit syscall. */
+	movs	r0, #0
+	/* r7=1 is the ARM EABI syscall number for exit. */
+	movs	r7, #1
+	/*
+	 * svc #0 terminates the process with status 0; the kernel reaps it and never returns
+	 * here.
+	 */
+	svc	#0
+/*
+ * Label 3: unreachable safety loop. If exit ever failed to terminate the process, this
+ * spins forever rather than falling off the end of .text.
+ */
+3:	b	3b
+
+	/* Mark write_cstr as a Thumb function for correct interworking with the bl/bx calls. */
+	.thumb_func
+/*
+ * write_cstr: write a NUL-terminated C string from stdout. Input: r0 = pointer to the
+ * string. It computes the length itself (no libc), then issues a single write syscall.
+ * Clobbers r0-r2 and r7; preserves r3 only for its own use, so callers must not rely on
+ * r3 across the call.
+ */
+write_cstr:
+	/*
+	 * Move the string pointer from r0 into r3, freeing r0 to be reused as the scan
+	 * cursor.
+	 */
+	mov	r3, r0
+	/* Initialize the byte index r2 to 0. */
+	movs	r2, #0
+/* Loop head (label 4): load the byte at [r3 + r2] into r0 (ldrb, zero-extended). */
+4:	ldrb	r0, [r3, r2]
+	/* Test the loaded byte against 0 to detect the string terminator. */
+	cmp	r0, #0
+	/* If the byte is NUL, branch to label 5 with r2 holding the string length. */
+	beq	5f
+	/* Otherwise increment the index and continue scanning. */
+	adds	r2, #1
+	/* Branch back to the loop head (label 4). */
+	b	4b
+/* Label 5: r0=1 selects stdout for the write syscall. */
+5:	movs	r0, #1
+	/* Move the saved string pointer from r3 into r1, the syscall's buffer argument. */
+	mov	r1, r3
+	/* r7=4 selects the write syscall; r2 already holds the computed length. */
+	movs	r7, #4
+	/* svc #0 writes the string bytes to stdout in one call. */
+	svc	#0
+	/*
+	 * bx lr returns to the caller, using the link register saved by the bl at the call
+	 * site.
+	 */
+	bx	lr
+
+	/*
+	 * Re-align to a 4-byte boundary before the read-only data so the string literals are
+	 * word-aligned.
+	 */
+	.align 2
+/* msg: the banner string emitted unconditionally at startup. */
+msg:
+	/*
+	 * The 43-byte banner text; its length is hard-coded as r2=43 in the first write
+	 * syscall above, so the two must be kept in sync.
+	 */
+	.ascii "userland: hello from /bin/hello via execve\n"
+/* argmsg: prefix printed before argv[1] when an argument is present. */
+argmsg:
+	/* The 7-byte "argv1: " prefix; length matches r2=7 in the corresponding write. */
+	.ascii "argv1: "
+/* envmsg: prefix printed before envp[0] when an environment entry is present. */
+envmsg:
+	/* The 7-byte "envp0: " prefix; length matches r2=7 in the corresponding write. */
+	.ascii "envp0: "
+/* nl: a single newline byte reused after both the argv and envp echoes. */
+nl:
+	/* The one-byte newline; length matches r2=1 in the newline write syscalls. */
+	.ascii "\n"

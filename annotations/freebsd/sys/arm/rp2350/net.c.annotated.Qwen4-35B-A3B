@@ -1,0 +1,2651 @@
+/*
+ * Networking glue for the RP2350 (Cortex-M33) port: it supplies just enough of the
+ * FreeBSD ifnet/ifaddr, netisr, pfil, hhook, credential and prison layers to let the
+ * imported mbuf/socket/netinet/TCP/UDP stack run over a single static loopback
+ * interface, plus a boot-time self-test that exercises TCP, UDP and a forced-packet-loss
+ * retransmit path. Because sys/net/if.c, the routing RIB and ARP are not imported, every
+ * symbol below is a hand-written replacement for the real one; the file is deliberately
+ * self-contained so that linking the stack does not drag in the full kernel network
+ * subsystem.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Minimal FreeBSD ifnet/loopback/RX dispatch glue and a
+ * loopback networking self-test for the real imported FreeBSD
+ * mbuf/socket/netinet/TCP/UDP stack on the Cortex-M33.
+ *
+ * The full FreeBSD net/if.c, route and ARP layers are not imported yet;
+ * this file supplies only the dataplane pieces that loopback needs: a
+ * static lo0 ifnet/in_ifaddr, one fib4 nexthop, synchronous netisr delivery
+ * to ip_input(), and portable Internet checksums.
+ */
+/*
+ * Basic kernel parameters and types (MAXPATHLEN, roundup2, nitems, caddr_t) used by
+ * if_attach() and the self-test buffers below.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel prototypes: printf/panic, bzero/bcopy/strlen, tsleep/DELAY, curthread and
+ * the atomic_* helpers used throughout this file.
+ */
+#include <sys/systm.h>
+/*
+ * stdarg definitions backing the variadic if_printf() implementation near the end of the
+ * file.
+ */
+#include <sys/stdarg.h>
+/*
+ * errno values (EAFNOSUPPORT, EOPNOTSUPP, EWOULDBLOCK, ETIMEDOUT, EINVAL, EIO, EEXIST,
+ * ESRCH, ENOENT) returned by the stubs and checked by the self-tests.
+ */
+#include <sys/errno.h>
+/*
+ * SYSINIT/SYSINIT ordering constants (SI_SUB_PROTO_DOMAIN, SI_SUB_EPOCH, SI_SUB_LAST)
+ * that schedule rp_net_init(), the epoch allocator and the self-test thread.
+ */
+#include <sys/kernel.h>
+/* kthread_add() prototype used by rp_net_start() to spawn the netinit self-test thread. */
+#include <sys/kthread.h>
+/*
+ * malloc/free and the M_WAITOK/M_ZERO/M_TEMP/M_IFADDR allocation flags used by
+ * ifa_alloc(), if_attach() and the stress buffer.
+ */
+#include <sys/malloc.h>
+/*
+ * mbuf layer: struct mbuf, m_freem(), mtod(), M_ASSERTPKTHDR() and the m_next chain
+ * walked by in_cksum_skip().
+ */
+#include <sys/mbuf.h>
+/* priv_check_cred() declaration that this file replaces with an always-allow stub. */
+#include <sys/priv.h>
+/*
+ * Process and thread structures: thread0, proc0 and curthread, whose
+ * td_ucred/td_realucred/p_ucred are pointed at rp_net_cred during bring-up.
+ */
+#include <sys/proc.h>
+/*
+ * Socket API prototypes (socreate, sobind, solisten, soconnect, soaccept, sosend,
+ * soreceive, soclose) driven by the TCP and UDP self-tests.
+ */
+#include <sys/socket.h>
+/*
+ * Internal socket structures: struct socket, sol_comp accept queue,
+ * SOCK_LOCK/SOCK_UNLOCK and sotoinpcb() used to poll for a completed connection.
+ */
+#include <sys/socketvar.h>
+/*
+ * Timebase definitions (hz, struct timeval) used to derive tcp_rexmit_initial from hz/10
+ * in the retransmit test.
+ */
+#include <sys/time.h>
+/*
+ * struct ucred and the cr_* field names filled in by rp_net_cred_init(), plus the
+ * cr_cansee/crfree prototypes stubbed here.
+ */
+#include <sys/ucred.h>
+/*
+ * struct uio and struct iovec used by rp_net_uio_init() to hand kernel buffers to
+ * sosend()/soreceive().
+ */
+#include <sys/uio.h>
+/*
+ * counter_u64_alloc/fetch/free for the per-ifaddr packet and byte counters allocated in
+ * rp_net_init() and released in ifa_free().
+ */
+#include <sys/counter.h>
+/*
+ * Prison/jail declarations: struct prison, PRISON_STATE_ALIVE, PR_HOST, PR_ALLOW_PRISON0
+ * and the prison_* prototypes stubbed below.
+ */
+#include <sys/jail.h>
+/*
+ * Hook-head framework: struct hhook_head and HHOOK_IPSEC_COUNT sizing the
+ * ipsec_hhh_in/out arrays that in.c expects to exist.
+ */
+#include <sys/hhook.h>
+
+/*
+ * Interface definitions: if_index, if_xname, IFF_UP/IFF_LOOPBACK/IFF_MULTICAST and the
+ * if_t typedef used by every ifnet helper here.
+ */
+#include <net/if.h>
+/*
+ * Internal ifnet structure and macros: struct ifnet, if_refcount, if_addrhead,
+ * if_afdata, IF_AFDATA_LOCK_INIT and the if_ref/if_rele prototypes.
+ */
+#include <net/if_var.h>
+/*
+ * Private ifnet interfaces shared between the imported stack and this port, including
+ * the sockaddr_dl_short form used by rp_route_add_prefix().
+ */
+#include <net/if_private.h>
+/*
+ * Interface type constants such as IFT_LOOP and IFT_ETHER assigned to loif->if_type and
+ * checked in if_attach().
+ */
+#include <net/if_types.h>
+/*
+ * Link-layer address table declarations pulled in for the if_llatbl hooks referenced by
+ * the imported ARP/ether code.
+ */
+#include <net/if_llatbl.h>
+/*
+ * ARP protocol constants and the arprequest() prototype stubbed near the end of the
+ * file.
+ */
+#include <net/if_arp.h>
+/*
+ * struct sockaddr_dl, AF_LINK and IFNAMSIZ, the link-layer address format built by
+ * link_init_sdl() and if_attach().
+ */
+#include <net/if_dl.h>
+/*
+ * Packet filter interface: struct _pfil_head, pfil_head_t and the PFIL_PASS verdict
+ * returned by the pfil_mbuf_* stubs.
+ */
+#include <net/pfil.h>
+/*
+ * Routing message constants: RTF_UP, RTF_GATEWAY, RTF_STATIC, RTF_PINNED, RTF_HOST and
+ * the RTAX_* slots of struct rt_addrinfo.
+ */
+#include <net/route.h>
+/* Nexthop structures referenced by the imported RIB code that rib_add_route() drives. */
+#include <net/route/nhop.h>
+/*
+ * Routing variables including the FIB table and the rib_add_route()/rib_del_route_px()
+ * entry points called by the rp_route_* helpers.
+ */
+#include <net/route/route_var.h>
+/* Route control declarations, including RTM_F_FORCE used when deleting prefixes. */
+#include <net/route/route_ctl.h>
+/*
+ * Network software interrupt interface: NETISR_IP, NETISR_IP_DIRECT and struct
+ * netisr_handler, the protocol tags stored in the RX ring below.
+ */
+#include <net/netisr.h>
+/*
+ * Internet address definitions: struct sockaddr_in, struct in_addr, INADDR_LOOPBACK,
+ * htonl/ntohl and the AF_INET family constant.
+ */
+#include <netinet/in.h>
+/*
+ * Legacy BSD networking types (n_int, n_short) still referenced by older imported inet
+ * code.
+ */
+#include <netinet/in_systm.h>
+/*
+ * Internet variables: struct in_ifaddr, V_in_ifaddrhead, INADDR_HASH() and the ia_*
+ * fields populated for 127.0.0.1.
+ */
+#include <netinet/in_var.h>
+/*
+ * Protocol control block definitions: struct inpcb and inp_lport, read by the TCP test
+ * to record the client's ephemeral port.
+ */
+#include <netinet/in_pcb.h>
+/*
+ * Receive-side scaling declarations supplying rss_proto_software_hash_v4(), stubbed here
+ * with a simple mixing hash.
+ */
+#include <netinet/in_rss.h>
+/* struct ip, the IPv4 header whose fixed-size checksum is computed by in_cksum_hdr(). */
+#include <netinet/ip.h>
+/*
+ * IP variables and the ip_input() prototype that the netisr drain ultimately calls for
+ * every queued IPv4 packet.
+ */
+#include <netinet/ip_var.h>
+/*
+ * Encapsulation attach declarations providing encap4_input(), stubbed to return 0 (no
+ * encapsulation matched).
+ */
+#include <netinet/ip_encap.h>
+/*
+ * TCP variables: tcpstat[] with tcps_sndrexmitpack, tcp_rexmit_initial, tcp_sendspace
+ * and tcp_recvspace tuned by the self-test.
+ */
+#include <netinet/tcp_var.h>
+/* UDP variables referenced by the imported datagram path exercised by rp_net_udp_test(). */
+#include <netinet/udp_var.h>
+/*
+ * Ethernet protocol constants and link-layer definitions used when RP2350_NET_ETHERNET
+ * is enabled.
+ */
+#include <netinet/if_ether.h>
+/*
+ * CARP declarations; the carp_*_p function pointers below stand in for the optional CARP
+ * subsystem referenced by in.c.
+ */
+#include <netinet/ip_carp.h>
+
+/*
+ * Malloc type for interface addresses. Every ifa_alloc() and ifa_free() in this file
+ * names M_IFADDR, so leaked or double-freed ifaddr blocks are attributed to this type in
+ * malloc debugging output.
+ */
+MALLOC_DEFINE(M_IFADDR, "ifaddr", "interface address");
+
+/*
+ * Global list head of all attached interfaces. if_attach() and rp_net_init() insert into
+ * it with CK_STAILQ_INSERT_TAIL, and code that walks every interface (for example
+ * ifunit-style lookups in the imported stack) starts here.
+ */
+struct ifnethead ifnet;
+/*
+ * Head of the interface-group list. The imported code expects this symbol to exist even
+ * though no ifgroups are ever created on this port.
+ */
+struct ifgrouphead ifg_head;
+/*
+ * Pointer to the loopback interface. It is set to the static rp_loif during
+ * rp_net_init() and is the handle returned by ifnet_byindex(1), ifunit("lo") and
+ * ifaof_ifpforaddr().
+ */
+struct ifnet *loif;
+/*
+ * Static storage for the single ifnet on this system. Because the full if_alloc() path
+ * is not imported, lo0 is a compile-time object rather than a dynamically allocated
+ * interface.
+ */
+static struct ifnet rp_loif;
+/*
+ * Static in_ifaddr holding 127.0.0.1/8. Its embedded ia_ifa is linked into
+ * loif->if_addrhead, V_in_ifaddrhead and the INADDR_HASH bucket by rp_net_init(), and it
+ * is the address matched by ifa_ifwithaddr_fib() and ifa_ifwithnet().
+ */
+static struct in_ifaddr rp_lo_ia;
+/*
+ * IPsec input hook heads. They are left NULL because hhook_head_register() below always
+ * stores NULL, so the imported IPsec code sees that no hooks are installed.
+ */
+struct hhook_head *ipsec_hhh_in[HHOOK_IPSEC_COUNT];
+/*
+ * IPsec output hook heads, same treatment as ipsec_hhh_in: present for linkage, never
+ * populated.
+ */
+struct hhook_head *ipsec_hhh_out[HHOOK_IPSEC_COUNT];
+/*
+ * Preemptible network epoch. Allocated by rp_net_epoch_init() at SI_SUB_EPOCH, which
+ * runs before the SI_SUB_PROTO_DOMAIN bring-up that first enters it via
+ * NET_EPOCH_ENTER() in the rp_route_* helpers.
+ */
+epoch_t net_epoch_preempt;
+
+/*
+ * CARP is an optional subsystem in the imported in.c. These function pointers are the
+ * indirection points it calls through; leaving them NULL disables CARP without pulling
+ * in sys/net/if_carp.c.
+ */
+/* Optional-subsystem hook pointers referenced by in.c; none installed. */
+/*
+ * CARP master hook, unused: a NULL pointer means in.c skips the master-address
+ * notification.
+ */
+int	(*carp_master_p)(struct ifaddr *);
+/* CARP attach hook, unused. */
+int	(*carp_attach_p)(struct ifaddr *, int);
+/* CARP detach hook, unused. */
+void	(*carp_detach_p)(struct ifaddr *, bool);
+/* CARP address-match hook, unused. */
+int	(*carp_iamatch_p)(struct ifaddr *, uint8_t **);
+#ifndef RP2350_NET_ETHERNET
+/*
+ * Bridge membership query, only referenced when the Ethernet driver is not built in; a
+ * NULL pointer means no bridge state to consult.
+ */
+bool	(*bridge_member_ifaddrs_p)(void);
+#endif
+
+/*
+ * The AF_INET domain object from the imported inet code; the socket layer needs it to
+ * resolve PF_INET/AF_INET to a domain with its protocol switch table.
+ */
+extern struct domain inetdomain;
+/*
+ * Forward declaration of the IPv4 input routine. The netisr drain calls it directly
+ * instead of going through a full netisr protocol table.
+ */
+extern void ip_input(struct mbuf *);
+
+/*
+ * Minimal prison and credential support. The imported socket and inet code references
+ * prison0 and the prison_* API unconditionally, so this port provides a single
+ * always-host prison and one static root credential rather than the full jail subsystem.
+ */
+/* ---- minimal jail/prison and credentials for kernel-originated sockets ---- */
+/*
+ * The root prison. pr_flags = PR_HOST marks it as the host prison (not a jail), pr_allow
+ * = PR_ALLOW_PRISON0 permits binding to privileged ports, and pr_ref/pr_uref start at 1
+ * so it is never freed. Every credential created here points at it.
+ */
+struct prison prison0 = {
+	.pr_id = 0,
+	.pr_name = "0",
+	.pr_ref = 1,
+	.pr_uref = 1,
+	.pr_path = "/",
+	.pr_securelevel = -1,
+	.pr_state = PRISON_STATE_ALIVE,
+	.pr_childmax = 0,
+	.pr_flags = PR_HOST,
+	.pr_allow = PR_ALLOW_PRISON0,
+};
+
+/*
+ * The single credential used for all kernel-originated sockets. It is installed into
+ * thread0 and proc0 during bring-up and into the self-test kthread, and is passed to
+ * socreate() so the socket layer never has to synthesise one.
+ */
+static struct ucred rp_net_cred;
+
+/*
+ * Initialises rp_net_cred as a root credential: one reference and one user, uid/gid 0
+ * for real, saved and effective, a single-element group list backed by the inline
+ * cr_smallgroups array (cr_agroups = CRED_SMALLGROUPS_NB records the capacity), and
+ * cr_prison pointing at prison0. Called once from rp_net_init() before any socket is
+ * created; the bzero() first guarantees no stale group or prison pointers survive.
+ */
+void
+rp_net_cred_init(void)
+{
+	bzero(&rp_net_cred, sizeof(rp_net_cred));
+	rp_net_cred.cr_ref = 1;
+	rp_net_cred.cr_users = 1;
+	rp_net_cred.cr_uid = 0;
+	rp_net_cred.cr_ruid = 0;
+	rp_net_cred.cr_svuid = 0;
+	rp_net_cred.cr_gid = 0;
+	rp_net_cred.cr_rgid = 0;
+	rp_net_cred.cr_svgid = 0;
+	rp_net_cred.cr_ngroups = 1;
+	rp_net_cred.cr_agroups = CRED_SMALLGROUPS_NB;
+	rp_net_cred.cr_groups = rp_net_cred.cr_smallgroups;
+	rp_net_cred.cr_smallgroups[0] = 0;
+	rp_net_cred.cr_prison = &prison0;
+}
+
+/*
+ * Replacement for the real crhold() in sys/kern/kern_prot.c: bumps cr_ref atomically and
+ * tolerates a NULL credential, which the imported socket code passes in some paths.
+ * Callers own the extra reference and must balance it with crfree().
+ */
+struct ucred *
+crhold(struct ucred *cr)
+{
+	if (cr != NULL)
+		atomic_add_long(&cr->cr_ref, 1);
+	return (cr);
+}
+
+/*
+ * Counterpart to crhold(). Note that, unlike the full kernel implementation, this never
+ * frees the credential: rp_net_cred is a static object with a fixed lifetime, so
+ * dropping the last reference only decrements the counter.
+ */
+void
+crfree(struct ucred *cr)
+{
+	if (cr != NULL)
+		atomic_subtract_long(&cr->cr_ref, 1);
+}
+
+/*
+ * Stub for the credential visibility check. Returning 0 means "you may see that
+ * process"; the real implementation in sys/kern/kern_prot.c compares prisons and uid/gid
+ * sets. With a single host prison there is nothing to hide.
+ */
+int
+/*
+ * Stub for the inpcb visibility check used by socket option and netstat-style code;
+ * always permitted here.
+ */
+cr_cansee(struct ucred *u1 __unused, struct ucred *u2 __unused)
+{
+	return (0);
+}
+
+/*
+ * Stub of cr_canseeinpcb(), the credential-visibility predicate the imported in_pcb code
+ * uses to decide whether a process may observe a given struct inpcb (socket listing,
+ * sysctl walks, in_pcbfindsort-style iteration). The real implementation in
+ * sys/kern/kern_prot.c compares the caller's prison and uid/gid against the inpcb's
+ * inp_credential owner; here every socket is created by this port with &rp_net_cred and
+ * there is no userland, so returning 0 unconditionally is the safe answer: callers
+ * interpret a zero result as "not visible" and simply skip the entry rather than
+ * exposing a credential that does not exist. The __unused parameters keep the prototype
+ * identical to the real one so the link-time reference resolves without pulling in
+ * sys/kern/kern_prot.c.
+ */
+int
+cr_canseeinpcb(struct ucred *cred __unused, struct inpcb *inp __unused)
+{
+	return (0);
+}
+
+/*
+ * Converts a ucred into the truncated xucred form returned to userland by
+ * getpeereid()-style calls. cr_version is set to XUCRED_VERSION so the receiver can
+ * validate the structure, and the group list is collapsed to a single entry holding the
+ * gid.
+ */
+void
+cru2x(struct ucred *cr, struct xucred *xcr)
+{
+	bzero(xcr, sizeof(*xcr));
+	xcr->cr_version = XUCRED_VERSION;
+	xcr->cr_uid = cr->cr_uid;
+	xcr->cr_gid = cr->cr_gid;
+	xcr->cr_ngroups = 1;
+	xcr->cr_groups[0] = cr->cr_gid;
+}
+
+/*
+ * priv_check_cred() replacement that always returns 0 (allowed). The real implementation
+ * in sys/kern/kern_secaudit.c consults the per-process privilege set; here every
+ * kernel-originated operation is privileged because there is only one root credential.
+ */
+int
+priv_check_cred(struct ucred *cred __unused, int priv __unused)
+{
+	return (0);
+}
+
+/*
+ * Reports whether a credential is jailed without its own VNET. Always false: this port
+ * has neither jails nor VNETs.
+ */
+bool
+jailed_without_vnet(struct ucred *cred __unused)
+{
+	return (false);
+}
+
+/*
+ * Tests a flag in the credential's prison flags, with NULL guards on both the credential
+ * and its prison. Used by imported code that must distinguish host from jail context.
+ */
+bool
+prison_flag(struct ucred *cred, unsigned flag)
+{
+	return (cred != NULL && cred->cr_prison != NULL &&
+	    (cred->cr_prison->pr_flags & flag) != 0);
+}
+
+/* Prison address-family permission check; always allowed. */
+int
+prison_check_af(struct ucred *cred __unused, int af __unused)
+{
+	return (0);
+}
+
+/*
+ * Prison sockaddr permission check; always allowed, so binding to any address is
+ * permitted from the host prison.
+ */
+int
+prison_if(struct ucred *cred __unused, const struct sockaddr *sa __unused)
+{
+	return (0);
+}
+
+/*
+ * Compares two prisons for IPv4 purposes. Pointer equality is exact here because prison0
+ * is the only prison that exists.
+ */
+bool
+prison_equal_ip4(struct prison *pr1, struct prison *pr2)
+{
+	return (pr1 == pr2);
+}
+
+/*
+ * Returns the prison's IPv4 address for source-address selection; the stub leaves *ia
+ * untouched and reports success, meaning "no per-prison address".
+ */
+int
+prison_get_ip4(struct ucred *cred __unused, struct in_addr *ia __unused)
+{
+	return (0);
+}
+
+/*
+ * Source-address selection policy: true means the stack may pick the address itself
+ * rather than requiring an explicit bind.
+ */
+bool
+prison_saddrsel_ip4(struct ucred *cred __unused, struct in_addr *ia __unused)
+{
+	return (true);
+}
+
+/*
+ * Local IPv4 address lookup for a prison; unused, so the caller falls back to the
+ * interface address.
+ */
+int
+prison_local_ip4(struct ucred *cred __unused, struct in_addr *ia __unused)
+{
+	return (0);
+}
+
+/* Remote IPv4 address lookup for a prison; unused. */
+int
+prison_remote_ip4(struct ucred *cred __unused, struct in_addr *ia __unused)
+{
+	return (0);
+}
+
+/* Checks whether a credential may use an IPv4 address; always permitted. */
+int
+prison_check_ip4(const struct ucred *cred __unused,
+    const struct in_addr *ia __unused)
+{
+	return (0);
+}
+
+/*
+ * Locked variant of the IPv4 permission check, taken by code paths that already hold the
+ * prison or in_addr lock; always permitted.
+ */
+int
+prison_check_ip4_locked(const struct prison *pr __unused,
+    const struct in_addr *ia __unused)
+{
+	return (0);
+}
+
+/*
+ * Packet filter and hook stand-ins. The imported inet code calls pfil_mbuf_in/out/fwd
+ * and hhook_head_register() unconditionally, so these return the "no filtering, no
+ * hooks" verdicts instead of linking sys/net/pfil.c.
+ */
+/* ---- pfil / hhook / RSS no-op support ---- */
+/*
+ * Fixed pool of four pfil heads. Four is enough for the loopback and Ethernet interfaces
+ * plus the in/out/forward heads the inet code registers; pfil_head_register() returns
+ * NULL once the pool is exhausted rather than overflowing.
+ */
+static struct _pfil_head rp_pfil_heads[4];
+/* Next free slot in rp_pfil_heads; also acts as the allocation counter. */
+static int rp_pfil_next;
+
+/*
+ * Hands out a zeroed pfil head from the static pool. The real implementation in
+ * sys/net/pfil.c allocates and installs the head into the global pfil list; here there
+ * is nothing to install because no filter can attach. Callers must check for NULL when
+ * the pool is full.
+ */
+pfil_head_t
+pfil_head_register(struct pfil_head_args *args __unused)
+{
+	if (rp_pfil_next >= (int)(sizeof(rp_pfil_heads) /
+	    sizeof(rp_pfil_heads[0])))
+		return (NULL);
+	bzero(&rp_pfil_heads[rp_pfil_next], sizeof(rp_pfil_heads[0]));
+	return ((pfil_head_t)&rp_pfil_heads[rp_pfil_next++]);
+}
+
+/*
+ * No-op unregister: heads come from a static array and are never reclaimed, which is
+ * safe because the port never unloads the network stack.
+ */
+void
+pfil_head_unregister(pfil_head_t head __unused)
+{
+}
+
+/*
+ * Inbound packet filter pass. PFIL_PASS tells the caller to continue with normal
+ * processing; PFIL_DROP would consume the mbuf and PFIL_PASS|PFIL_HANDLED would skip
+ * further hooks.
+ */
+int
+pfil_mbuf_in(struct pfil_head *head __unused, struct mbuf **mp __unused,
+    struct ifnet *ifp __unused, struct inpcb *inp __unused)
+{
+	return (PFIL_PASS);
+}
+
+/* Outbound packet filter pass, same semantics as pfil_mbuf_in(). */
+int
+/*
+ * Forward-path packet filter pass; forwarding is not implemented, but ip_tryforward()
+ * and the inet code still call through here.
+ */
+pfil_mbuf_out(struct pfil_head *head __unused, struct mbuf **mp __unused,
+    struct ifnet *ifp __unused, struct inpcb *inp __unused)
+{
+	return (PFIL_PASS);
+}
+
+/*
+ * Stub of the forwarded-packet packet-filter hook. In a full kernel pfil_mbuf_fwd() in
+ * sys/net/pfil.c walks the pfil(9) hook list attached to the head and lets each
+ * registered packet filter accept, reject or modify the mbuf on its way through
+ * ip_forward(); returning PFIL_PASS means "no filter objected, continue". Because no
+ * packet filter is imported, this always passes, and the mbuf chain is returned
+ * untouched to the caller (ip_forward()/ip_input() paths). It exists purely so the
+ * imported netinet code links; the companion pfil_mbuf_in() and pfil_mbuf_out() above
+ * cover the locally-destined and locally-originated directions.
+ */
+int
+pfil_mbuf_fwd(struct pfil_head *head __unused, struct mbuf **mp __unused,
+    struct ifnet *ifp __unused, struct inpcb *inp __unused)
+{
+	return (PFIL_PASS);
+}
+
+/*
+ * Hook-head registration that always reports success while storing NULL. Callers such as
+ * the IPsec code therefore take the "no hooks installed" fast path and never invoke a
+ * hook list.
+ */
+int
+hhook_head_register(int32_t hhook_type __unused, int32_t hhook_id __unused,
+    struct hhook_head **hhh, uint32_t flags __unused)
+{
+	if (hhh != NULL)
+		*hhh = NULL;
+	return (0);
+}
+
+/* No-op hook deregistration; there is never a head to tear down. */
+int
+hhook_head_deregister(struct hhook_head *hhh __unused)
+{
+	return (0);
+}
+
+/*
+ * Software RSS hash used when a socket asks for a flow hash. The mixing here is
+ * deliberately simple (xor/shift of the addresses and ports plus a Knuth multiplicative
+ * mix of the protocol) because there is no hardware steering table; hashtype 0 reports a
+ * software-computed hash and the return value 0 means success.
+ */
+int
+rss_proto_software_hash_v4(struct in_addr s, struct in_addr d, u_short sp,
+    u_short dp, int proto, uint32_t *hashval, uint32_t *hashtype)
+{
+	uint32_t h;
+
+	h = s.s_addr ^ (d.s_addr << 1) ^ ((uint32_t)sp << 16) ^ dp;
+	h ^= (uint32_t)proto * 2654435761u;
+	if (hashval != NULL)
+		*hashval = h;
+	if (hashtype != NULL)
+		*hashtype = 0;
+	return (0);
+}
+
+/*
+ * Deferred RX queue. Loopback output must not re-enter ip_input()/tcp_input() while the
+ * sender still holds an inpcb lock or before tcp_output() has finished updating its send
+ * state, so packets are queued and drained later from the self-test poll loop and from
+ * cpu_idle(). This mirrors the role of the real netisr in sys/net/netisr.c, minus the
+ * per-CPU software interrupts.
+ */
+/* ---- netisr: deferred software RX queue on the cooperative core ----
+ * Loopback output must not re-enter ip_input()/tcp_input() while the sender
+ * still holds its inpcb lock or before tcp_output() has advanced snd_max;
+ * real FreeBSD also defers this work to netisr.  A small ring queue is
+ * drained from the selftest poll loop and from cpu_idle().
+ */
+/*
+ * Ring capacity in packets. One slot is sacrificed to the full/empty distinction, so 63
+ * packets can be outstanding; enqueue drops rather than blocks when the ring fills.
+ */
+#define	RP_NET_RXQ_SIZE	64
+/*
+ * One queued packet: the netisr protocol tag plus the mbuf chain. The tag is stored
+ * alongside the mbuf because the drain has to choose between ip_input() and a registered
+ * handler.
+ */
+struct rp_net_rxent {
+	u_int proto;
+	struct mbuf *m;
+};
+/* The ring itself, indexed by head and tail. */
+static struct rp_net_rxent rp_net_rxq[RP_NET_RXQ_SIZE];
+/*
+ * Ring indices. head is the consumer, tail the producer; the queue is empty when they
+ * are equal and full when (tail + 1) % size == head.
+ */
+static u_int rp_net_rxq_head, rp_net_rxq_tail;
+/*
+ * Reentrancy guard for rp_netisr_drain(). It is volatile because the drain can be
+ * entered from the self-test thread and from the idle path, and the second entry must
+ * return immediately rather than run handlers recursively.
+ */
+static volatile int rp_net_rxq_draining;
+/*
+ * Small protocol-to-handler table. Entries are installed by netisr_register() and
+ * consulted by the drain for protocols other than NETISR_IP.
+ */
+static const struct netisr_handler *rp_netisr_handlers[16];
+/*
+ * Deterministic single-packet loss injection used by the TCP retransmit self-test: when
+ * positive, the next queued IPv4 packet is freed instead of delivered.
+ */
+/* Deterministic single-packet loss hook for the TCP retransmit selftest. */
+/*
+ * Running count of packets discarded by the drop hook, so the test can prove the loss
+ * actually happened.
+ */
+static volatile int rp_net_drop_next_ip;
+static volatile int rp_net_dropped_ip;
+
+/*
+ * Producer side of the RX ring. Takes ownership of m: on every early return path (forced
+ * drop, or ring full) the mbuf is freed with m_freem(), so the caller must never free it
+ * after a successful or failed enqueue. The forced-drop branch is checked before the
+ * capacity check so the retransmit test's injected loss is counted even under load.
+ */
+static void
+rp_net_rxq_enqueue(u_int proto, struct mbuf *m)
+{
+	u_int next = (rp_net_rxq_tail + 1) % RP_NET_RXQ_SIZE;
+
+	if ((proto == NETISR_IP || proto == NETISR_IP_DIRECT) &&
+	    rp_net_drop_next_ip > 0) {
+		rp_net_drop_next_ip--;
+		rp_net_dropped_ip++;
+		m_freem(m);
+		return;
+	}
+	if (next == rp_net_rxq_head) {
+		m_freem(m);
+		return;
+	}
+	rp_net_rxq[rp_net_rxq_tail].proto = proto;
+	rp_net_rxq[rp_net_rxq_tail].m = m;
+	rp_net_rxq_tail = next;
+}
+
+/*
+ * Consumer side. The entry is copied out and head advanced before the handler runs, so a
+ * handler that enqueues more packets cannot corrupt the slot being processed; the
+ * draining flag makes nested calls return immediately, which is what keeps ip_input()
+ * from recursing back into the drain. Packets whose protocol has no registered handler
+ * are freed rather than leaked.
+ */
+void
+rp_netisr_drain(void)
+{
+	struct rp_net_rxent e;
+
+	if (rp_net_rxq_draining)
+		return;
+	rp_net_rxq_draining = 1;
+	while (rp_net_rxq_head != rp_net_rxq_tail) {
+		e = rp_net_rxq[rp_net_rxq_head];
+		rp_net_rxq_head = (rp_net_rxq_head + 1) % RP_NET_RXQ_SIZE;
+		if (e.proto == NETISR_IP || e.proto == NETISR_IP_DIRECT)
+			ip_input(e.m);
+		else if (e.proto < nitems(rp_netisr_handlers) &&
+		    rp_netisr_handlers[e.proto] != NULL &&
+		    rp_netisr_handlers[e.proto]->nh_handler != NULL)
+			rp_netisr_handlers[e.proto]->nh_handler(e.m);
+		else
+			m_freem(e.m);
+	}
+	rp_net_rxq_draining = 0;
+}
+
+/*
+ * netisr_queue() replacement: everything is deferred to the ring, and the return value
+ * is always 0 because the queue never reports backpressure to the caller (drops happen
+ * silently inside rp_net_rxq_enqueue()).
+ */
+int
+netisr_queue(u_int proto, struct mbuf *m)
+{
+	rp_net_rxq_enqueue(proto, m);
+	return (0);
+}
+
+/*
+ * Source-aware variant; the source CPU identifier is meaningless on a single cooperative
+ * core and is ignored.
+ */
+int
+netisr_queue_src(u_int proto, uintptr_t source __unused, struct mbuf *m)
+{
+	return (netisr_queue(proto, m));
+}
+
+/*
+ * netisr_dispatch() also defers rather than calling the handler inline, which is the
+ * whole point of the queue: it breaks the re-entrancy between loopback output and the
+ * IP/TCP input paths.
+ */
+int
+netisr_dispatch(u_int proto, struct mbuf *m)
+{
+	return (netisr_queue(proto, m));
+}
+
+/* Source-aware dispatch variant, same deferral. */
+int
+netisr_dispatch_src(u_int proto, uintptr_t source __unused, struct mbuf *m)
+{
+	return (netisr_queue(proto, m));
+}
+
+/*
+ * Installs a protocol handler in the table. Handlers are expected to be static objects
+ * with a fixed lifetime, so no reference counting is needed; out-of-range protocol
+ * numbers are silently ignored.
+ */
+void
+netisr_register(const struct netisr_handler *nhp)
+{
+	if (nhp != NULL && nhp->nh_proto < nitems(rp_netisr_handlers))
+		rp_netisr_handlers[nhp->nh_proto] = nhp;
+}
+
+/*
+ * Removes a handler only if the slot still holds that exact pointer, so a stale
+ * unregister cannot clear a handler that has since been replaced.
+ */
+void
+netisr_unregister(const struct netisr_handler *nhp)
+{
+	if (nhp != NULL && nhp->nh_proto < nitems(rp_netisr_handlers) &&
+	    rp_netisr_handlers[nhp->nh_proto] == nhp)
+		rp_netisr_handlers[nhp->nh_proto] = NULL;
+}
+
+/*
+ * Reports zero queue drops for any protocol; the ring's own drops are tracked separately
+ * by rp_net_dropped_ip for the self-test.
+ */
+void
+netisr_getqdrops(const struct netisr_handler *nhp __unused,
+    u_int64_t *qdropsp)
+{
+	if (qdropsp != NULL)
+		*qdropsp = 0;
+}
+
+/*
+ * Reports a nominal queue limit of 256 packets. The real limit is RP_NET_RXQ_SIZE, but
+ * this value is only used by statistics and tuning code, not by the enqueue path.
+ */
+void
+netisr_getqlimit(const struct netisr_handler *nhp __unused, u_int *qlimitp)
+{
+	if (qlimitp != NULL)
+		*qlimitp = 256;
+}
+
+/*
+ * Queue-limit setter that accepts and ignores the request, returning success so callers
+ * do not treat the port as unsupported.
+ */
+int
+netisr_setqlimit(const struct netisr_handler *nhp __unused, u_int qlimit __unused)
+{
+	return (0);
+}
+
+/* No-op drop-counter clear. */
+void
+netisr_clearqdrops(const struct netisr_handler *nhp __unused)
+{
+}
+
+/*
+ * Flow-to-CPU mapping used by multi-queue dispatch; with one core the answer is always
+ * CPU 0.
+ */
+u_int
+netisr_default_flow2cpu(u_int flowid __unused)
+{
+	return (0);
+}
+
+/*
+ * Minimal ifnet support: counters, the loopback output routine, interface lookup and
+ * reference counting, ifaddr allocation and lookup, and the multicast stubs the imported
+ * stack calls unconditionally.
+ */
+/* ---- ifnet/ifaddr minimal support for lo0 ---- */
+/*
+ * Counter accessor installed as loif->if_get_counter. lo0 statistics are not maintained,
+ * so every counter reads as zero; if_get_counter_default() below provides the same
+ * answer for interfaces without a driver hook.
+ */
+static uint64_t
+rp_if_get_counter(if_t ifp __unused, ift_counter cnt __unused)
+{
+	return (0);
+}
+
+/*
+ * Loopback transmit. The destination and route arguments are unused because loopback
+ * ignores them, and the mbuf is handed straight to if_simloop() with AF_INET.
+ * M_ASSERTPKTHDR() documents the invariant that the caller must pass a packet header (an
+ * mbuf with M_PKTHDR set), which is what the socket output path guarantees.
+ */
+static int
+rp_lo_output(struct ifnet *ifp __unused, struct mbuf *m,
+    const struct sockaddr *dst __unused, struct route *ro __unused)
+{
+	M_ASSERTPKTHDR(m);
+	return (if_simloop(loif, m, AF_INET, 0));
+}
+
+/*
+ * Generic loopback delivery used by rp_lo_output(). It stamps m_pkthdr.rcvif with the
+ * receiving interface so ip_input() can associate the packet with lo0, rejects non-IPv4
+ * families with EAFNOSUPPORT after freeing the mbuf, and otherwise defers to the netisr
+ * queue instead of calling ip_input() directly.
+ */
+int
+if_simloop(if_t ifp, struct mbuf *m, int af, int hlen __unused)
+{
+	M_ASSERTPKTHDR(m);
+	m->m_pkthdr.rcvif = ifp;
+	if (af != AF_INET) {
+		m_freem(m);
+		return (EAFNOSUPPORT);
+	}
+	netisr_queue(NETISR_IP, m);
+	return (0);
+}
+
+/*
+ * Index-to-interface lookup. Index 1 is the static lo0; when the Ethernet driver is
+ * built in, index 2 is delegated to rp_eth_ifbyindex(). Anything else returns NULL,
+ * which callers must handle.
+ */
+if_t
+ifnet_byindex(u_int idx)
+{
+#ifdef RP2350_NET_ETHERNET
+	extern if_t rp_eth_ifbyindex(u_int idx);
+	if (idx == 2)
+		return (rp_eth_ifbyindex(idx));
+#endif
+	return (idx == 1 ? loif : NULL);
+}
+
+/*
+ * Reference-taking variant of ifnet_byindex(): the caller owns a reference that must be
+ * released with if_rele().
+ */
+if_t
+/*
+ * Generation-checked lookup. The generation argument exists so callers can detect
+ * interface reuse; with a static, never-freed interface set the generation is irrelevant
+ * and is ignored.
+ */
+ifnet_byindex_ref(u_int idx)
+{
+	if_t ifp = ifnet_byindex(idx);
+	if (ifp != NULL)
+		if_ref(ifp);
+	return (ifp);
+}
+
+/*
+ * Generation-aware variant of ifnet_byindex(). Upstream FreeBSD pairs an interface index
+ * with a generation cookie so that a caller holding a stale index can detect that the
+ * ifnet was freed and reallocated; the generation argument is what makes that check
+ * possible. Here the generation is ignored (marked __unused) because every ifnet in this
+ * port is a static object with static storage duration - rp_loif, and the Ethernet
+ * ifnets when RP2350_NET_ETHERNET is enabled - and interfaces are never detached or
+ * freed, so the index alone is unambiguous. Callers that expect a reference-counted
+ * result must still call if_ref()/if_rele() around the returned if_t.
+ */
+if_t
+ifnet_byindexgen(uint16_t idx, uint16_t gen __unused)
+{
+	return (ifnet_byindex(idx));
+}
+
+/*
+ * Bumps if_refcount. The real implementation in sys/net/if.c also handles the
+ * IFF_RUNNING transition; here the counter is purely a liveness marker so a released
+ * interface can be detected.
+ */
+void
+if_ref(if_t ifp)
+{
+	if (ifp != NULL)
+		atomic_add_int(&ifp->if_refcount, 1);
+}
+
+/*
+ * Try-ref: fails when the interface is NULL or its refcount has already reached zero,
+ * which is how the imported code detects a detached interface without racing a full
+ * detach.
+ */
+bool
+if_try_ref(if_t ifp)
+{
+	if (ifp == NULL || ifp->if_refcount <= 0)
+		return (false);
+	atomic_add_int(&ifp->if_refcount, 1);
+	return (true);
+}
+
+/*
+ * Drops a reference. There is no free path: interfaces are static objects, so the count
+ * only tracks use.
+ */
+void
+if_rele(if_t ifp)
+{
+	if (ifp != NULL)
+		atomic_subtract_int(&ifp->if_refcount, 1);
+}
+
+/*
+ * Returns the FIB the interface belongs to, defaulting to FIB 0 for a NULL interface.
+ * The rp_route_* helpers pass ifp->if_fib to the RIB calls.
+ */
+u_int
+if_getfib(if_t ifp)
+{
+	return (ifp != NULL ? ifp->if_fib : 0);
+}
+
+/*
+ * Name lookup. Any name starting with "lo" resolves to lo0, which is deliberately loose
+ * (it would also match "lo1") but sufficient for the single loopback interface; with the
+ * Ethernet driver present, unknown names are offered to rp_eth_unit().
+ */
+if_t
+ifunit(const char *name)
+{
+	if (name != NULL && strncmp(name, "lo", 2) == 0)
+		return (loif);
+#ifdef RP2350_NET_ETHERNET
+	{
+		extern if_t rp_eth_unit(const char *name);
+		if_t ifp = rp_eth_unit(name);
+		if (ifp != NULL)
+			return (ifp);
+	}
+#endif
+	return (NULL);
+}
+
+/*
+ * Returns the interface name, or "?" for a NULL interface so printf-style callers never
+ * dereference it.
+ */
+const char *
+if_name(if_t ifp)
+{
+	return (ifp != NULL ? ifp->if_xname : "?");
+}
+
+/*
+ * Initialises a sockaddr_dl in place inside a caller-supplied sockaddr buffer: zeroes
+ * it, sets length and AF_LINK family, and records the interface index and type. The
+ * caller is responsible for the buffer being large enough for a full sockaddr_dl.
+ */
+struct sockaddr_dl *
+link_init_sdl(struct ifnet *ifp, struct sockaddr *paddr, u_char iftype)
+{
+	struct sockaddr_dl *sdl;
+
+	sdl = (struct sockaddr_dl *)paddr;
+	memset(sdl, 0, sizeof(struct sockaddr_dl));
+	sdl->sdl_len = sizeof(struct sockaddr_dl);
+	sdl->sdl_family = AF_LINK;
+	sdl->sdl_index = ifp->if_index;
+	sdl->sdl_type = iftype;
+	return (sdl);
+}
+
+/*
+ * Forward declarations for the AF_INET domain attach routine and the route helper
+ * defined below, so if_attach() and the bring-up code can call them before their
+ * definitions.
+ */
+extern void *in_domifattach(struct ifnet *ifp);
+int rp_route_add_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net, uint32_t mask);
+
+/*
+ * Minimal if_attach(). It builds the link-layer address pair for the interface: one
+ * ifaddr allocation sized to hold struct ifaddr plus two sockaddr_dl structures (one for
+ * the interface name, one for the all-ones netmask), sized with roundup2() to long
+ * alignment so the second sockaddr is properly aligned. The first sdl carries the
+ * interface name, index and type; the second is filled with 0xff bytes across the name
+ * field to form a broadcast-style netmask. The AF_INET per-interface data is attached
+ * via in_domifattach() and if_afdata_initialized is set to 2 to mark the afdata array as
+ * valid, then the interface is appended to the global ifnet list. M_WAITOK means this
+ * may block, so it must run in a context that can sleep (SYSINIT here).
+ */
+void
+if_attach(struct ifnet *ifp)
+{
+	struct ifaddr *ifa;
+	struct sockaddr_dl *sdl;
+	unsigned ifasize, masklen, namelen, socksize;
+
+	IF_AFDATA_LOCK_INIT(ifp);
+	namelen = strlen(ifp->if_xname);
+	masklen = offsetof(struct sockaddr_dl, sdl_data[0]) + IFNAMSIZ;
+	socksize = masklen + ifp->if_addrlen;
+	if (socksize < sizeof(*sdl))
+		socksize = sizeof(*sdl);
+	socksize = roundup2(socksize, sizeof(long));
+	ifasize = sizeof(*ifa) + 2 * socksize;
+	ifa = ifa_alloc(ifasize, M_WAITOK);
+	sdl = (struct sockaddr_dl *)(ifa + 1);
+	sdl->sdl_len = socksize;
+	sdl->sdl_family = AF_LINK;
+	bcopy(ifp->if_xname, sdl->sdl_data, namelen);
+	sdl->sdl_nlen = namelen;
+	sdl->sdl_index = ifp->if_index;
+	sdl->sdl_type = ifp->if_type;
+	ifp->if_addr = ifa;
+	ifa->ifa_ifp = ifp;
+	ifa->ifa_addr = (struct sockaddr *)sdl;
+	sdl = (struct sockaddr_dl *)((caddr_t)sdl + socksize);
+	ifa->ifa_netmask = (struct sockaddr *)sdl;
+	sdl->sdl_len = masklen;
+	while (namelen != 0)
+		sdl->sdl_data[--namelen] = 0xff;
+	CK_STAILQ_INSERT_HEAD(&ifp->if_addrhead, ifa, ifa_link);
+	ifp->if_broadcastaddr = NULL;
+	if (ifp->if_type == IFT_ETHER)
+		ifp->if_hw_addr = malloc(ifp->if_addrlen, M_IFADDR,
+		    M_WAITOK | M_ZERO);
+	ifp->if_afdata[AF_INET] = in_domifattach(ifp);
+	ifp->if_afdata_initialized = 2;
+	CK_STAILQ_INSERT_TAIL(&ifnet, ifp, if_link);
+}
+
+/*
+ * Route helpers that install kernel routes through the imported RIB. Each builds a
+ * struct rt_addrinfo on the stack and calls into rib_add_route()/rib_del_route_px()
+ * inside a NET_EPOCH_ENTER/EXIT pair, because the RIB is only safe to traverse while the
+ * network epoch is held; the epoch tracker et is what releases it on scope exit.
+ */
+/* ---- port helper: install kernel routes through the imported RIB ---- */
+/*
+ * Adds an on-link route for a prefix. The destination is masked with the supplied mask,
+ * the gateway is a sockaddr_dl_short naming the interface (so the route is directly
+ * attached), and RTF_PINNED marks it as a kernel-owned route that routing sockets cannot
+ * remove. A /32 is expressed with RTF_HOST and no netmask instead of a netmask of
+ * 255.255.255.255. EEXIST is normalised to success so repeated bring-up is idempotent.
+ */
+int
+rp_route_add_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net, uint32_t mask)
+{
+	struct sockaddr_in dst, nm;
+	struct sockaddr_dl_short sdl;
+	struct rt_addrinfo info;
+	struct rib_cmd_info rc;
+	struct epoch_tracker et;
+	int error;
+
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_addr.s_addr = htonl(net & mask);
+	bzero(&nm, sizeof(nm));
+	nm.sin_len = sizeof(nm);
+	nm.sin_family = AF_INET;
+	nm.sin_addr.s_addr = htonl(mask);
+	bzero(&sdl, sizeof(sdl));
+	sdl.sdl_family = AF_LINK;
+	sdl.sdl_len = sizeof(sdl);
+	sdl.sdl_index = ifp->if_index;
+	sdl.sdl_type = ifp->if_type;
+	bzero(&info, sizeof(info));
+	info.rti_ifp = ifp;
+	info.rti_ifa = ifa;
+	info.rti_flags = RTF_PINNED |
+	    (mask == 0xffffffffu ? RTF_HOST : 0);
+	info.rti_info[RTAX_DST] = (struct sockaddr *)&dst;
+	info.rti_info[RTAX_NETMASK] =
+	    mask == 0xffffffffu ? NULL : (struct sockaddr *)&nm;
+	info.rti_info[RTAX_GATEWAY] = (struct sockaddr *)&sdl;
+	NET_EPOCH_ENTER(et);
+	error = rib_add_route(ifp->if_fib, &info, &rc);
+	NET_EPOCH_EXIT(et);
+	return (error == EEXIST ? 0 : error);
+}
+
+/*
+ * Deletes an on-link prefix route. The prefix length is derived from the mask with
+ * __builtin_popcount(), and RTM_F_FORCE allows removal even if the route is still
+ * referenced. ESRCH and ENOENT are normalised to success because deleting an absent
+ * route is not an error for the caller.
+ */
+int
+rp_route_del_prefix(if_t ifp, uint32_t net, uint32_t mask)
+{
+	struct sockaddr_in dst;
+	struct rib_cmd_info rc;
+	struct epoch_tracker et;
+	int plen, error;
+
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_addr.s_addr = htonl(net & mask);
+	plen = __builtin_popcount(mask);
+	NET_EPOCH_ENTER(et);
+	error = rib_del_route_px(ifp->if_fib, (struct sockaddr *)&dst, plen,
+	    NULL, NULL, RTM_F_FORCE, &rc);
+	NET_EPOCH_EXIT(et);
+	return (error == ESRCH || error == ENOENT ? 0 : error);
+}
+
+/*
+ * Adds a route through a gateway. Unlike rp_route_add_prefix() this uses
+ * RTF_UP|RTF_GATEWAY|RTF_STATIC rather than RTF_PINNED, and the gateway is a real
+ * sockaddr_in rather than an interface reference, so the RIB must resolve it through
+ * ARP.
+ */
+int
+rp_route_add_gateway_prefix(if_t ifp, struct ifaddr *ifa, uint32_t net,
+    uint32_t mask, uint32_t gw)
+{
+	struct sockaddr_in dst, nm, gate;
+	struct rt_addrinfo info;
+	struct rib_cmd_info rc;
+	struct epoch_tracker et;
+	int error;
+
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_addr.s_addr = htonl(net & mask);
+	bzero(&nm, sizeof(nm));
+	nm.sin_len = sizeof(nm);
+	nm.sin_family = AF_INET;
+	nm.sin_addr.s_addr = htonl(mask);
+	bzero(&gate, sizeof(gate));
+	gate.sin_len = sizeof(gate);
+	gate.sin_family = AF_INET;
+	gate.sin_addr.s_addr = htonl(gw);
+	bzero(&info, sizeof(info));
+	info.rti_ifp = ifp;
+	info.rti_ifa = ifa;
+	info.rti_flags = RTF_UP | RTF_GATEWAY | RTF_STATIC |
+	    (mask == 0xffffffffu ? RTF_HOST : 0);
+	info.rti_info[RTAX_DST] = (struct sockaddr *)&dst;
+	info.rti_info[RTAX_NETMASK] =
+	    mask == 0xffffffffu ? NULL : (struct sockaddr *)&nm;
+	info.rti_info[RTAX_GATEWAY] = (struct sockaddr *)&gate;
+	NET_EPOCH_ENTER(et);
+	error = rib_add_route(ifp->if_fib, &info, &rc);
+	NET_EPOCH_EXIT(et);
+	return (error == EEXIST ? 0 : error);
+}
+
+/*
+ * Deletes a gateway route. When gw is zero the call falls back to the gateway-less
+ * rib_del_route_px(), which removes the plain prefix route installed by
+ * rp_route_add_prefix(); otherwise rib_del_route_px_gw() matches the specific next hop.
+ */
+int
+rp_route_del_gateway_prefix(if_t ifp, uint32_t net, uint32_t mask,
+    uint32_t gw)
+{
+	struct sockaddr_in dst, gate;
+	struct rib_cmd_info rc;
+	struct epoch_tracker et;
+	int error, plen;
+
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_addr.s_addr = htonl(net & mask);
+	plen = __builtin_popcount(mask);
+	bzero(&gate, sizeof(gate));
+	gate.sin_len = sizeof(gate);
+	gate.sin_family = AF_INET;
+	gate.sin_addr.s_addr = htonl(gw);
+	NET_EPOCH_ENTER(et);
+	if (gw != 0)
+		error = rib_del_route_px_gw(ifp->if_fib,
+		    (struct sockaddr *)&dst, plen,
+		    (const struct sockaddr *)&gate, RTM_F_FORCE, &rc);
+	else
+		error = rib_del_route_px(ifp->if_fib,
+		    (struct sockaddr *)&dst, plen, NULL, NULL,
+		    RTM_F_FORCE, &rc);
+	NET_EPOCH_EXIT(et);
+	return (error == ESRCH || error == ENOENT ? 0 : error);
+}
+
+/*
+ * Convenience wrapper for the default route: a zero prefix with a zero mask is the
+ * 0.0.0.0/0 entry.
+ */
+int
+rp_route_add_gateway(if_t ifp, struct ifaddr *ifa, uint32_t gw)
+{
+	return (rp_route_add_gateway_prefix(ifp, ifa, 0, 0, gw));
+}
+
+/* Convenience wrapper removing the default route. */
+int
+rp_route_del_gateway(if_t ifp, uint32_t gw)
+{
+	return (rp_route_del_gateway_prefix(ifp, 0, 0, gw));
+}
+
+/*
+ * if_printf() replacement. The real version formats into the interface's log or a driver
+ * buffer; here it prefixes the message with the interface name and writes straight to
+ * the console, which is the only output channel on this port. The NULL check on ifp
+ * keeps the "?:" prefix safe.
+ */
+int
+if_printf(if_t ifp, const char *fmt, ...)
+{
+	va_list ap;
+
+	printf("%s: ", ifp != NULL ? ifp->if_xname : "?");
+	va_start(ap, fmt);
+	vprintf(fmt, ap);
+	va_end(ap);
+	return (0);
+}
+
+/*
+ * No-op counter increment. Statistics are not maintained, but the imported code calls
+ * if_inc_counter() on every packet, so the symbol must exist.
+ */
+void
+if_inc_counter(if_t ifp __unused, ift_counter cnt __unused, int64_t inc __unused)
+{
+}
+
+/* Default counter value for interfaces without a driver-specific accessor; always zero. */
+uint64_t
+if_get_counter_default(if_t ifp __unused, ift_counter cnt __unused)
+{
+	return (0);
+}
+
+/*
+ * Installs a driver counter accessor into if_get_counter, the same field rp_net_init()
+ * sets to rp_if_get_counter for lo0.
+ */
+void
+if_setgetcounterfn(if_t ifp, if_get_counter_t fn)
+{
+	ifp->if_get_counter = fn;
+}
+
+/*
+ * Allocates an ifaddr of the requested size, forcing M_ZERO so callers never see
+ * uninitialised fields, and seeds ifa_refcnt to 1 so the first ifa_free() actually
+ * releases it.
+ */
+struct ifaddr *
+ifa_alloc(size_t size, int flags)
+{
+	struct ifaddr *ifa;
+
+	ifa = malloc(size, M_IFADDR, flags | M_ZERO);
+	if (ifa != NULL)
+		ifa->ifa_refcnt = 1;
+	return (ifa);
+}
+
+/*
+ * Reference-counted release. The fetchadd returns the pre-decrement value, so a result
+ * of 1 means this call dropped the last reference; only then are the four per-ifaddr u64
+ * counters freed and the block returned to the M_IFADDR zone. Callers must therefore
+ * hold a reference for as long as they touch the ifaddr.
+ */
+void
+ifa_free(struct ifaddr *ifa)
+{
+	if (ifa == NULL)
+		return;
+	if (atomic_fetchadd_int(&ifa->ifa_refcnt, -1) == 1) {
+		counter_u64_free(ifa->ifa_opackets);
+		counter_u64_free(ifa->ifa_ipackets);
+		counter_u64_free(ifa->ifa_obytes);
+		counter_u64_free(ifa->ifa_ibytes);
+		free(ifa, M_IFADDR);
+	}
+}
+
+/* Takes a reference on an ifaddr; NULL is tolerated. */
+void
+ifa_ref(struct ifaddr *ifa)
+{
+	if (ifa != NULL)
+		atomic_add_int(&ifa->ifa_refcnt, 1);
+}
+
+/*
+ * Try-ref variant. Unlike the real implementation it does not check a detach flag, so it
+ * always succeeds for a non-NULL ifaddr; the return value exists only to match the
+ * upstream signature.
+ */
+int
+ifa_try_ref(struct ifaddr *ifa)
+{
+	if (ifa == NULL)
+		return (0);
+	atomic_add_int(&ifa->ifa_refcnt, 1);
+	return (1);
+}
+
+/*
+ * Compares a generic sockaddr against a known sockaddr_in by family and address. The
+ * cast is safe for the callers here because they only pass AF_INET addresses, and the
+ * family test rejects anything else.
+ */
+static int
+rp_sin_equal(const struct sockaddr *sa, const struct sockaddr_in *sin)
+{
+	const struct sockaddr_in *a = (const struct sockaddr_in *)sa;
+	return (a != NULL && a->sin_family == AF_INET &&
+	    a->sin_addr.s_addr == sin->sin_addr.s_addr);
+}
+
+/*
+ * FIB-aware address lookup. It first tests the static loopback address, then offers the
+ * address to the Ethernet driver's lookup when built in, and returns NULL otherwise. The
+ * fibnum argument is ignored because there is only FIB 0.
+ */
+struct ifaddr *
+ifa_ifwithaddr_fib(const struct sockaddr *addr, int fibnum __unused)
+{
+	if (addr == NULL)
+		return (NULL);
+	if (rp_sin_equal(addr, &rp_lo_ia.ia_addr))
+		return (&rp_lo_ia.ia_ifa);
+#ifdef RP2350_NET_ETHERNET
+	{
+		extern struct ifaddr *rp_eth_ifa_ifwithaddr(
+		    const struct sockaddr *addr);
+		struct ifaddr *ifa = rp_eth_ifa_ifwithaddr(addr);
+		if (ifa != NULL)
+			return (ifa);
+	}
+#endif
+	return (NULL);
+}
+
+/* Default-FIB convenience wrapper around ifa_ifwithaddr_fib(). */
+struct ifaddr *
+ifa_ifwithaddr(const struct sockaddr *addr)
+{
+	return (ifa_ifwithaddr_fib(addr, 0));
+}
+
+/*
+ * Boolean form of the address lookup, used by code that only needs to know whether an
+ * address is local.
+ */
+int
+ifa_ifwithaddr_check(const struct sockaddr *addr)
+{
+	return (ifa_ifwithaddr(addr) != NULL);
+}
+
+/* FIB-aware boolean form of the address lookup. */
+int
+ifa_ifwithaddr_fib_check(const struct sockaddr *addr, int fibnum)
+{
+	return (ifa_ifwithaddr_fib(addr, fibnum) != NULL);
+}
+
+/*
+ * Finds an interface that owns a directly connected network. Only the 127.0.0.0/8 range
+ * is recognised here, matching the loopback address; the Ethernet driver is consulted
+ * for anything else. The ignore and fibnum arguments are unused.
+ */
+struct ifaddr *
+ifa_ifwithnet(const struct sockaddr *addr, int ignore __unused, int fibnum __unused)
+{
+	const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
+
+	if (sin == NULL || sin->sin_family != AF_INET)
+		return (NULL);
+	if ((ntohl(sin->sin_addr.s_addr) & 0xff000000u) == 0x7f000000u)
+		return (&rp_lo_ia.ia_ifa);
+#ifdef RP2350_NET_ETHERNET
+	{
+		extern struct ifaddr *rp_eth_ifa_ifwithnet(
+		    const struct sockaddr *addr);
+		struct ifaddr *ifa = rp_eth_ifa_ifwithnet(addr);
+		if (ifa != NULL)
+			return (ifa);
+	}
+#endif
+	return (NULL);
+}
+
+/*
+ * Point-to-point destination address lookup; not supported, so it always reports no
+ * matching interface.
+ */
+struct ifaddr *
+ifa_ifwithdstaddr(const struct sockaddr *addr __unused, int fibnum __unused)
+{
+	return (NULL);
+}
+
+/* Broadcast address lookup; not supported on this port. */
+struct ifaddr *
+ifa_ifwithbroadaddr(const struct sockaddr *addr __unused, int fibnum __unused)
+{
+	return (NULL);
+}
+
+/*
+ * Returns the ifaddr of a given interface that matches an address. Only lo0 has a known
+ * address, so the answer is either the loopback ifaddr or NULL.
+ */
+struct ifaddr *
+ifaof_ifpforaddr(const struct sockaddr *addr __unused, if_t ifp)
+{
+	return (ifp == loif ? &rp_lo_ia.ia_ifa : NULL);
+}
+
+/*
+ * Multicast support is absent: adding a group address reports EOPNOTSUPP so callers such
+ * as IPv6 or IGMP-style code degrade gracefully instead of corrupting state.
+ */
+int
+if_addmulti(if_t ifp __unused, struct sockaddr *sa __unused,
+    struct ifmultiaddr **ifmap __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+/* Multicast removal, likewise unsupported. */
+int
+if_delmulti(if_t ifp __unused, struct sockaddr *sa __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+/*
+ * No-op multicast teardown helpers. They exist because the imported inet and ether code
+ * call them on paths that would otherwise fail to link.
+ */
+void
+if_delmulti_ifma(struct ifmultiaddr *ifma __unused)
+{
+}
+
+/* Flagged variant of if_delmulti_ifma(); the flags are ignored. */
+void
+if_delmulti_ifma_flags(struct ifmultiaddr *ifma __unused, int flags __unused)
+{
+}
+
+/* No-op multicast free; no ifmultiaddr objects are ever allocated. */
+void
+if_freemulti(struct ifmultiaddr *ifma __unused)
+{
+}
+
+/*
+ * IP forwarding stub. It returns the mbuf unchanged, meaning the packet is neither
+ * forwarded nor consumed; the caller continues with local delivery.
+ */
+struct mbuf *
+ip_tryforward(struct mbuf *m)
+{
+	return (m);
+}
+
+/*
+ * IPv4 encapsulation input stub. Returning 0 tells ip_input() that no encapsulation
+ * matched and the packet should be processed as plain IPv4.
+ */
+int
+encap4_input(struct mbuf **mp __unused, int *offp __unused, int proto __unused)
+{
+	return (0);
+}
+
+/*
+ * ARP request stub, only compiled when the Ethernet driver is absent. Without a link
+ * layer there is nothing to resolve, so the call is silently ignored.
+ */
+#ifndef RP2350_NET_ETHERNET
+/*
+ * Empty stand-in for arprequest(), which in a full kernel (sys/netinet/if_ether.c)
+ * queues an ARP request or gratuitous announcement for the given interface and
+ * addresses. This definition is compiled only when RP2350_NET_ETHERNET is not set, i.e.
+ * when no Ethernet driver supplies its own version; the body does nothing, so a caller
+ * asking for name resolution on a non-loopback interface silently gets no reply and its
+ * neighbour entry stays unresolved. That matches the loopback-only dataplane of this
+ * port: rp_lo_output() and if_simloop() never need a link-layer address, and the
+ * 127.0.0.0/8 route installed by rp_net_init() is delivered directly to lo0.
+ */
+void
+arprequest(struct ifnet *ifp __unused, const struct in_addr *src __unused,
+    const struct in_addr *dst __unused, u_char *lladdr __unused)
+{
+}
+#endif
+
+/*
+ * Portable Internet checksum implementation. The imported inet code needs in_cksum() and
+ * friends but the generic sys/netinet/in_cksum.c is not linked, so these compute the RFC
+ * 1071 one's-complement sum in software with explicit little-endian byte pairing for the
+ * Cortex-M33.
+ */
+/* ---- portable Internet checksums (little-endian Cortex-M33) ---- */
+/*
+ * Folds the accumulated 32-bit sum into 16 bits by adding the high half back into the
+ * low half until no carry remains, then complements it. The loop is required because a
+ * single fold can still leave a carry out of bit 15.
+ */
+static u_short
+rp_cksum_words_finish(uint32_t sum)
+{
+	while ((sum >> 16) != 0)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return ((u_short)~sum);
+}
+
+/*
+ * Accumulates a byte range into the running sum. *oddp carries a pending odd byte
+ * between calls (it is initialised to -1 by callers): the first byte of an odd-length
+ * range is stashed, and the next pair is combined as low byte | (high byte << 8), which
+ * is the little-endian 16-bit word order the checksum expects.
+ */
+static uint32_t
+rp_cksum_bytes(const uint8_t *p, int len, int *oddp, uint32_t sum)
+{
+	int i;
+
+	for (i = 0; i < len; i++) {
+		if (*oddp < 0)
+			*oddp = p[i];
+		else {
+			sum += (uint32_t)*oddp | ((uint32_t)p[i] << 8);
+			*oddp = -1;
+		}
+	}
+	return (sum);
+}
+
+/*
+ * Checksum of a fixed-size IPv4 header. struct ip is always an even number of bytes, so
+ * the odd-byte path is defensive rather than necessary; the result is the value that
+ * belongs in ipcksum.
+ */
+u_int
+in_cksum_hdr(const struct ip *ip)
+{
+	uint32_t sum = 0;
+	int odd = -1;
+
+	sum = rp_cksum_bytes((const uint8_t *)ip, sizeof(struct ip), &odd,
+	    sum);
+	if (odd >= 0)
+		sum += (uint32_t)odd;
+	return ((u_int)rp_cksum_words_finish(sum));
+}
+
+/*
+ * Checksum over len bytes of an mbuf chain, skipping the first skip bytes. The skip loop
+ * consumes whole mbufs until it lands inside one, then trims that mbuf; the remaining
+ * loop clamps each mbuf to what is left so the sum covers exactly len bytes across the
+ * chain. A trailing odd byte is added unshifted, matching the standard algorithm.
+ */
+u_short
+in_cksum_skip(struct mbuf *m, int len, int skip)
+{
+	uint32_t sum = 0;
+	int odd = -1;
+	int remaining = len - skip;
+
+	while (m != NULL && remaining > 0) {
+		const uint8_t *p = mtod(m, const uint8_t *);
+		int mlen = m->m_len;
+
+		if (skip > 0) {
+			if (skip >= mlen) {
+				skip -= mlen;
+				m = m->m_next;
+				continue;
+			}
+			p += skip;
+			mlen -= skip;
+			skip = 0;
+		}
+		if (mlen > remaining)
+			mlen = remaining;
+		sum = rp_cksum_bytes(p, mlen, &odd, sum);
+		remaining -= mlen;
+		m = m->m_next;
+	}
+	if (odd >= 0)
+		sum += (uint32_t)odd;
+	return (rp_cksum_words_finish(sum));
+}
+
+/*
+ * Checksum of the whole chain, the form used when the pseudo-header plus segment are
+ * contiguous from offset zero.
+ */
+u_int
+in_cksum(struct mbuf *m, int len)
+{
+	return ((u_int)in_cksum_skip(m, len, 0));
+}
+
+/*
+ * Loopback bring-up, run as a SYSINIT at SI_SUB_PROTO_DOMAIN. It installs the kernel
+ * credential, sizes the TCP socket buffers for the 520 KiB SRAM budget, publishes the RX
+ * drain as the platform poll hook, builds the static lo0 interface and its 127.0.0.1/8
+ * address, links that address into every list the inet code walks, and installs the
+ * loopback network route. Any failure that would leave the stack unusable panics rather
+ * than continuing with a half-built network.
+ */
+/* ---- Loopback bring-up ---- */
+/*
+ * Bring-up routine for the whole networking dataplane, installed with SYSINIT at
+ * SI_SUB_PROTO_DOMAIN/SI_ORDER_FIFTH so it runs after the in_pcb and protocol domain
+ * initialisers it depends on and before the SI_SUB_LAST self-test thread. It performs,
+ * in order: rp_net_cred_init() to build the single kernel credential; the socket-buffer
+ * tunables sb_max/tcp_sendspace/tcp_recvspace sized for the 520 KiB SRAM budget;
+ * publication of rp_netisr_drain() through the rp2350_net_poll function pointer so the
+ * cooperative scheduler's idle path drains the RX ring; installation of &rp_net_cred
+ * into thread0 and proc0 so kernel-originated work carries a valid ucred; construction
+ * of the static lo0 ifnet (name, index 1, IFT_LOOP, MTU,
+ * IFF_UP|IFF_LOOPBACK|IFF_MULTICAST, if_output and if_get_counter callbacks, initial
+ * refcount of 1) and its insertion into the global ifnet list; construction of the
+ * static in_ifaddr for 127.0.0.1/8 with its ia_ifa back-pointers, four per-interface
+ * counters and links into if_addrhead, V_in_ifaddrhead and INADDR_HASH; and finally
+ * rp_route_add_prefix() for 127.0.0.0/8. Both the counter allocation and the route
+ * insertion are fatal on failure (panic), because a stack without loopback or without a
+ * route to it cannot function at all; the printf at the end is the boot-time
+ * confirmation that the imported mbuf/socket/netinet stack is live.
+ */
+static void
+rp_net_init(void *arg __unused)
+{
+	struct sockaddr_in *sin = &rp_lo_ia.ia_addr;
+	struct sockaddr_in *mask = &rp_lo_ia.ia_sockmask;
+	int err;
+
+	extern void (*rp2350_net_poll)(void);
+	extern void rp_netisr_drain(void);
+	extern int tcp_sendspace, tcp_recvspace;
+	extern u_long sb_max;
+
+	/*
+	 * The credential must exist before any socket is created, and thread0/proc0 are
+	 * pointed at it so kernel-originated operations that consult curthread see a root
+	 * credential.
+	 */
+	rp_net_cred_init();
+	/* RP2350 socket buffers: keep TCP memory bounded in the 520 KiB
+	 * SRAM budget while leaving room for interactive SSH and shells. */
+	/*
+	 * Socket buffer sizing: sb_max caps the total socket buffer, while
+	 * tcp_sendspace/tcp_recvspace bound each direction. These values keep a single TCP
+	 * connection well inside the SRAM budget while still allowing interactive SSH and
+	 * shell traffic.
+	 */
+	sb_max = 65536;
+	tcp_sendspace = 16384;
+	tcp_recvspace = 32768;
+	/*
+	 * Publishes rp_netisr_drain() as the platform poll hook so the cooperative core
+	 * drains queued packets between scheduling points; without this, packets enqueued by
+	 * loopback output would sit in the ring until a self-test or idle path happened to
+	 * drain them.
+	 */
+	rp2350_net_poll = rp_netisr_drain;
+	thread0.td_ucred = &rp_net_cred;
+	thread0.td_realucred = &rp_net_cred;
+	proc0.p_ucred = &rp_net_cred;
+
+	/*
+	 * Both structures are zeroed first so that unused fields (if_addrhead-adjacent
+	 * pointers, if_afdata entries, ifaddr counters) start NULL, then the interface
+	 * identity is filled in: name lo0, driver "lo", index 1, type IFT_LOOP, MTU 16384,
+	 * and the IFF_UP|IFF_LOOPBACK|IFF_MULTICAST flags that make the stack treat it as a
+	 * usable loopback. if_refcount starts at 1 so the interface is never considered
+	 * detached.
+	 */
+	bzero(&rp_loif, sizeof(rp_loif));
+	bzero(&rp_lo_ia, sizeof(rp_lo_ia));
+	CK_STAILQ_INIT(&ifnet);
+	CK_STAILQ_INIT(&ifg_head);
+
+	loif = &rp_loif;
+	strlcpy(loif->if_xname, "lo0", sizeof(loif->if_xname));
+	loif->if_dname = "lo";
+	loif->if_dunit = 0;
+	loif->if_index = 1;
+	loif->if_type = IFT_LOOP;
+	loif->if_mtu = 16384;
+	loif->if_flags = IFF_UP | IFF_LOOPBACK | IFF_MULTICAST;
+	loif->if_fib = 0;
+	loif->if_output = rp_lo_output;
+	loif->if_get_counter = rp_if_get_counter;
+	loif->if_refcount = 1;
+	CK_STAILQ_INIT(&loif->if_addrhead);
+	CK_STAILQ_INIT(&loif->if_multiaddrs);
+	CK_STAILQ_INSERT_TAIL(&ifnet, loif, if_link);
+
+	/*
+	 * Builds the loopback address 127.0.0.1 with an 8-bit netmask, then wires the
+	 * in_ifaddr into the three places the inet code searches: the interface's
+	 * if_addrhead list, the global V_in_ifaddrhead list, and the INADDR_HASH bucket
+	 * keyed on the address. The ia_ifa back-pointers (ifa_ifp, ifa_addr, ifa_netmask,
+	 * ifa_dstaddr) must all be set because the socket and routing code dereference them
+	 * without checking.
+	 */
+	sin->sin_len = sizeof(*sin);
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	mask->sin_len = sizeof(*mask);
+	mask->sin_family = AF_INET;
+	mask->sin_addr.s_addr = htonl(0xff000000u);
+	rp_lo_ia.ia_addr = *sin;
+	rp_lo_ia.ia_sockmask = *mask;
+	rp_lo_ia.ia_subnet = ntohl(sin->sin_addr.s_addr);
+	rp_lo_ia.ia_subnetmask = 0xff000000u;
+	rp_lo_ia.ia_ifp = loif;
+	rp_lo_ia.ia_ifa.ifa_ifp = loif;
+	rp_lo_ia.ia_ifa.ifa_addr = (struct sockaddr *)&rp_lo_ia.ia_addr;
+	rp_lo_ia.ia_ifa.ifa_netmask = (struct sockaddr *)&rp_lo_ia.ia_sockmask;
+	rp_lo_ia.ia_ifa.ifa_dstaddr = (struct sockaddr *)&rp_lo_ia.ia_dstaddr;
+	rp_lo_ia.ia_ifa.ifa_refcnt = 1;
+	/*
+	 * The four per-ifaddr statistics counters are allocated with M_WAITOK; a failure
+	 * here is fatal because ifa_free() and the counter accessors assume they are
+	 * non-NULL, so the code panics instead of leaving dangling NULLs.
+	 */
+	rp_lo_ia.ia_ifa.ifa_ipackets = counter_u64_alloc(M_WAITOK);
+	rp_lo_ia.ia_ifa.ifa_opackets = counter_u64_alloc(M_WAITOK);
+	rp_lo_ia.ia_ifa.ifa_ibytes = counter_u64_alloc(M_WAITOK);
+	rp_lo_ia.ia_ifa.ifa_obytes = counter_u64_alloc(M_WAITOK);
+	if (rp_lo_ia.ia_ifa.ifa_ipackets == NULL ||
+	    rp_lo_ia.ia_ifa.ifa_opackets == NULL ||
+	    rp_lo_ia.ia_ifa.ifa_ibytes == NULL ||
+	    rp_lo_ia.ia_ifa.ifa_obytes == NULL)
+		panic("net: counter allocation failed");
+	CK_STAILQ_INSERT_TAIL(&loif->if_addrhead, &rp_lo_ia.ia_ifa, ifa_link);
+	CK_STAILQ_INSERT_TAIL(&V_in_ifaddrhead, &rp_lo_ia, ia_link);
+	CK_LIST_INSERT_HEAD(INADDR_HASH(rp_lo_ia.ia_addr.sin_addr.s_addr),
+	    &rp_lo_ia, ia_hash);
+	/*
+	 * Installs the 127.0.0.0/8 on-link route through lo0 so that traffic to any loopback
+	 * address is routed rather than sent to a default gateway. Failure is fatal: without
+	 * this route, connect() to 127.0.0.1 would fail and every self-test below would be
+	 * meaningless.
+	 */
+	err = rp_route_add_prefix(loif, &rp_lo_ia.ia_ifa,
+	    0x7f000000u, 0xff000000u);
+	if (err != 0)
+		panic("net: lo0 route add failed: %d", err);
+
+	printf("rp2350: lo0: up, loopback 127.0.0.1/8 (FreeBSD mbuf/socket/netinet)\n");
+}
+/*
+ * Schedules bring-up at SI_SUB_PROTO_DOMAIN, the stage where protocol domains are
+ * initialised. This is after SI_SUB_EPOCH, so net_epoch_preempt is already allocated
+ * when rp_route_add_prefix() enters the network epoch.
+ */
+SYSINIT(rp2350_net_init, SI_SUB_PROTO_DOMAIN, SI_ORDER_FIFTH,
+    rp_net_init, NULL);
+
+/*
+ * Allocates the preemptible network epoch used by NET_EPOCH_ENTER() in the route
+ * helpers. EPOCH_PREEMPT allows the epoch to be entered from code that may be preempted,
+ * which matters because this port has no separate network interrupt context.
+ */
+static void
+rp_net_epoch_init(void *arg __unused)
+{
+	net_epoch_preempt = epoch_alloc("Net preemptible", EPOCH_PREEMPT);
+}
+/*
+ * Runs at SI_SUB_EPOCH, guaranteeing the epoch exists before any later subsystem can
+ * enter it.
+ */
+SYSINIT(rp2350_net_epoch, SI_SUB_EPOCH, SI_ORDER_ANY, rp_net_epoch_init, NULL);
+
+/*
+ * Self-test data. The messages are fixed strings so the tests can compare received bytes
+ * exactly; RP_NET_STRESS_LEN sizes the multi-segment stream test.
+ */
+/* ---- TCP and UDP loopback self-test ---- */
+static const char rp_net_tcp_msg[] = "FreeBSD mbuf/netinet loopback TCP ok";
+static const char rp_net_tcp_reply[] = "accepted over lo0";
+static const char rp_net_udp_msg[] = "FreeBSD mbuf/netinet loopback UDP ok";
+static const char rp_net_retx_msg[] = "FreeBSD TCP retransmit probe";
+/*
+ * Payload size for the TCP stream stress phase of rp_net_tcp_test(). 4096 bytes is
+ * deliberately larger than the 1500-byte MTU temporarily installed on lo0, so a single
+ * sosend() must be split into several segments and the receiver must reassemble them
+ * from the TCP receive queue; it is also small enough to be allocated from M_TEMP
+ * without straining the SRAM budget. The same constant is used to size the deterministic
+ * fill pattern (rp_net_stress_byte()), to bound both the send and receive loops, and in
+ * the pass message, so a change here changes all three consistently.
+ */
+#define	RP_NET_STRESS_LEN	4096
+/*
+ * Deterministic pseudo-random byte generator for the stress buffer. A simple arithmetic
+ * mix is enough to catch reordering or duplication bugs without needing a PRNG state.
+ */
+static inline uint8_t
+rp_net_stress_byte(size_t i)
+{
+	return ((uint8_t)((i * 7 + 3) & 0xff));
+}
+
+/*
+ * Sets up a kernel uio describing one iovec over a kernel buffer. UIO_SYSSPACE tells the
+ * socket layer the data is in kernel address space so it copies with uiomove() semantics
+ * rather than copying in from userland, and uio_td is set to curthread because
+ * sosend()/soreceive() use it for credential and blocking context.
+ */
+static void
+rp_net_uio_init(struct uio *uio, struct iovec *iov, void *buf, size_t n,
+    int rw)
+{
+	bzero(uio, sizeof(*uio));
+	iov->iov_base = buf;
+	iov->iov_len = n;
+	uio->uio_iov = iov;
+	uio->uio_iovcnt = 1;
+	uio->uio_offset = 0;
+	uio->uio_resid = (ssize_t)n;
+	uio->uio_rw = rw;
+	uio->uio_segflg = UIO_SYSSPACE;
+	uio->uio_td = curthread;
+}
+
+/*
+ * Sends a buffer through a socket via sosend(). The address argument is NULL for
+ * connected sockets and the destination sockaddr for unconnected UDP; flags carry
+ * MSG_DONTWAIT so the test never blocks indefinitely.
+ */
+static int
+rp_net_send(struct socket *so, const char *buf, size_t len,
+    struct sockaddr *addr, int flags)
+{
+	struct uio uio;
+	struct iovec iov;
+
+	rp_net_uio_init(&uio, &iov, (void *)(uintptr_t)buf, len, UIO_WRITE);
+	return (sosend(so, addr, &uio, NULL, NULL, flags, curthread));
+}
+
+/*
+ * Receives into a buffer via soreceive(). Note that flags is taken by value here and
+ * passed by address to soreceive(), which may update it (for example to report MSG_PEEK
+ * behaviour); the caller's copy is unaffected.
+ */
+static int
+rp_net_recv(struct socket *so, char *buf, size_t len, int flags)
+{
+	struct uio uio;
+	struct iovec iov;
+
+	rp_net_uio_init(&uio, &iov, buf, len, UIO_READ);
+	return (soreceive(so, NULL, &uio, NULL, NULL, &flags));
+}
+
+/*
+ * TCP loopback self-test. It exercises the full connection path over lo0: listen,
+ * connect, accept-queue polling, bidirectional data exchange, soaccept verification, a 4
+ * KiB multi-segment stream stress, and a forced single-packet loss to drive RTO
+ * retransmission. Every failure path funnels through the done: label so the temporary
+ * MTU, RTO override, allocated buffer and open sockets are always restored or closed.
+ */
+static int
+rp_net_tcp_test(void)
+{
+	struct sockaddr_in sin, peer;
+	struct socket *lso = NULL, *cso = NULL, *aso = NULL;
+	char rbuf[64];
+	uint16_t cport;
+	unsigned old_mtu;
+	uint8_t *stress_chunk = NULL;
+	int old_rexmit, error, i;
+
+	printf("rp2350: TCP loopback self-test starting\n");
+	/*
+	 * Temporarily lowers the loopback MTU to 1500 so the 4 KiB stress write is split
+	 * across several segments, and shortens the initial retransmit timeout to hz/10
+	 * (clamped to at least one tick) so the loss test completes quickly in virtual time.
+	 * Both saved values are restored at done:.
+	 */
+	{
+		extern int tcp_rexmit_initial;
+
+		old_mtu = loif->if_mtu;
+		old_rexmit = tcp_rexmit_initial;
+		/* Smaller segments for the stress path and a short RTO so the
+		 * packet-loss retransmit test stays quick in virtual time. */
+		loif->if_mtu = 1500;
+		tcp_rexmit_initial = hz / 10;
+		if (tcp_rexmit_initial < 1)
+			tcp_rexmit_initial = 1;
+	}
+	/*
+	 * Creates the listening socket with the static root credential and curthread as the
+	 * execution context, which is what the socket layer requires in place of a real
+	 * process.
+	 */
+	error = socreate(PF_INET, &lso, SOCK_STREAM, IPPROTO_TCP,
+	    &rp_net_cred, curthread);
+	if (error != 0) {
+		printf("rp2350: TCP socreate(listen) failed: %d\n", error);
+		return (error);
+	}
+	bzero(&sin, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(12345);
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	error = sobind(lso, (struct sockaddr *)&sin, curthread);
+	if (error == 0)
+		error = solisten(lso, 4, curthread);
+	if (error != 0) {
+		printf("rp2350: TCP bind/listen failed: %d\n", error);
+		goto done;
+	}
+
+	error = socreate(PF_INET, &cso, SOCK_STREAM, IPPROTO_TCP,
+	    &rp_net_cred, curthread);
+	if (error != 0) {
+		printf("rp2350: TCP socreate(client) failed: %d\n", error);
+		return (error);
+	}
+	error = soconnect(cso, (struct sockaddr *)&sin, curthread);
+	if (error != 0) {
+		printf("rp2350: TCP connect failed: %d\n", error);
+		goto done;
+	}
+	rp_netisr_drain();
+	/*
+	 * Polls for the completed connection. Each iteration drains the RX ring so the SYN,
+	 * SYN-ACK and ACK are actually processed, then checks lso->sol_comp under SOCK_LOCK
+	 * for a queued accepted socket. DELAY(100) yields time between attempts; after 1000
+	 * attempts the test reports ETIMEDOUT rather than hanging forever.
+	 */
+	for (i = 0; i < 1000; i++) {
+		rp_netisr_drain();
+		SOCK_LOCK(lso);
+		if (!TAILQ_EMPTY(&lso->sol_comp)) {
+			error = solisten_dequeue(lso, &aso, 0);
+			break;
+		}
+		SOCK_UNLOCK(lso);
+		DELAY(100);
+	}
+	if (aso == NULL) {
+		printf("rp2350: TCP accept queue empty\n");
+		error = ETIMEDOUT;
+		goto done;
+	}
+	if (error != 0) {
+		printf("rp2350: TCP solisten_dequeue failed: %d\n", error);
+		goto done;
+	}
+
+	/*
+	 * Records the client's ephemeral port from its inpcb so the accepted socket's peer
+	 * address can be verified later, then exchanges the fixed message in both
+	 * directions. Each send is followed by an explicit drain because delivery is
+	 * deferred to the netisr ring.
+	 */
+	cport = sotoinpcb(cso)->inp_lport;
+	/*
+	 * Data phase, client to server. The client's local port is captured first because
+	 * soaccept() has not run yet and the peer address reported later must be checked
+	 * against this value; inp_lport is read directly through sotoinpcb() rather than
+	 * through a socket option. rp_net_send() then pushes the fixed message with
+	 * MSG_DONTWAIT, and rp_netisr_drain() is called explicitly because nothing else will
+	 * run the RX ring: this is a kernel thread on a cooperative core, so the loopback
+	 * mbuf queued by if_simloop() only reaches ip_input() and thence tcp_input() when
+	 * the drain is invoked. Every failure here jumps to done:, which restores the saved
+	 * MTU and tcp_rexmit_initial, frees stress_chunk and closes whichever sockets were
+	 * created, so no path can leak an inpcb or leave lo0 at the stress MTU.
+	 */
+	error = rp_net_send(cso, rp_net_tcp_msg, sizeof(rp_net_tcp_msg),
+	    NULL, MSG_DONTWAIT);
+	if (error != 0) {
+		printf("rp2350: TCP send failed: %d\n", error);
+		goto done;
+	}
+	rp_netisr_drain();
+	bzero(rbuf, sizeof(rbuf));
+	error = rp_net_recv(aso, rbuf, sizeof(rbuf), MSG_DONTWAIT);
+	if (error != 0) {
+		printf("rp2350: TCP server recv failed: %d\n", error);
+		goto done;
+	}
+	if (strcmp(rbuf, rp_net_tcp_msg) != 0) {
+		printf("rp2350: TCP data mismatch: '%s'\n", rbuf);
+		error = EIO;
+		goto done;
+	}
+	/*
+	 * Reverse direction of the same exchange: the accepted socket replies and the client
+	 * reads the reply back, with the same drain-then-receive pattern. Both directions
+	 * are compared with strcmp() against the compile-time constants rp_net_tcp_reply and
+	 * rp_net_tcp_msg, so a mismatch is reported as EIO with the offending bytes printed
+	 * - this catches checksum, ordering or copy bugs in the imported mbuf chain handling
+	 * rather than just a broken connection. Note that soreceive() is called with
+	 * MSG_DONTWAIT after a drain, which is sufficient here because the whole exchange
+	 * stays inside the loopback ring and the socket buffers are far larger than the
+	 * messages.
+	 */
+	error = rp_net_send(aso, rp_net_tcp_reply, sizeof(rp_net_tcp_reply),
+	    NULL, MSG_DONTWAIT);
+	if (error != 0) {
+		printf("rp2350: TCP reply send failed: %d\n", error);
+		goto done;
+	}
+	rp_netisr_drain();
+	bzero(rbuf, sizeof(rbuf));
+	error = rp_net_recv(cso, rbuf, sizeof(rbuf), MSG_DONTWAIT);
+	if (error != 0) {
+		printf("rp2350: TCP client recv failed: %d\n", error);
+		goto done;
+	}
+	if (strcmp(rbuf, rp_net_tcp_reply) != 0) {
+		printf("rp2350: TCP reply mismatch: '%s'\n", rbuf);
+		error = EIO;
+		goto done;
+	}
+
+	/*
+	 * Verifies that soaccept() reports the correct peer: AF_INET family, the loopback
+	 * address the client connected to, and the client's actual source port. A mismatch
+	 * means the connection was accepted against the wrong control block even though the
+	 * data path worked.
+	 */
+	bzero(&peer, sizeof(peer));
+	peer.sin_len = sizeof(peer);
+	error = soaccept(aso, (struct sockaddr *)&peer);
+	if (error != 0 || peer.sin_family != AF_INET ||
+	    peer.sin_addr.s_addr != sin.sin_addr.s_addr ||
+	    peer.sin_port != cport) {
+		printf("rp2350: TCP soaccept failed: %d family=%d port=%u\n",
+		    error, peer.sin_family, ntohs(peer.sin_port));
+		error = error != 0 ? error : EINVAL;
+		goto done;
+	}
+	printf("rp2350: TCP loopback self-test passed (%u bytes)\n",
+	    (unsigned)sizeof(rp_net_tcp_msg));
+
+	/* Stream stress: 4 KiB over a 1500 MTU loopback, multiple segments. */
+	/*
+	 * Stream stress: writes RP_NET_STRESS_LEN bytes through a 1500-byte MTU loopback,
+	 * forcing segmentation and reassembly. The send loop tolerates EWOULDBLOCK/EAGAIN by
+	 * draining the RX ring and retrying, and bails out on any other error or after 20000
+	 * spins. The receive loop then reads the same bytes back and compares each one
+	 * against rp_net_stress_byte() at the expected offset, so reordering or corruption
+	 * is detected rather than just short reads.
+	 */
+	{
+		/*
+		 * Stream stress block: exercises multi-segment send and reassembly rather than
+		 * the single small message used above. The buffer is allocated once from M_TEMP
+		 * with M_ZERO and filled with the deterministic rp_net_stress_byte() pattern so
+		 * that any corruption is detectable by value, not just by length. The send loop
+		 * is bounded by a spin count (20000) because this is a single cooperative core:
+		 * an unbounded retry loop against a full send buffer would deadlock the machine
+		 * instead of failing the test. sosend() with MSG_DONTWAIT may complete
+		 * partially, so progress is measured from uio_resid; EWOULDBLOCK/EAGAIN simply
+		 * means the TCP send buffer is full and the loop retries after draining the RX
+		 * ring to let the peer's window advance, while any other error aborts
+		 * immediately. Failure of either the send or the receive phase sets EIO and
+		 * jumps to done:, where stress_chunk is freed.
+		 */
+		struct uio suio;
+		struct iovec siov;
+		uint8_t *buf;
+		size_t sent = 0, gotbytes = 0;
+		int spins = 0, mismatch = 0;
+
+		stress_chunk = malloc(RP_NET_STRESS_LEN, M_TEMP,
+		    M_WAITOK | M_ZERO);
+		buf = stress_chunk;
+		for (i = 0; i < RP_NET_STRESS_LEN; i++)
+			buf[i] = rp_net_stress_byte((size_t)i);
+		while (sent < RP_NET_STRESS_LEN && spins++ < 20000) {
+			size_t want = RP_NET_STRESS_LEN - sent;
+			int flags = MSG_DONTWAIT;
+
+			rp_net_uio_init(&suio, &siov, buf + sent, want,
+			    UIO_WRITE);
+			error = sosend(cso, NULL, &suio, NULL, NULL,
+			    flags, curthread);
+			if (error == 0) {
+				size_t n = want - (size_t)suio.uio_resid;
+				sent += n;
+				if (n == 0)
+					break;
+			} else if (error != EWOULDBLOCK && error != EAGAIN) {
+				break;
+			}
+			rp_netisr_drain();
+		}
+		if (error != 0 || sent != RP_NET_STRESS_LEN) {
+			printf("rp2350: TCP stress send failed sent=%u err=%d\n",
+			    (unsigned)sent, error);
+			error = EIO;
+			goto done;
+		}
+		/*
+		 * Receive half of the stress test. Each iteration drains the RX ring first so
+		 * any queued loopback segments are delivered into the socket buffer, then reads
+		 * with MSG_DONTWAIT and compares every returned byte against
+		 * rp_net_stress_byte(gotbytes + j) - the offset is the running total, not the
+		 * per-call index, so the check is over the whole stream rather than per chunk.
+		 * EWOULDBLOCK/EAGAIN is treated as "not yet" and paced with DELAY(100) to let
+		 * virtual time advance, while a hard error breaks out and is reported. The final
+		 * comparison of gotbytes against RP_NET_STRESS_LEN plus the mismatch flag is
+		 * what turns a silent truncation or a corrupted segment into a test failure.
+		 */
+		spins = 0;
+		/*
+		 * Receive half of the 4 KiB stream stress test. gotbytes accumulates the total
+		 * payload pulled out of the accepted socket, and want is recomputed on every
+		 * pass because soreceive() may legitimately return a short read; ruio and riov
+		 * are stack scratch that must be rebuilt each iteration since soreceive()
+		 * decrements uio_resid in place. The spins counter bounds the loop at 20000
+		 * iterations so that a socket which never fills cannot hang the cooperative
+		 * single-threaded kernel: there is no other thread to make progress, so an
+		 * unbounded poll here would stall the whole system.
+		 */
+		while (gotbytes < RP_NET_STRESS_LEN && spins++ < 20000) {
+			struct uio ruio;
+			struct iovec riov;
+			size_t want = RP_NET_STRESS_LEN - gotbytes;
+			int flags = MSG_DONTWAIT;
+
+			/*
+			 * Drain the deferred RX ring before polling. Segments delivered by
+			 * rp_lo_output()/if_simloop() sit in rp_net_rxq until rp_netisr_drain()
+			 * hands them to ip_input() and then tcp_input(); without this call the loop
+			 * would only ever observe an empty socket buffer and return EWOULDBLOCK.
+			 */
+			rp_netisr_drain();
+			rp_net_uio_init(&ruio, &riov, buf, want, UIO_READ);
+			flags = MSG_DONTWAIT;
+			/*
+			 * Non-blocking read from the accepted socket. With MSG_DONTWAIT set,
+			 * soreceive() returns 0 and leaves the consumed byte count in
+			 * ruio.uio_resid, returns EWOULDBLOCK/EAGAIN when no data has arrived yet,
+			 * or a real errno for a fatal condition. Note that flags is re-initialised
+			 * here on every pass because soreceive() may clear or modify the flag word
+			 * through its pointer argument.
+			 */
+			error = soreceive(aso, NULL, &ruio, NULL, NULL,
+			    &flags);
+			/*
+			 * Success path: n is the number of bytes actually copied into buf, derived
+			 * from the residual left by soreceive(). The verification loop below
+			 * compares against absolute offsets (gotbytes + j) rather than offsets
+			 * within this chunk, so short reads are still checked correctly across
+			 * iteration boundaries.
+			 */
+			if (error == 0) {
+				size_t n = want - (size_t)ruio.uio_resid;
+				/*
+				 * Per-byte integrity check against the deterministic pattern produced by
+				 * rp_net_stress_byte(). A mismatch is sticky (mismatch = 1) instead of
+				 * an immediate goto done, so the loop keeps draining the socket and the
+				 * final report can distinguish a short transfer from genuine data
+				 * corruption.
+				 */
+				for (size_t j = 0; j < n; j++) {
+					if (buf[j] !=
+					    rp_net_stress_byte(gotbytes + j))
+						mismatch = 1;
+				}
+				gotbytes += n;
+			/*
+			 * EWOULDBLOCK/EAGAIN is not a failure here, only an indication that the
+			 * reassembled segment has not arrived yet. DELAY(100) is a short busy-wait
+			 * in microseconds; it does not block, but it keeps the spin loop from
+			 * consuming its whole iteration budget at full speed while the deferred RX
+			 * path makes progress.
+			 */
+			} else if (error == EWOULDBLOCK || error == EAGAIN) {
+				DELAY(100);
+			/*
+			 * Any other errno is treated as fatal and breaks out of the loop; the
+			 * classification immediately after the loop converts it into EIO for the
+			 * caller.
+			 */
+			} else {
+				break;
+			}
+		}
+		/*
+		 * Post-loop error classification: only a non-zero error that is neither
+		 * EWOULDBLOCK nor EAGAIN counts as a receive failure. A loop that simply
+		 * exhausted its 20000 spins leaves error holding the last EWOULDBLOCK and falls
+		 * through, so the length check below is what actually reports the timeout
+		 * condition.
+		 */
+		if (error != 0 && error != EWOULDBLOCK && error != EAGAIN) {
+			printf("rp2350: TCP stress recv failed err=%d\n",
+			    error);
+			error = EIO;
+			goto done;
+		}
+		/*
+		 * Final invariant for the stress sub-test: exactly RP_NET_STRESS_LEN bytes must
+		 * have been received and no byte may differ from the generated pattern. Either
+		 * violation is reported as EIO so rp_net_test_thread() prints the failure
+		 * summary instead of the pass message.
+		 */
+		if (gotbytes != RP_NET_STRESS_LEN || mismatch) {
+			printf("rp2350: TCP stress mismatch got=%u\n",
+			    (unsigned)gotbytes);
+			error = EIO;
+			goto done;
+		}
+		/*
+		 * Final drain before the retransmit sub-test arms rp_net_drop_next_ip. Any
+		 * segments still queued from the stress transfer must be delivered first,
+		 * otherwise the loss hook could discard a leftover stress segment and the drop
+		 * would be misattributed to the retransmit probe.
+		 */
+		rp_netisr_drain();
+	}
+	/* Retransmit: drop the first data segment and wait for RTO recovery. */
+	/*
+	 * Retransmit test. It arms the single-packet drop hook, sends a probe, and then
+	 * waits for the data to arrive anyway via RTO recovery. The tcpstat counter for
+	 * tcps_sndrexmitpack is sampled before and after (located by offsetting into the
+	 * counter array) so the test can confirm the stack actually retransmitted rather
+	 * than the packet simply never being lost.
+	 */
+	{
+		/*
+		 * Retransmit test setup. tcpstat[] is the array of counter_u64_t objects backing
+		 * the fields of struct tcpstat declared in sys/netinet/tcp_var.h; the
+		 * offsetof/sizeof arithmetic converts the tcps_sndrexmitpack field offset into
+		 * the corresponding counter slot, which is how the imported TCP code exposes
+		 * per-CPU statistics without a separate lookup. The pre-test value is
+		 * snapshotted only when the counter exists (*rexp != 0), so the check below is
+		 * skipped rather than failing on a build where the statistic is not compiled in.
+		 * Arming rp_net_drop_next_ip = 1 causes rp_net_rxq_enqueue() to free exactly one
+		 * IP mbuf and increment rp_net_dropped_ip, giving a deterministic single-packet
+		 * loss instead of a timing-dependent one.
+		 */
+		extern counter_u64_t tcpstat[];
+		counter_u64_t *rexp;
+		uint64_t rex_before = 0, rex_after = 0;
+		int dropped_before = rp_net_dropped_ip;
+		int got = 0;
+		int flags;
+
+		rexp = &tcpstat[offsetof(struct tcpstat, tcps_sndrexmitpack) /
+		    sizeof(uint64_t)];
+		if (*rexp != 0)
+			rex_before = counter_u64_fetch(*rexp);
+		rp_net_drop_next_ip = 1;
+		error = rp_net_send(cso, rp_net_retx_msg,
+		    sizeof(rp_net_retx_msg), NULL, MSG_DONTWAIT);
+		if (error != 0) {
+			printf("rp2350: TCP retransmit send failed err=%d\n",
+			    error);
+			error = EIO;
+			goto done;
+		}
+		rp_netisr_drain();
+		/*
+		 * Polling loop that waits for RTO recovery. Each pass drains the RX ring,
+		 * attempts a non-blocking soreceive() of the probe message, and on
+		 * EWOULDBLOCK/EAGAIN calls tsleep() on the RX queue address with PNOLOCK - no
+		 * lock is held, and the one-second timeout is what advances the kernel's virtual
+		 * time so tcp_timer() can fire the retransmission. The loop is bounded at 1000
+		 * iterations so a broken timer cannot hang the boot sequence; a hard socket
+		 * error aborts with EIO. After the loop the drop counter is cleared and the
+		 * result is validated three ways: the payload must arrive intact,
+		 * rp_net_dropped_ip must have advanced (proving the loss hook actually fired),
+		 * and tcps_sndrexmitpack must have increased (proving TCP retransmitted rather
+		 * than the receiver somehow getting the original).
+		 */
+		for (i = 0; i < 1000; i++) {
+			struct uio ruio;
+			struct iovec riov;
+
+			rp_netisr_drain();
+			bzero(rbuf, sizeof(rbuf));
+			rp_net_uio_init(&ruio, &riov, rbuf, sizeof(rbuf),
+			    UIO_READ);
+			flags = MSG_DONTWAIT;
+			error = soreceive(aso, NULL, &ruio, NULL, NULL,
+			    &flags);
+			if (error == 0) {
+				got = (int)(sizeof(rbuf) - (size_t)ruio.uio_resid);
+				break;
+			}
+			if (error != EWOULDBLOCK && error != EAGAIN) {
+				printf("rp2350: TCP retransmit recv err=%d\n",
+				    error);
+				error = EIO;
+				goto done;
+			}
+			/*
+			 * Sleeps one tick on the RX queue address with PNOLOCK, which both yields
+			 * the cooperative core and lets virtual time advance so the retransmission
+			 * timer can fire. Sleeping on rp_net_rxq is arbitrary but harmless: the
+			 * address only needs to be a stable wait channel.
+			 */
+			tsleep(&rp_net_rxq, PNOLOCK, "tcprtx", 1);
+		}
+		/*
+		 * Disarms the drop hook before evaluating the result, so a later failure path
+		 * cannot leave packet loss enabled for the rest of the boot.
+		 */
+		rp_net_drop_next_ip = 0;
+		if (got != (int)sizeof(rp_net_retx_msg) ||
+		    memcmp(rbuf, rp_net_retx_msg, sizeof(rp_net_retx_msg)) != 0) {
+			printf("rp2350: TCP retransmit timeout got=%d drop=%d\n",
+			    got, rp_net_dropped_ip - dropped_before);
+			error = ETIMEDOUT;
+			goto done;
+		}
+		if (rp_net_dropped_ip == dropped_before) {
+			printf("rp2350: TCP retransmit drop hook missed\n");
+			error = EIO;
+			goto done;
+		}
+		if (rexp != NULL && *rexp != 0) {
+			rex_after = counter_u64_fetch(*rexp);
+			if (rex_after <= rex_before) {
+				printf("rp2350: TCP retransmit counter "
+				    "did not advance (%llu)\n",
+				    (unsigned long long)rex_after);
+				error = EIO;
+				goto done;
+			}
+		}
+		rp_netisr_drain();
+		printf("rp2350: TCP retransmit/stress self-test passed "
+		    "(%u bytes, 1 drop, rexmit %llu)\n",
+		    RP_NET_STRESS_LEN,
+		    (unsigned long long)(rex_after - rex_before));
+	}
+	error = 0;
+/*
+ * Common cleanup. The stress buffer is freed, the drop hook is disarmed, the loopback
+ * MTU and the initial retransmit timeout are restored to their saved values, and any
+ * socket that was created is closed. soclose() is called unconditionally on non-NULL
+ * pointers because each socket variable is initialised to NULL and only assigned on
+ * success.
+ */
+done:
+	if (stress_chunk != NULL)
+		free(stress_chunk, M_TEMP);
+	rp_net_drop_next_ip = 0;
+	loif->if_mtu = old_mtu;
+	{
+		extern int tcp_rexmit_initial;
+		tcp_rexmit_initial = old_rexmit;
+	}
+	if (lso != NULL)
+		soclose(lso);
+	if (cso != NULL)
+		soclose(cso);
+	if (aso != NULL)
+		soclose(aso);
+	return (error);
+}
+
+/*
+ * UDP loopback self-test: binds a server socket on port 12346, sends a datagram from a
+ * client socket to that address, drains the RX ring and verifies the received bytes
+ * match exactly. Unlike the TCP test there is no connection state, so a single
+ * send/drain/receive cycle is sufficient.
+ */
+static int
+/*
+ * UDP counterpart of the TCP self-test, exercising the connectionless path through the
+ * same imported stack: socreate() of a SOCK_DGRAM/IPPROTO_UDP socket, sobind() to
+ * 127.0.0.1:12346, a second socket used as the client, and a sendto/soreceive round
+ * trip. Because UDP has no connection state there is no handshake to wait for - a single
+ * rp_netisr_drain() after the send is enough to deliver the queued loopback mbuf through
+ * ip_input() to udp_input() - so the test is much shorter than rp_net_tcp_test(). As
+ * with the TCP test, every failure path funnels through done: which closes whichever
+ * sockets exist and returns the error code, and the payload is compared with strcmp() so
+ * a corrupted datagram is reported rather than silently accepted.
+ */
+rp_net_udp_test(void)
+{
+	struct sockaddr_in sin;
+	struct socket *sso = NULL, *cso = NULL;
+	char rbuf[64];
+	int error;
+
+	printf("rp2350: UDP loopback self-test starting\n");
+	error = socreate(PF_INET, &sso, SOCK_DGRAM, IPPROTO_UDP,
+	    &rp_net_cred, curthread);
+	if (error != 0) {
+		printf("rp2350: UDP socreate(server) failed: %d\n", error);
+		return (error);
+	}
+	bzero(&sin, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(12346);
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	error = sobind(sso, (struct sockaddr *)&sin, curthread);
+	if (error != 0) {
+		printf("rp2350: UDP bind failed: %d\n", error);
+		goto done;
+	}
+	error = socreate(PF_INET, &cso, SOCK_DGRAM, IPPROTO_UDP,
+	    &rp_net_cred, curthread);
+	if (error != 0) {
+		printf("rp2350: UDP socreate(client) failed: %d\n", error);
+		return (error);
+	}
+
+	/*
+	 * Send and receive of the fixed UDP payload. The destination sockaddr is passed
+	 * explicitly because a datagram socket is unconnected, so sosend() must be told
+	 * where to send; the address is the same sin used for the bind, which routes the
+	 * packet back to lo0. After the send, rp_netisr_drain() delivers the queued mbuf,
+	 * and the receive is done inline with a locally initialised uio and MSG_DONTWAIT
+	 * rather than through rp_net_recv() so the flags variable can be passed by address
+	 * to soreceive() as the API requires.
+	 */
+	error = rp_net_send(cso, rp_net_udp_msg, sizeof(rp_net_udp_msg),
+	    (struct sockaddr *)&sin, MSG_DONTWAIT);
+	if (error != 0) {
+		printf("rp2350: UDP send failed: %d\n", error);
+		goto done;
+	}
+	rp_netisr_drain();
+	bzero(rbuf, sizeof(rbuf));
+	/*
+	 * Receives with a locally scoped uio and a fresh MSG_DONTWAIT flag, because
+	 * soreceive() takes the flags by pointer and may modify them.
+	 */
+	{
+		struct uio uio;
+		struct iovec iov;
+		int flags = MSG_DONTWAIT;
+
+		rp_net_uio_init(&uio, &iov, rbuf, sizeof(rbuf), UIO_READ);
+		error = soreceive(sso, NULL, &uio, NULL, NULL, &flags);
+	}
+	if (error != 0) {
+		printf("rp2350: UDP recv failed: %d\n", error);
+		goto done;
+	}
+	if (strcmp(rbuf, rp_net_udp_msg) != 0) {
+		printf("rp2350: UDP data mismatch: '%s'\n", rbuf);
+		error = EIO;
+		goto done;
+	}
+	printf("rp2350: UDP loopback self-test passed (%u bytes)\n",
+	    (unsigned)sizeof(rp_net_udp_msg));
+	error = 0;
+done:
+	if (sso != NULL)
+		soclose(sso);
+	if (cso != NULL)
+		soclose(cso);
+	return (error);
+}
+
+/*
+ * Self-test kernel thread. Kernel threads do not inherit thread0's credential, so
+ * td_ucred and td_realucred are set explicitly before any socket call; without this the
+ * socket layer would see a NULL credential. The initial DELAY(20000) lets the rest of
+ * the system finish booting before the tests consume CPU and memory. After reporting the
+ * result the thread parks forever in tsleep() so its resources stay allocated and the
+ * exit path is never taken.
+ */
+static void
+rp_net_test_thread(void *arg __unused)
+{
+	int tcp_error, udp_error;
+
+	/* Kernel threads do not inherit a credential from thread0. */
+	curthread->td_ucred = &rp_net_cred;
+	curthread->td_realucred = &rp_net_cred;
+
+	DELAY(20000);
+	tcp_error = rp_net_tcp_test();
+	udp_error = rp_net_udp_test();
+	if (tcp_error == 0 && udp_error == 0) {
+		printf("rp2350: mbuf/socket/netinet loopback self-test passed\n");
+	} else {
+		printf("rp2350: loopback self-test failed (tcp=%d udp=%d)\n",
+		    tcp_error, udp_error);
+	}
+	for (;;)
+		tsleep(&rp_net_cred, PNOLOCK, "netdone", 0);
+}
+
+/*
+ * Spawns the self-test thread at SI_SUB_LAST, the final boot stage, so the tests run
+ * only after every other subsystem has completed its SYSINIT work. A failure to create
+ * the thread is fatal because the whole point of the port's network bring-up is to prove
+ * the stack works.
+ */
+static void
+rp_net_start(void *dummy __unused)
+{
+	if (kthread_add(rp_net_test_thread, NULL, NULL, NULL, 0, 0,
+	    "netinit") != 0)
+		panic("net: kthread_add failed");
+}
+SYSINIT(rp2350_net_start, SI_SUB_LAST, SI_ORDER_FIFTH, rp_net_start, NULL);

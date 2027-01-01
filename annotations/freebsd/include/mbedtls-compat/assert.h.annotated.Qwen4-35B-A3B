@@ -1,0 +1,36 @@
+/*
+ * Compatibility shim that stands in for the standard C assert.h when mbedTLS sources are
+ * built for the FreeBSD/RP2350 target. The mbedtls-compat include directory is searched
+ * for these third-party sources, so this header shadows the ordinary <assert.h> and
+ * supplies only the one symbol the mbedTLS code actually needs: assert(). The goal is to
+ * let the upstream mbedTLS sources compile unchanged in an environment where the usual
+ * host assertion machinery (printing a diagnostic and calling abort()) is neither
+ * available nor wanted, while keeping the build free of assertion code.
+ */
+/* FreeBSD/RP2350 mbedTLS compat. */
+/*
+ * Include guard. The macro name is _RP2350_ASSERT_H_ rather than something derived from
+ * this file's own path, matching the RP2350 naming used by the other compat headers so
+ * that whichever assert.h a translation unit reaches first wins and any second inclusion
+ * is a no-op instead of a macro redefinition warning.
+ */
+#ifndef _RP2350_ASSERT_H_
+/*
+ * Defines the guard macro introduced above; everything between here and the matching
+ * #endif is seen at most once per translation unit.
+ */
+#define _RP2350_ASSERT_H_
+/*
+ * The entire payload of this header: assert(x) expands to ((void)0). Note what that
+ * means in practice. The argument is not evaluated at all, so any side effects inside x
+ * disappear and the expression is never type-checked, which is why callers must not
+ * place anything essential inside an assert(). The cast to void keeps the expansion a
+ * valid statement expression, so 'assert(x);' compiles to nothing and the compiler may
+ * still warn about variables that become unused as a result. No diagnostic is printed
+ * and no abort() is called, so assertion failures in the mbedTLS code are silently
+ * ignored in this build; the real checks that remain are the ones mbedTLS performs
+ * explicitly through its own error codes.
+ */
+#define assert(x) ((void)0)
+/* Closes the include guard. */
+#endif

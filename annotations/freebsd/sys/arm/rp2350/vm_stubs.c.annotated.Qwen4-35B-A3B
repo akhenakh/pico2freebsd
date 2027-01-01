@@ -1,0 +1,1139 @@
+/*
+ * Memory-management stand-in layer for the RP2350 (Cortex-M33) port. The RP2350 has no
+ * MMU, so there is no page table to walk: this file supplies an identity pmap in which a
+ * kernel virtual address is already its physical address, the kmem(9) contiguous-memory
+ * helpers that UMA's page allocator is built on, and minimal single-CPU implementations
+ * of the counter(9), domainset(9), SMR, taskqueue, eventhandler, preload and sysctl
+ * entry points that the imported FreeBSD VM, UMA and malloc code references but which
+ * are not yet imported. The stubs are deliberately inert: each returns the value that
+ * lets the caller's code path continue without doing real work, and the only genuine
+ * memory bootstrap here is rp2350_vm_init() near the end of the file.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * No-MMU pmap and the small set of kernel services that
+ * the real FreeBSD VM (vm_phys/vm_page), UMA and malloc need but which are
+ * not yet imported (locking/sysctl/SMR/taskqueue).
+ */
+/*
+ * Basic kernel parameters and helper macros: howmany(), round_page() and nitems(), all
+ * used by the contiguous-page allocator and by rp2350_vm_init() below.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel declarations: bzero(), printf() and panic(), the three functions this file
+ * actually calls in its stubs, zeroing path and self-test.
+ */
+#include <sys/systm.h>
+/* errno values, pulled in for the generic kernel headers that follow. */
+#include <sys/errno.h>
+/*
+ * SYSINIT() and the SI_SUB_* ordering constants (SI_SUB_COUNTER, SI_SUB_VM,
+ * SI_SUB_VM_CONF) that place the four initialisers in this file relative to the rest of
+ * the kernel.
+ */
+#include <sys/kernel.h>
+/*
+ * Generic lock primitives, needed by the lock-based types (mutex, rwlock, sx) whose
+ * headers are included below.
+ */
+#include <sys/lock.h>
+/*
+ * malloc()/free() and the M_* flags (M_TEMP, M_WAITOK, M_NOWAIT, M_ZERO) used by
+ * smr_create() and by the UMA self-test, plus malloc2vm_flags() which translates them
+ * into VM_ALLOC_* flags.
+ */
+#include <sys/malloc.h>
+/* Mutex interface, required by the locking headers included below. */
+#include <sys/mutex.h>
+/*
+ * struct pcpu and the PCPU_GET/PCPU_PTR accessors that dereference the pcpup pointer
+ * defined a few lines below.
+ */
+#include <sys/pcpu.h>
+/*
+ * Process and thread structures; struct thread supplies the td_domain field whose
+ * dr_policy member is reset by domainset_zero().
+ */
+#include <sys/proc.h>
+/* Read/write lock interface, part of the lock stack the VM headers depend on. */
+#include <sys/rwlock.h>
+/*
+ * struct sbuf and sbuf_new()/SBUF_FIXEDLEN, used by the sbuf_new_for_sysctl() stub near
+ * the end of the file.
+ */
+#include <sys/sbuf.h>
+/*
+ * Multiprocessor globals (mp_maxid, mp_ncpus, smp_active) declared here as single-CPU
+ * values.
+ */
+#include <sys/smp.h>
+/* Shared exclusive (sx) lock interface, part of the same lock stack. */
+#include <sys/sx.h>
+/*
+ * struct sysctl_oid, sysctl_ctx_list, sysctl_req and SYSCTL_HANDLER_ARGS, the types used
+ * by the sysctl stubs and by the sysctl___vm placeholder nodes.
+ */
+#include <sys/sysctl.h>
+/*
+ * smr_t and smr_seq_t, the Sleepable Mutex/Sequence types whose create/advance/poll
+ * entry points are stubbed below.
+ */
+#include <sys/smr.h>
+/*
+ * cpuset_t and the CPU_ZERO/CPU_SET macros used to describe the single-CPU system in
+ * domainset_init().
+ */
+#include <sys/cpuset.h>
+/*
+ * struct domainset, DOMAINSET_ZERO/SET/COPY and the DOMAINSET_POLICY_* constants that
+ * domainset_init() and domainset_zero() manipulate.
+ */
+#include <sys/domainset.h>
+/* struct timeval, the argument type of the ratecheck() stub. */
+#include <sys/time.h>
+/* struct eventhandler_list and eventhandler_tag, used by the eventhandler(9) stubs. */
+#include <sys/eventhandler.h>
+/*
+ * struct taskqueue, struct task, struct timeout_task and task_fn_t, used by the
+ * taskqueue(9) stubs and by the taskqueue_thread global.
+ */
+#include <sys/taskqueue.h>
+/*
+ * Sleep queue declarations referenced by the VM and UMA code paths that link against
+ * these stubs.
+ */
+#include <sys/sleepqueue.h>
+/*
+ * struct vmmeter, the type of the vm_cnt global that rp2350_vm_init() reports on after
+ * bootstrap.
+ */
+#include <sys/vmmeter.h>
+/*
+ * Fundamental VM types and constants: vm_offset_t, vm_paddr_t, vm_size_t,
+ * VM_PAGE_TO_PHYS and the VM_ALLOC_* flags passed to
+ * vm_page_alloc_noobj_contig_domain().
+ */
+#include <vm/vm.h>
+/*
+ * vm_object interface, needed because vm_page_alloc_noobj_contig_domain() allocates
+ * pages with no backing object.
+ */
+#include <vm/vm_object.h>
+/*
+ * vm_page_t and the page lifecycle calls used here: vm_page_alloc_noobj_contig_domain(),
+ * vm_page_unwire_noq() and vm_page_free().
+ */
+#include <vm/vm_page.h>
+/* Page queue declarations pulled in by the vm_page interface. */
+#include <vm/vm_pagequeue.h>
+/* struct pagerops and MAXPGARGS, which size the pagertab[] array defined below. */
+#include <vm/vm_pager.h>
+/*
+ * phys_avail[], PHYS_TO_VM_PAGE() and struct vm_phys_seg: the physical memory segment
+ * list that rp2350_vm_init() publishes and that kmem_free() walks back to vm_page
+ * structures.
+ */
+#include <vm/vm_phys.h>
+/*
+ * PAGE_SIZE and the other page geometry constants used by howmany(), the kmem_free()
+ * loop and pmap_zero_page().
+ */
+#include <vm/vm_param.h>
+/*
+ * uma_zone_t, uma_zcreate(), uma_zalloc_pcpu()/uma_zfree_pcpu(), UMA_ALIGN_PTR and
+ * UMA_ZONE_PCPU, the whole API used by the per-CPU counter zones.
+ */
+#include <vm/uma.h>
+/*
+ * Internal UMA declarations, including the startup path (uma_startup1) that
+ * rp2350_vm_init() calls once vm_page_startup() has returned.
+ */
+#include <vm/uma_int.h>
+
+/*
+ * Identity-mapping bookkeeping. With no MMU the kernel virtual address space is the
+ * physical one, so virtual_avail and virtual_end only bracket the range of kernel
+ * virtual addresses that the bootstrap has handed out: vm_page_startup() returns the
+ * first free VA and uma_startup1() consumes the range above it.
+ */
+/* No-MMU identity mapping. */
+vm_offset_t virtual_avail;
+vm_offset_t virtual_end;
+/*
+ * The kernel pmap store. Generic VM code reaches the kernel address space through
+ * pmap_get_kernel_pmap()/KERNEL_PMAP, which return a pointer to this object; because the
+ * mapping is identity it carries no page-table root and only has to exist so the generic
+ * code links and runs.
+ */
+struct pmap kernel_pmap_store;
+/*
+ * Per-CPU storage for the single CPU. The PCPU_GET/PCPU_PTR macros in sys/pcpu.h
+ * dereference pcpup, so a one-element array is sufficient for an mp_ncpus == 1 build; a
+ * real SMP port would size this by CPU count and fill the fields during CPU bring-up.
+ */
+struct pcpu __pcpu[1];
+struct pcpu *pcpup = &__pcpu[0];
+/*
+ * MP globals read by generic kernel code (scheduler, interrupt and CPU iteration code)
+ * to decide how many CPUs exist. This port hard-codes one: mp_ncpus = 1, mp_maxid = 0
+ * and smp_active = 0, so any loop over CPUs touches only CPU 0.
+ */
+u_int mp_maxid;
+int mp_ncpus = 1;
+int smp_active;
+/*
+ * The domainset globals that sys/vm/domainset.c normally defines. With one memory domain
+ * every policy object describes domain 0 only, and domainset_init() below fills them in.
+ */
+struct domainset domainset_firsttouch, domainset_interleave;
+struct domainset domainset_fixed[MAXMEMDOM], domainset_prefer[MAXMEMDOM];
+struct domainset domainset_roundrobin;
+/* cpuset of all CPUs in the system; initialised to just CPU 0 by domainset_init(). */
+cpuset_t all_cpus;
+/*
+ * Placeholder sysctl OID nodes. The SYSCTL_* macros in sys/sys/sysctl.h expand to
+ * references to a parent node symbol named after the sysctl path, so defining these two
+ * satisfies the linker for the vm and vm.stats trees without registering any real
+ * handlers.
+ */
+struct sysctl_oid sysctl___vm, sysctl___vm_stats;
+/*
+ * The global taskqueue that taskqueue_thread_enqueue() would dispatch to. Left NULL
+ * because the taskqueue stubs below never enqueue anything.
+ */
+struct taskqueue *taskqueue_thread;
+/*
+ * Pager operation table indexed by pager type (MAXPGARGS entries, see
+ * sys/vm/vm_pager.h). Every entry stays NULL because this port has no swap-backed pager:
+ * all memory comes from SRAM through vm_page.
+ */
+const struct pagerops *pagertab[16];
+/*
+ * The five per-CPU UMA zones the counter(9) stubs allocate from; sys/kern/kern_counter.c
+ * creates the same set for the real counter implementation. They are built at
+ * SI_SUB_COUNTER by rp2350_pcpu_zones_init().
+ */
+uma_zone_t pcpu_zone_4;
+uma_zone_t pcpu_zone_8;
+uma_zone_t pcpu_zone_16;
+uma_zone_t pcpu_zone_32;
+uma_zone_t pcpu_zone_64;
+/*
+ * System-wide VM statistics (struct vmmeter, maintained by sys/vm/vm_meter.c).
+ * rp2350_vm_init() reports vm_cnt.v_page_count after bootstrap and rp_vm_total_pages()
+ * exposes it to the rest of the port.
+ */
+struct vmmeter vm_cnt;
+
+/*
+ * Translate a kernel virtual address to a physical address. On an MMU port this walks
+ * the kernel pmap; here the mapping is identity, so the cast is the entire
+ * implementation. Generic code that needs a vm_paddr_t for a kernel VA (device and
+ * bus_dma code, for example) calls pmap_kextract() and relies on that invariant.
+ */
+vm_paddr_t
+pmap_kextract(vm_offset_t va)
+{
+	return ((vm_paddr_t)va);
+}
+
+/*
+ * Reserve a range of kernel virtual address space and map the physical range [start,
+ * end) into it. With an identity map there is nothing to map, so the function only
+ * advances the caller's *virt cursor by the length of the region and returns the
+ * physical start address as the address to use. prot is deliberately unused: there are
+ * no page permissions to enforce.
+ */
+vm_offset_t
+pmap_map(vm_offset_t *virt, vm_paddr_t start, vm_paddr_t end, int prot)
+{
+	(void)prot;
+	*virt += end - start;
+	return ((vm_offset_t)start);
+}
+
+/*
+ * Hook called when a vm_page is initialised. On MMU ports it primes per-page pmap
+ * bookkeeping; with no page tables there is nothing to do, and the empty body simply
+ * keeps the call sites in sys/vm/vm_page.c valid.
+ */
+void
+pmap_page_init(vm_page_t m __unused)
+{
+}
+
+/*
+ * Sets the memory attribute (caching behaviour) of a page's mapping. Memory attributes
+ * only matter when page tables or explicit cache maintenance exist, so this is a no-op;
+ * the VM_MEMATTR_DEFAULT passed by rp2350_contig_pages() is ignored.
+ */
+void
+pmap_page_set_memattr(vm_page_t m __unused, vm_memattr_t ma __unused)
+{
+}
+
+/*
+ * Zero a page. VM_PAGE_TO_PHYS(m) yields the physical address, which under the identity
+ * map is also the address the CPU dereferences, so a plain bzero() over PAGE_SIZE bytes
+ * is the correct implementation. Callers include the M_ZERO path of malloc and any code
+ * that must not leak stale contents.
+ */
+void
+pmap_zero_page(vm_page_t m)
+{
+	bzero((void *)VM_PAGE_TO_PHYS(m), PAGE_SIZE);
+}
+
+/*
+ * Unmap a range from a pmap. No-op: there is no mapping to remove and the kernel address
+ * space is never torn down on this port.
+ */
+void
+pmap_remove(pmap_t pmap __unused, vm_offset_t sva __unused, vm_offset_t eva __unused)
+{
+}
+
+/*
+ * Wire count pages into a contiguous kernel VA range (qenter) and undo it (qremove).
+ * Both are no-ops because the VA already is the PA and the pages are already where the
+ * caller expects them; the wired state is tracked in the vm_page flags instead.
+ */
+void
+pmap_qenter(vm_offset_t va __unused, vm_page_t *m __unused, int count __unused)
+{
+}
+
+/*
+ * pmap_qremove() is the no-MMU counterpart of the kernel's queue-entry removal helper.
+ * In a pmap-enabled port it would tear down the kernel mappings for count pages starting
+ * at va; here there is no page table to update, so the function is empty and the
+ * caller's bookkeeping is unaffected. Callers such as the vm_page/UMA paths that use
+ * pmap_qenter()/pmap_qremove() pairs still get a valid symbol, which keeps the imported
+ * VM code linkable without an MMU.
+ */
+void
+pmap_qremove(vm_offset_t va __unused, int count __unused)
+{
+}
+
+/*
+ * Kernel-space mapping and unmapping entry points. Under an identity map creating a
+ * mapping is a no-op and removing one is meaningless, so both bodies are empty; code
+ * that would normally map device memory still gets a usable address back from
+ * pmap_map().
+ */
+void
+pmap_kenter(vm_offset_t va __unused, vm_size_t size __unused,
+    vm_paddr_t pa __unused, int prot __unused)
+{
+}
+
+/*
+ * pmap_kremove() would invalidate a kernel-space mapping in a pmap-enabled port. With
+ * the identity no-MMU mapping every physical address is already directly addressable, so
+ * there is nothing to invalidate and the body is empty; the symbol exists only so that
+ * generic kernel code referencing pmap_kremove() links and runs harmlessly.
+ */
+void
+pmap_kremove(vm_offset_t va __unused)
+{
+}
+
+/*
+ * Reports whether a page currently has a kernel mapping. Always false: no page is ever
+ * mapped or unmapped here, so callers that use this to decide whether a page may be
+ * moved or freed always take the 'not mapped' path.
+ */
+bool
+pmap_page_is_mapped(vm_page_t m __unused)
+{
+	return (false);
+}
+
+/*
+ * Whether superpage (large page) support is enabled in this pmap. Always false, so the
+ * generic VM code never attempts superpage promotion or demotion.
+ */
+bool
+pmap_ps_enabled(pmap_t pmap __unused)
+{
+	return (false);
+}
+
+/*
+ * The port's data-abort hook, called from the trap entry path with the exception
+ * syndrome register and access mode. With no MMU no fault can be resolved by mapping
+ * something, so returning 0 reports 'not handled' and leaves the trap handler to treat
+ * the abort as fatal.
+ */
+int
+pmap_fault(pmap_t pmap __unused, vm_offset_t va __unused, uint32_t esr __unused,
+    int mode __unused, bool maperr __unused)
+{
+	return (0);
+}
+
+/*
+ * Early boot hook that would bring up the pmap subsystem. Nothing is required for an
+ * identity map, so the body is empty; making memory usable is entirely
+ * rp2350_vm_init()'s job.
+ */
+void
+pmap_init(void)
+{
+}
+
+/*
+ * Reserves n pages of kernel virtual address space before the VM is up and returns the
+ * reserved VA. Returning 0 means 'nothing reserved', which is correct here because
+ * rp2350_vm_init() takes its starting VA straight from __bss_end rather than from a
+ * preboot reservation.
+ */
+vm_offset_t
+pmap_preboot_reserve_pages(u_int n __unused)
+{
+	return (0);
+}
+
+/*
+ * Late bootstrap hook that would install the initial kernel page tables. Empty for the
+ * identity map.
+ */
+void
+pmap_bootstrap(vm_offset_t va __unused)
+{
+}
+
+/*
+ * Shared implementation behind every kmem_*contig* entry point. It rounds size up to
+ * whole pages with howmany(), then asks vm_page_alloc_noobj_contig_domain() for that
+ * many physically contiguous pages with no vm_object, wired and unconstrained in address
+ * (low 0, high ~0, alignment 1, boundary 0, default memory attribute). malloc2vm_flags()
+ * translates the caller's M_WAITOK/M_NOWAIT/M_ZERO into the matching VM_ALLOC_* flags.
+ * Because the map is identity the function returns the physical address of the first
+ * page cast to a void *, which is exactly the pointer the caller will dereference; NULL
+ * is returned when the size rounds to zero pages or the allocation fails.
+ */
+/* Identity contiguous kernel memory used by UMA page_alloc/contig_alloc. */
+/*
+ * Shared helper behind the kmem_alloc_contig*() stubs: allocate a physically contiguous,
+ * wired run of pages and return it as a kernel virtual address. Because the port runs
+ * without an MMU, the returned pointer is simply the physical address of the first page
+ * (VM_PAGE_TO_PHYS(m)), which is exactly what the identity mapping makes usable. The
+ * page count comes from howmany(size, PAGE_SIZE) so a zero-sized request short-circuits
+ * to NULL rather than asking vm_page_alloc_noobj_contig_domain() for nothing; the
+ * allocation is forced VM_ALLOC_WIRED so the pages can never be paged out or migrated,
+ * and the unbounded low/high arguments (0 to ~(vm_paddr_t)0) mean any physical page
+ * satisfies the request. malloc2vm_flags() translates the M_* flags passed by callers
+ * into VM_ALLOC_* flags. Callers are kmem_malloc_domainset() and
+ * kmem_alloc_contig_domainset() below, which UMA's page_alloc()/contig_alloc() paths use
+ * during bootstrap and for large allocations.
+ */
+static void *
+rp2350_contig_pages(vm_size_t size, int flags, int domain)
+{
+	vm_size_t pages = howmany(size, PAGE_SIZE);
+	vm_page_t m;
+
+	/*
+	 * A zero size means zero pages, which vm_page_alloc_noobj_contig_domain() cannot
+	 * serve; returning NULL keeps the caller's error path in charge rather than passing
+	 * a degenerate count down.
+	 */
+	if (pages == 0)
+		return (NULL);
+	m = vm_page_alloc_noobj_contig_domain(domain,
+	    malloc2vm_flags(flags) | VM_ALLOC_WIRED, pages,
+	    (vm_paddr_t)0, ~(vm_paddr_t)0, 1, 0, VM_MEMATTR_DEFAULT);
+	if (m == NULL)
+		return (NULL);
+	return ((void *)VM_PAGE_TO_PHYS(m));
+}
+
+/*
+ * kmem(9) entry point used by UMA and by drivers that need kernel memory in a particular
+ * memory domain. The domain argument is ignored because there is only one domain; the
+ * request is served from the SRAM pages registered in phys_avail[] by rp2350_vm_init().
+ */
+void *
+kmem_malloc_domainset(struct domainset *ds __unused, vm_size_t size, int flags)
+{
+	return (rp2350_contig_pages(size, flags, 0));
+}
+
+/*
+ * Releases memory obtained from the kmem_*contig* family. The pointer is a physical
+ * address under the identity map, so PHYS_TO_VM_PAGE() recovers the first vm_page and
+ * the loop unwires and frees one page per PAGE_SIZE step. vm_page_unwire_noq() drops the
+ * VM_ALLOC_WIRED state taken by rp2350_contig_pages() without queueing the page, and
+ * vm_page_free() returns it to the free list; the NULL check makes freeing a NULL
+ * pointer harmless.
+ */
+void
+kmem_free(void *addr, vm_size_t size)
+{
+	vm_paddr_t pa = (vm_paddr_t)(uintptr_t)addr;
+	vm_page_t m;
+	vm_size_t i;
+
+	if (addr == NULL)
+		return;
+	m = PHYS_TO_VM_PAGE(pa);
+	/*
+	 * One iteration per page of the returned region. The order matters: the page must be
+	 * unwired before vm_page_free(), otherwise the free list would receive a wired page
+	 * and later allocations would trip the vm_page invariants.
+	 */
+	for (i = 0; i < size; i += PAGE_SIZE, m++) {
+		vm_page_unwire_noq(m);
+		vm_page_free(m);
+	}
+}
+
+/*
+ * Contiguous kmem allocation with explicit domain, physical address range, alignment and
+ * memory attribute. Every constraint except size and flags is ignored: SRAM is small and
+ * there is a single domain, so rp2350_contig_pages() returns whatever wired pages are
+ * available.
+ */
+void *
+kmem_alloc_contig_domainset(struct domainset *ds __unused, vm_size_t size,
+    int flags, vm_paddr_t low __unused, vm_paddr_t high __unused,
+    unsigned long alignment __unused, vm_memattr_t attr __unused)
+{
+	return (rp2350_contig_pages(size, flags, 0));
+}
+
+/*
+ * Thin wrapper forwarding to the domainset variant with a NULL domain set, mirroring the
+ * real kmem(9) layering in which the non-domainset form is the common case.
+ */
+void *
+kmem_alloc_contig(vm_size_t size, int flags, vm_paddr_t low, vm_paddr_t high,
+    unsigned long alignment, vm_memattr_t attr)
+{
+	return (kmem_alloc_contig_domainset(NULL, size, flags, low, high,
+	    alignment, attr));
+}
+
+/*
+ * Frees contiguous kmem. Identical to kmem_free() because the allocation path records
+ * nothing beyond the pages themselves.
+ */
+void
+kmem_free_contig(void *addr, vm_size_t size)
+{
+	kmem_free(addr, size);
+}
+
+/*
+ * Creates the five per-CPU UMA zones (4, 8, 16, 32 and 64 bytes) that the counter(9)
+ * stubs allocate from. UMA_ALIGN_PTR makes each item pointer-aligned and UMA_ZONE_PCPU
+ * marks the zone per-CPU so uma_zalloc_pcpu()/uma_zfree_pcpu() serve memory from the
+ * calling CPU's cache. No ctor or dtor is supplied because the counters are plain
+ * integers zeroed at allocation time. The SYSINIT below places this at
+ * SI_SUB_COUNTER/SI_ORDER_FIRST so the zones exist before any counter user runs.
+ */
+/* Minimal single-CPU counter(9) and pcpu zone setup. */
+/*
+ * SYSINIT constructor that creates the five pcpu-sized UMA zones used by the counter(9)
+ * stubs below. Each zone is created with UMA_ALIGN_PTR and the UMA_ZONE_PCPU flag, which
+ * tells UMA that objects are per-CPU cached and must be allocated through
+ * uma_zalloc_pcpu()/freed through uma_zfree_pcpu() rather than the plain zone API. The
+ * constructors/destructors and init/fini callbacks are all NULL because the counters
+ * only need zeroed storage of a fixed size. Running at SI_SUB_COUNTER/SI_ORDER_FIRST
+ * guarantees the zones exist before any driver code (for example rp_eth_init() in
+ * freebsd/sys/arm/rp2350/ethernet.c or rp_net_init() in freebsd/sys/arm/rp2350/net.c)
+ * calls counter_u64_alloc().
+ */
+static void
+rp2350_pcpu_zones_init(void *dummy __unused)
+{
+	pcpu_zone_4 = uma_zcreate("pcpu-4", 4, NULL, NULL, NULL, NULL,
+	    UMA_ALIGN_PTR, UMA_ZONE_PCPU);
+	pcpu_zone_8 = uma_zcreate("pcpu-8", 8, NULL, NULL, NULL, NULL,
+	    UMA_ALIGN_PTR, UMA_ZONE_PCPU);
+	pcpu_zone_16 = uma_zcreate("pcpu-16", 16, NULL, NULL, NULL, NULL,
+	    UMA_ALIGN_PTR, UMA_ZONE_PCPU);
+	pcpu_zone_32 = uma_zcreate("pcpu-32", 32, NULL, NULL, NULL, NULL,
+	    UMA_ALIGN_PTR, UMA_ZONE_PCPU);
+	pcpu_zone_64 = uma_zcreate("pcpu-64", 64, NULL, NULL, NULL, NULL,
+	    UMA_ALIGN_PTR, UMA_ZONE_PCPU);
+}
+SYSINIT(rp2350_pcpu_zones, SI_SUB_COUNTER, SI_ORDER_FIRST,
+    rp2350_pcpu_zones_init, NULL);
+
+/*
+ * Allocates a 64-bit counter. counter_u64_t is a pointer to a uint64_t, so the whole
+ * counter is the eight-byte item from pcpu_zone_8, and M_ZERO guarantees it starts at
+ * zero as the counter(9) contract requires. Called by the RP2350 network and Ethernet
+ * drivers: rp_net_init() in freebsd/sys/arm/rp2350/net.c and rp_eth_init() in
+ * freebsd/sys/arm/rp2350/ethernet.c.
+ */
+counter_u64_t
+counter_u64_alloc(int flags)
+{
+	return (uma_zalloc_pcpu(pcpu_zone_8, flags | M_ZERO));
+}
+
+/* Returns a counter to its per-CPU zone. */
+void
+counter_u64_free(counter_u64_t c)
+{
+	uma_zfree_pcpu(pcpu_zone_8, c);
+}
+
+/*
+ * Reads the counter with an atomic 64-bit load. On a single-CPU build this is equivalent
+ * to a plain load, but atomic_load_64() keeps the code correct if the port ever becomes
+ * SMP and matches the semantics the rest of the kernel expects from counter(9).
+ */
+uint64_t
+counter_u64_fetch(counter_u64_t c)
+{
+	return (atomic_load_64(c));
+}
+
+/*
+ * Resets the counter to zero with an atomic store, so a concurrent reader never observes
+ * a torn value.
+ */
+void
+counter_u64_zero(counter_u64_t c)
+{
+	atomic_store_64(c, 0);
+}
+
+/*
+ * No-op sysinit/sysuninit hooks. The real counter(9) code uses these to register
+ * per-zone initialisation and teardown; with plain integer counters there is nothing to
+ * set up.
+ */
+void counter_u64_sysinit(void *c __unused) {}
+void counter_u64_sysuninit(void *c __unused) {}
+
+/*
+ * Replaces the real domainset_init() in sys/vm/domainset.c. It describes a one-domain
+ * system: all_cpus is set to CPU 0, vm_ndomains is forced to 1, and all_domains,
+ * vm_min_domains and vm_severe_domains are restricted to domain 0. The loop then fills
+ * in the policy objects the VM allocator uses - firsttouch, interleave, roundrobin and
+ * the per-domain fixed/prefer arrays - all of them describing domain 0. The bound of 1
+ * keeps the MAXMEMDOM-sized arrays consistent with vm_ndomains == 1; indexing
+ * domainset_fixed[] or domainset_prefer[] beyond 0 would read uninitialised entries.
+ */
+void
+domainset_init(void)
+{
+	int i;
+
+	CPU_ZERO(&all_cpus);
+	CPU_SET(0, &all_cpus);
+	vm_ndomains = 1;
+	DOMAINSET_ZERO(&all_domains);
+	DOMAINSET_SET(0, &all_domains);
+	DOMAINSET_COPY(&all_domains, &vm_min_domains);
+	DOMAINSET_COPY(&all_domains, &vm_severe_domains);
+	/*
+	 * The loop runs exactly once because there is one memory domain. It is kept as a
+	 * loop so the initialisation mirrors the structure of the real domainset_init() and
+	 * would extend naturally if more domains were ever described.
+	 */
+	for (i = 0; i < 1; i++) {
+		domainset_firsttouch.ds_mask = all_domains;
+		domainset_firsttouch.ds_policy = DOMAINSET_POLICY_FIRSTTOUCH;
+		domainset_firsttouch.ds_prefer = -1;
+		domainset_firsttouch.ds_cnt = 1;
+		domainset_firsttouch.ds_order[0] = 0;
+		domainset_interleave = domainset_firsttouch;
+		domainset_interleave.ds_policy = DOMAINSET_POLICY_INTERLEAVE;
+		domainset_roundrobin = domainset_firsttouch;
+		domainset_roundrobin.ds_policy = DOMAINSET_POLICY_ROUNDROBIN;
+		domainset_fixed[i] = domainset_roundrobin;
+		domainset_prefer[i] = domainset_roundrobin;
+		domainset_prefer[i].ds_policy = DOMAINSET_POLICY_PREFER;
+		domainset_prefer[i].ds_prefer = i;
+	}
+}
+
+/*
+ * Resets the current thread's memory-domain policy to the default. The real
+ * implementation walks the thread's domain list; here it only points td_domain.dr_policy
+ * at domainset_roundrobin, and only when there is a current thread, which is the state
+ * the VM allocator expects after bootstrap.
+ */
+void
+domainset_zero(void)
+{
+	if (rp2350_curthread != NULL)
+		rp2350_curthread->td_domain.dr_policy = &domainset_roundrobin;
+}
+
+/*
+ * Loader environment stubs. preload_search_by_type(), preload_fetch_addr() and
+ * preload_fetch_size() query the preloaded-object metadata the boot loader passes to the
+ * kernel, and kern_getenv() reads kernel environment variables. The RP2350 build has no
+ * loader environment, so every lookup fails and callers fall back to their built-in
+ * defaults.
+ */
+/*
+ * preload_search_by_type() is the stub for the kernel preload(4) framework, which
+ * locates a loaded module by its declared type. The RP2350 port has no module loader and
+ * no preload environment, so the lookup always fails with NULL; callers that treat NULL
+ * as "module not present" degrade gracefully instead of faulting.
+ */
+/*
+ * preload_search_by_type() is the RP2350 replacement for the linker-set/preload lookup
+ * declared in sys/syslinker.h and normally implemented by the ELF loader support code.
+ * Its contract is to return an opaque pointer to the first preloaded module of the
+ * requested type, or NULL when no such module exists; because this port boots a flat,
+ * fully linked kernel image with no ELF preload modules and no loader environment, the
+ * stub always returns NULL and callers simply see an empty preload set. The function
+ * never fails, never sleeps and has no side effects, which keeps it safe to call from
+ * very early boot paths that consult preloads before the VM and UMA are up. The two
+ * helpers immediately below, preload_fetch_addr() and preload_fetch_size(), are the
+ * matching accessors that would read the address and length of a returned module; they
+ * return NULL and 0 for the same reason, so no code path can accidentally dereference a
+ * bogus module pointer. Note that tunable and environment lookups on this platform are
+ * answered separately by getenv_int() and the rp2350_tunables[] table further down, not
+ * through the preload mechanism.
+ */
+/* Preload/env/tunable helpers: no loader environment on RP2350. */
+void *preload_search_by_type(const char *type __unused) { return (NULL); }
+/*
+ * preload_fetch_addr() would return the load address of a preloaded module's text. With
+ * no preload environment there are no modules, so the stub always returns NULL and
+ * callers must handle the absent-module case.
+ */
+char *preload_fetch_addr(void *mod __unused) { return (NULL); }
+/*
+ * preload_fetch_size() would return the size in bytes of a preloaded module. It always
+ * returns 0 here, matching the NULL result of preload_fetch_addr() so that any size
+ * computation based on it stays consistent.
+ */
+size_t preload_fetch_size(void *mod __unused) { return (0); }
+/*
+ * kern_getenv() is the kernel-side getenv() used by code that reads tunables from the
+ * loader environment. There is no environment on this platform, so it always returns
+ * NULL; the real tunable values for this port come from the rp2350_tunables[] table
+ * consulted by getenv_int() below.
+ */
+char *kern_getenv(const char *name __unused) { return (NULL); }
+/*
+ * Built-in tunable table. getenv_int() is the hook the network stack uses to fetch
+ * integer tunables; since there is no environment or loader metadata to read, the values
+ * are hard-coded here to keep the socket, reassembly, TCB, syncache and hostcache hash
+ * tables small enough for the RP2350's SRAM budget.
+ */
+/* Built-in tunables sized for the RP2350's small SRAM budget. */
+static const struct {
+	const char *name;
+	int value;
+} rp2350_tunables[] = {
+	{ "kern.ipc.maxsockets", 32 },
+	{ "net.inet.ip.reass_hashsize", 16 },
+	{ "net.inet.tcp.tcbhashsize", 32 },
+	{ "net.inet.tcp.syncache.hashsize", 16 },
+	{ "net.inet.tcp.syncache.bucketlimit", 2 },
+	{ "net.inet.tcp.syncache.cachelimit", 32 },
+	{ "net.inet.tcp.hostcache.hashsize", 16 },
+	{ "net.inet.tcp.hostcache.bucketlimit", 2 },
+	{ "net.inet.tcp.hostcache.cachelimit", 32 },
+};
+/*
+ * Linear search of rp2350_tunables[] for name. Returns 1 and stores the value in *data
+ * when data is non-NULL, or 0 when the name is unknown so the caller keeps its
+ * compile-time default. strcmp() is used rather than a hash because the table holds only
+ * a handful of entries.
+ */
+int
+getenv_int(const char *name, int *data)
+{
+	size_t i;
+
+	for (i = 0; i < nitems(rp2350_tunables); i++) {
+		if (strcmp(name, rp2350_tunables[i].name) == 0) {
+			if (data != NULL)
+				*data = rp2350_tunables[i].value;
+			return (1);
+		}
+	}
+	return (0);
+}
+/*
+ * Releases a string returned by a getenv-style lookup. Nothing is ever allocated here,
+ * so it is a no-op.
+ */
+void freeenv(char *env __unused) {}
+/*
+ * Converts a decimal string to a long long, used by tunable parsing code. Returning 0
+ * means every environment-sourced tunable falls back to its default.
+ */
+long long strtoq(const char *nptr __unused, char **endptr __unused, int base __unused) { return (0); }
+/*
+ * Stub for removing a dynamically created sysctl node. Returning 0 (success) keeps
+ * callers that ignore the result happy; no nodes are ever created because
+ * sysctl_add_oid() below returns NULL.
+ */
+int sysctl_remove_oid(struct sysctl_oid *oidp __unused, int del, int recurse __unused) { return (0); }
+/*
+ * Creates an SMR (Sleepable Mutex/Sequence) object. The real implementation in
+ * sys/kern/kern_smr.c builds a full SMR with a wait channel and per-CPU sequence
+ * tracking; this stub only allocates and zeroes a struct smr so the returned pointer is
+ * valid and the smr_advance()/smr_poll() stubs below can be satisfied. M_WAITOK|M_ZERO
+ * allows the allocator to block and yields a zeroed object, and M_TEMP is the right type
+ * because the object is never freed.
+ */
+smr_t
+smr_create(const char *name __unused, int limit __unused, int flags __unused)
+{
+	return (malloc(sizeof(struct smr), M_TEMP, M_WAITOK | M_ZERO));
+}
+
+/*
+ * Kernel virtual address allocator stubs. kva_alloc() returns 0, meaning no VA range was
+ * reserved, and kva_free() does nothing; code that needs a temporary kernel mapping
+ * cannot rely on these on this port.
+ */
+vm_offset_t kva_alloc(vm_size_t size __unused) { return (0); }
+void kva_free(vm_offset_t va __unused, vm_size_t size __unused) {}
+/*
+ * Rate-limiting helper. The real implementation records the current time in *last and
+ * returns 1 when at least *min has elapsed; this stub always returns 0, so every
+ * rate-limited message or event is suppressed.
+ */
+int ratecheck(struct timeval *last __unused, const struct timeval *min __unused) { return (0); }
+/*
+ * Eventhandler(9) stubs. Registration returns NULL, a valid eventhandler_tag meaning 'no
+ * handler installed', so eventhandler invocation walks an empty list and subsystems that
+ * publish events keep working with no listeners. find_list() and create_list() likewise
+ * report that no list exists.
+ */
+eventhandler_tag eventhandler_register(struct eventhandler_list *list __unused,
+    const char *name __unused, void *func __unused, void *arg __unused,
+    int priority __unused) { return (NULL); }
+/*
+ * eventhandler_deregister() removes a handler from an eventhandler_list. Since
+ * eventhandler_register() here always returns NULL and no lists exist, deregistration is
+ * a no-op; the stub exists so that subsystems which conditionally register and
+ * unregister event handlers still link and behave as if no handlers were ever installed.
+ */
+void eventhandler_deregister(struct eventhandler_list *list __unused,
+    eventhandler_tag tag __unused) {}
+/*
+ * eventhandler_find_list() looks up an existing eventhandler_list by name. It always
+ * returns NULL, so callers that use it to decide whether to create a list will always
+ * take the create path, which is itself stubbed below.
+ */
+struct eventhandler_list *eventhandler_find_list(const char *name __unused) { return (NULL); }
+/*
+ * eventhandler_create_list() creates a named eventhandler_list. Returning NULL means no
+ * list is ever created, so any code that registers handlers against it silently does
+ * nothing; this is deliberate for a port with no event-driven subsystems that require
+ * notification.
+ */
+struct eventhandler_list *eventhandler_create_list(const char *name __unused) { return (NULL); }
+/*
+ * Taskqueue(9) stubs. _timeout_task_init() would link a timeout_task into a taskqueue
+ * and the enqueue functions would schedule work on taskqueue_thread; with no taskqueue
+ * infrastructure the work is dropped and 0 (success) is returned so callers do not see
+ * an error.
+ */
+void _timeout_task_init(struct taskqueue *queue __unused,
+    struct timeout_task *tt __unused, int priority __unused,
+    task_fn_t func __unused, void *context __unused) {}
+/*
+ * taskqueue_enqueue() would queue a task on a taskqueue for later execution by a
+ * taskqueue thread. There is no taskqueue thread on this port (taskqueue_thread is a
+ * NULL global), so the stub returns 0 to indicate success while dropping the task;
+ * callers therefore believe the work was accepted. This is safe only for code paths
+ * where deferred work is optional.
+ */
+int taskqueue_enqueue(struct taskqueue *queue __unused, struct task *task __unused) { return (0); }
+/*
+ * taskqueue_enqueue_timeout() would schedule a timeout_task to run after a number of
+ * ticks. Like taskqueue_enqueue() it is a no-op returning 0, so timers registered
+ * through it never fire; subsystems that depend on deferred timeout work must not be
+ * enabled in this configuration.
+ */
+int taskqueue_enqueue_timeout(struct taskqueue *queue __unused,
+    struct timeout_task *tt __unused, int ticks __unused) { return (0); }
+/*
+ * Dynamic sysctl stubs. sysctl_add_oid() returns NULL instead of a struct sysctl_oid *,
+ * so code that stores the result never registers a node; the sysctl_handle_* helpers all
+ * return 0, which the sysctl framework treats as 'handled successfully' while producing
+ * no output.
+ */
+struct sysctl_oid *sysctl_add_oid(struct sysctl_ctx_list *clist __unused,
+    struct sysctl_oid_list *parent __unused, int nbr __unused,
+    const char *name __unused, int kind __unused, void *arg1 __unused,
+    intmax_t arg2 __unused, int (*handler)(SYSCTL_HANDLER_ARGS) __unused,
+    const char *fmt __unused, const char *descr __unused,
+    const char *label __unused) { return (NULL); }
+/*
+ * sysctl_handle_16() is the sysctl(9) handler for 16-bit values. The real implementation
+ * in sys/kern/kern_sysctl.c marshals the value between the sysctl_req buffer and the
+ * variable named by arg1; this stub returns 0 without touching the request, so reads and
+ * writes of 16-bit sysctls silently succeed with no effect.
+ */
+int sysctl_handle_16(SYSCTL_HANDLER_ARGS) { return (0); }
+/*
+ * sysctl_handle_32() is the sysctl(9) handler for 32-bit values. It returns 0 without
+ * reading or writing the sysctl_req, which keeps the sysctl tree functional at the API
+ * level while making the actual values inert.
+ */
+int sysctl_handle_32(SYSCTL_HANDLER_ARGS) { return (0); }
+/*
+ * sysctl_handle_64() is the sysctl(9) handler for 64-bit values, used by SYSCTL_QUAD
+ * entries. As with the narrower handlers it returns 0 and leaves the request buffer
+ * untouched, so 64-bit sysctls neither report nor accept data.
+ */
+int sysctl_handle_64(SYSCTL_HANDLER_ARGS) { return (0); }
+/*
+ * sysctl_handle_counter_u64() is the sysctl(9) handler for counter(9) values exported
+ * with SYSCTL_COUNTER_U64. It returns 0 without formatting the counter into the request
+ * buffer, so counter sysctls appear to succeed but expose no data; the underlying
+ * counter storage still works through counter_u64_fetch() above.
+ */
+int sysctl_handle_counter_u64(SYSCTL_HANDLER_ARGS) { return (0); }
+
+/*
+ * Wakes the page daemon for a memory domain. There is no page daemon and no swapping on
+ * this port, so the wakeup is dropped and VM code that calls it after freeing pages
+ * simply continues.
+ */
+void
+pagedaemon_wakeup(int domain __unused)
+{
+}
+
+/*
+ * Initialises the global SMR state. Nothing is required because no code can actually be
+ * inside an SMR read-side critical section on this build.
+ */
+void
+smr_init(void)
+{
+}
+
+/*
+ * Advances the SMR sequence and returns the new value. Always returning 0 keeps the
+ * sequence consistent with smr_poll(), which always reports success, so no writer ever
+ * has to wait for readers to drain.
+ */
+smr_seq_t
+smr_advance(smr_t smr __unused)
+{
+	return (0);
+}
+
+/*
+ * Checks whether the SMR sequence has drained. Always true means the write side always
+ * believes all readers are finished, which is only safe because the read side is not
+ * used for real protection here.
+ */
+bool
+smr_poll(smr_t smr __unused, smr_seq_t goal __unused, bool wait __unused)
+{
+	return (true);
+}
+
+/*
+ * Long-valued sysctl handler stub; the (void) casts silence unused-parameter warnings
+ * for the SYSCTL_HANDLER_ARGS fields (oidp, arg1, arg2, req).
+ */
+int sysctl_handle_long(SYSCTL_HANDLER_ARGS) { (void)oidp; (void)arg1; (void)arg2; (void)req; return (0); }
+/*
+ * Stubs out the sysctl old-buffer wiring a handler uses to read the previous value;
+ * returning 0 means no buffer was wired.
+ */
+int sysctl_wire_old_buffer(struct sysctl_req *req __unused, size_t len __unused) { return (0); }
+/*
+ * Creates a fixed-length sbuf for building sysctl output. It ignores the sysctl_req and
+ * delegates to sbuf_new() with SBUF_FIXEDLEN, so the caller's buffer is used directly
+ * and sbuf_finish() writes into it.
+ */
+struct sbuf *
+sbuf_new_for_sysctl(struct sbuf *s, char *buf __unused, int length,
+    struct sysctl_req *req __unused)
+{ sbuf_new(s, buf, length, SBUF_FIXEDLEN); return (s); }
+
+/*
+ * Extern declarations for the real FreeBSD VM and UMA bootstrap entry points this port
+ * links against, plus the port's own helpers. vm_phys_early_startup(), vm_page_startup()
+ * and uma_startup1() are the imported sys/vm and sys/mm/uma bootstrap path.
+ * domainset_init(), domainset_zero() and explicit_bzero() are redeclared here even
+ * though they are defined earlier in this same file, so rp2350_vm_init() can call them
+ * without a prototype warning.
+ */
+/* Real VM bootstrap: call the imported FreeBSD VM/UMA init path. */
+extern void vm_phys_early_startup(void);
+extern vm_offset_t vm_page_startup(vm_offset_t);
+extern void uma_startup1(vm_offset_t);
+extern void domainset_init(void);
+extern void domainset_zero(void);
+extern void vm_set_page_size(void);
+extern void explicit_bzero(void *, size_t);
+extern struct vm_phys_seg vm_phys_segs[];
+extern int vm_phys_nsegs;
+
+/*
+ * Overwrites a buffer with zeros so that code referencing explicit_bzero() links. The
+ * hardened version in the real tree exists to stop the compiler from eliding the clear
+ * of sensitive data; a plain bzero() call is sufficient for the small uses in this port.
+ */
+void
+explicit_bzero(void *d, size_t n)
+{
+	bzero(d, n);
+}
+
+/*
+ * The real memory bootstrap, registered as a SYSINIT at SI_SUB_VM/SI_ORDER_FIRST so it
+ * runs before SI_SUB_KMEM and SI_SUB_VM_CONF initialisers (including the UMA self-test
+ * below) that allocate memory. It publishes the SRAM free for the VM as a phys_avail[]
+ * segment, then runs the imported bootstrap in order: domainset_init() to describe the
+ * single domain, vm_set_page_size(), vm_page_startup() to build the vm_page array and
+ * return the first free kernel VA, domainset_zero() to reset the thread policy, and
+ * uma_startup1() to bring up UMA and the kernel zone. virtual_avail records where UMA
+ * started and virtual_end is fixed at the top of the usable SRAM window.
+ */
+static void
+rp2350_vm_init(void *dummy __unused)
+{
+	/*
+	 * __bss_end is the linker-provided symbol marking the end of the BSS section;
+	 * everything above it is occupied by the running kernel image and must not be handed
+	 * to the VM.
+	 */
+	extern char __bss_end[];
+	vm_paddr_t start;
+	/*
+	 * The 16 KiB stack size is recorded but never used - the (void) cast later in the
+	 * block discards it. The kernel stack is established by the port's startup code
+	 * before the VM exists, so the VM must not be told to manage that region.
+	 */
+	u_int stack = 0x4000;
+
+	/* Free all SRAM above the kernel image and the 16 KiB stack. */
+	/*
+	 * round_page() aligns the first free physical address up to a page boundary so
+	 * vm_page_startup() can build one vm_page per whole page and never describe a
+	 * partial page.
+	 */
+	start = round_page((vm_paddr_t)(uintptr_t)__bss_end);
+	phys_avail[0] = start;
+	/*
+	 * 0x20078000 is the top of the SRAM this build gives to the VM; the remainder is
+	 * reserved for flat userland and therefore must not appear in phys_avail[].
+	 * phys_avail[] is a list of (start, end) pairs, so the zero in phys_avail[2]
+	 * terminates the list.
+	 */
+	phys_avail[1] = 0x20078000; /* reserve 0x20078000+ for flat userland */
+	(void)stack;
+	phys_avail[2] = 0;
+	phys_avail[3] = 0;
+
+	domainset_init();
+	vm_set_page_size();
+	/*
+	 * vm_page_startup() walks phys_avail[], allocates the vm_page array and the
+	 * page-queue structures over the segment, and returns the first kernel virtual
+	 * address that is free for UMA to use.
+	 */
+	virtual_avail = vm_page_startup((vm_offset_t)start);
+	domainset_zero();
+	/*
+	 * uma_startup1() initialises the UMA slab allocator and creates the kernel zone over
+	 * the VA range returned above; from this point malloc() and uma_zalloc() work.
+	 */
+	uma_startup1(virtual_avail);
+	virtual_end = 0x2007f000;
+
+	/*
+	 * Reports the page count recorded in the vmmeter by the VM bootstrap. This is the
+	 * figure the rest of the port uses to size its own allocations and to report memory
+	 * state.
+	 */
+	printf("rp2350: VM: %u pages; UMA ready\n", vm_cnt.v_page_count);
+}
+SYSINIT(rp2350_vm, SI_SUB_VM, SI_ORDER_FIRST, rp2350_vm_init, NULL);
+
+/*
+ * Tunable registration hook invoked by the tunable fetch macros. With the built-in table
+ * above there is nothing to fetch from an environment, so the hook is empty.
+ */
+void
+tunable_int_init(const void *arg __unused)
+{
+}
+
+
+/*
+ * Total number of pages the VM knows about, taken from vm_cnt.v_page_count. Used by port
+ * diagnostics and by code that sizes buffers from available memory.
+ */
+uint32_t
+rp_vm_total_pages(void)
+{
+	return ((uint32_t)vm_cnt.v_page_count);
+}
+
+/*
+ * Free pages in memory domain 0, read straight from vm_dom[0].vmd_free_count (struct
+ * vm_domain, declared in sys/vm/vm_domain.h). Valid only after rp2350_vm_init() has run,
+ * since vm_dom[] is populated by the VM bootstrap.
+ */
+uint32_t
+rp_vm_free_pages(void)
+{
+	return ((uint32_t)vm_dom[0].vmd_free_count);
+}
+
+/*
+ * Post-bootstrap sanity check registered at SI_SUB_VM_CONF, after UMA is up. It
+ * allocates a 256-byte M_ZERO buffer and a 64-byte buffer, panics if either is NULL
+ * (M_WAITOK should not fail, so a NULL here means the allocator is broken), verifies
+ * that M_ZERO really zeroed the first buffer, writes a known pattern into both, re-reads
+ * the first to catch corruption caused by the second allocation, then frees both and
+ * reports success. Every failure panics rather than continuing, because a broken
+ * allocator makes every later subsystem unreliable.
+ */
+static void
+rp2350_vm_selftest(void *dummy __unused)
+{
+	u_char *a, *b;
+	int i;
+
+	a = malloc(256, M_TEMP, M_WAITOK | M_ZERO);
+	b = malloc(64, M_TEMP, M_WAITOK);
+	if (a == NULL || b == NULL)
+		panic("VM: malloc failed");
+	/*
+	 * The first loop checks the M_ZERO guarantee byte by byte before overwriting the
+	 * buffer; a mismatch means the allocator handed out memory that was not cleared,
+	 * which would leak whatever previously occupied those pages.
+	 */
+	for (i = 0; i < 256; i++) {
+		if (a[i] != 0)
+			panic("VM: M_ZERO not honoured at %d", i);
+		a[i] = (u_char)(i ^ 0x5a);
+	}
+	for (i = 0; i < 64; i++)
+		b[i] = (u_char)i;
+	/*
+	 * The final loop re-reads buffer a after buffer b has been written, which is the
+	 * part that actually exercises the allocator: an off-by-one or a bad free-list link
+	 * in the 64-byte allocation would show up here as corruption in the 256-byte one.
+	 */
+	for (i = 0; i < 256; i++) {
+		if (a[i] != (u_char)(i ^ 0x5a))
+			panic("VM: malloc buffer corrupted at %d", i);
+	}
+	free(a, M_TEMP);
+	free(b, M_TEMP);
+	printf("rp2350: UMA malloc/free self-test passed\n");
+}
+SYSINIT(rp2350_vm_selftest, SI_SUB_VM_CONF, SI_ORDER_ANY,
+    rp2350_vm_selftest, NULL);

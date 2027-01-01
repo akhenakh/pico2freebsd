@@ -64,10 +64,12 @@
     <div class="file-path"><code>freebsd/include/authorized_key.h</code></div>
   </div>
   <div class="file-stats">
-    <span class="badge annotated">Port header</span>
+    <span class="badge port">Port header</span>
+     <span class="badge annotated">Annotated</span>
     <span class="pill">C header</span>
     <span class="pill">7 lines</span>
     <span class="pill">635 B</span>
+     <span class="pill">Qwen4-35B-A3B</span>
   </div>
 </header>
 
@@ -78,8 +80,85 @@
 </div>
 
 
-<div class="code-panel code-panel-single" id="view-source" data-view="source">
+<div class="tabs" role="tablist" aria-label="File views">
+  <button class="tab active" type="button" data-tab="annotated" role="tab" aria-selected="true">Side by side</button>
+  <button class="tab" type="button" data-tab="source" role="tab" aria-selected="false">Source</button>
+  <button class="tab" type="button" data-tab="commented" role="tab" aria-selected="false">Commented code</button>
+</div>
+<div class="code-panel" id="view-annotated" data-view="annotated" role="tabpanel">
+  <div class="annotation-note">
+    <span><strong>AI-assisted annotations</strong> — generated with the local <code>Qwen4-35B-A3B</code> model through the <code>freebsd-src-comment</code> annotator, aligned to the original source by line diff. Switch tabs for plain source or the full commented copy.</span>
+    <a class="btn btn-small" href="#source">Plain source view</a>
+  </div>
+  <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
+      <div class="diff-row" id="S1">
+        <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* SPDX-License-Identifier: BSD-2-Clause */</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S2">
+        <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Demo authorized key for SSH public-key authentication tests. */</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row has-annotation" id="S3">
+        <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef PICO2BSD_AUTHORIZED_KEY_H</span></code></pre></div>
+        <div class="diff-ann"><p>SPDX license identifier for this header. The BSD-2-Clause tag is what the project&#x27;s<br>
+license-scan tooling reads to classify the file, so it must stay on the first line and<br>
+must not be replaced by a full license text.</p>
+<p>Purpose of this header: it carries a single, fixed authorized_keys entry used by the<br>
+SSH public-key authentication tests in this tree. The key is a demo credential baked<br>
+into the image so the test harness has a known public key to install in an<br>
+authorized_keys file and to authenticate against; it is not a secret (public keys are<br>
+meant to be distributed) but it is also not a key anyone should deploy.</p>
+<p>Include guard opening. The guard name is PICO2BSD_AUTHORIZED_KEY_H rather than<br>
+something derived from the file name, so it is scoped to this demo project&#x27;s namespace<br>
+and cannot collide with a system header of a similar name.</p></div>
+      </div>
+      <div class="diff-row has-annotation" id="S4">
+        <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO2BSD_AUTHORIZED_KEY_H</span></code></pre></div>
+        <div class="diff-ann"><p>Defines the guard macro. Because the payload below is a static object definition<br>
+rather than a declaration, the guard also matters for correctness of the<br>
+one-copy-per-translation-unit expectation: without it a second inclusion would<br>
+redeclare ssh_authorized_key_line in the same translation unit.</p></div>
+      </div>
+      <div class="diff-row has-annotation" id="S5">
+        <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="k">static</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="n">ssh_authorized_key_line</span><span class="p">[</span><span class="p">]</span><span class="w"> </span><span class="o">=</span></code></pre></div>
+        <div class="diff-ann"><p>The payload: a single authorized_keys record stored as a NUL-terminated C string. Its<br>
+layout is the standard authorized_keys grammar - key type (ssh-rsa), a space, the<br>
+base64 blob of the SSH wire-format public key (algorithm name, exponent, modulus), a<br>
+space, then the free-form comment field, here the literal text demo-authorized which<br>
+is what ssh-keygen would show as the key&#x27;s identity. The trailing newline is part of<br>
+the data on purpose: authorized_keys is parsed line by line, so a consumer that<br>
+appends this string to a file gets a well-formed record without having to add a<br>
+separator. Note that this is a static definition inside a header, so every translation<br>
+unit that includes it gets its own internal-linkage copy, and a TU that includes it<br>
+without referencing the symbol can trigger an unused-const-variable diagnostic.</p></div>
+      </div>
+      <div class="diff-row" id="S6">
+        <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="s">&quot;</span><span class="s">ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC1ryd3NsKNFK+gNKm90VsRbq7WPUayZb0lpGh+0pPqQwqwf2op+HZBQv30XbujfmesfYGtmjJsmUn988vafUXPjj2V9quf98SeYeNM39n4Q5hdp2zhAvM/qlGjcK+aWPp5FAjPtHqLLHOUJP/nshmbKg2Imf9WM/d+b3y0qnugkHZicbXWzXfiBq3vEgSUdwiwYLmZqnIc6c0ybb38uujFnuDpgj2xgJKXZDeUwgMmMUb5VCD+Wr0aqbNUclFv9wcITu9yO3ZT/BR8/mBwf2EmLzaRKUEFhTvwmzvLjoAu34GXvoZt8b4vf0NFlfhgCUu8JWCB1tUtTVf6Jm34tJ6J demo-authorized</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row has-annotation" id="S7">
+        <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-ann"><p>Closes the include guard.</p></div>
+      </div>
+  </div>
+</div>
+<div class="code-panel" id="view-source" data-view="source" role="tabpanel" hidden>
 <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/* SPDX-License-Identifier: BSD-2-Clause */</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cm">/* Demo authorized key for SSH public-key authentication tests. */</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cp">#</span><span class="cp">ifndef PICO2BSD_AUTHORIZED_KEY_H</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cp">#</span><span class="cp">define PICO2BSD_AUTHORIZED_KEY_H</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="k">static</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="n">ssh_authorized_key_line</span><span class="p">[</span><span class="p">]</span><span class="w"> </span><span class="o">=</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="w">	</span><span class="s">&quot;</span><span class="s">ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC1ryd3NsKNFK+gNKm90VsRbq7WPUayZb0lpGh+0pPqQwqwf2op+HZBQv30XbujfmesfYGtmjJsmUn988vafUXPjj2V9quf98SeYeNM39n4Q5hdp2zhAvM/qlGjcK+aWPp5FAjPtHqLLHOUJP/nshmbKg2Imf9WM/d+b3y0qnugkHZicbXWzXfiBq3vEgSUdwiwYLmZqnIc6c0ybb38uujFnuDpgj2xgJKXZDeUwgMmMUb5VCD+Wr0aqbNUclFv9wcITu9yO3ZT/BR8/mBwf2EmLzaRKUEFhTvwmzvLjoAu34GXvoZt8b4vf0NFlfhgCUu8JWCB1tUtTVf6Jm34tJ6J demo-authorized</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">;</span></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cp">#</span><span class="cp">endif</span></span></code></pre>
+</div>
+<div class="code-panel" id="view-commented" data-view="commented" role="tabpanel" hidden>
+  <div class="annotation-note">
+    <span><strong>Commented code</strong> — the full annotated copy with comments inserted. Original code is preserved.</span>
+    <button class="btn btn-small js-show-source" type="button">Plain source view</button>
+  </div>
+<pre class="chroma code-block"><code><span class="sl" id="A1"><a class="line-link" href="#A1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/*</span></span><span class="sl" id="A2"><a class="line-link" href="#A2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cm"> * SPDX license identifier for this header. The BSD-2-Clause tag is what the project&#x27;s</span></span><span class="sl" id="A3"><a class="line-link" href="#A3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cm"> * license-scan tooling reads to classify the file, so it must stay on the first line and</span></span><span class="sl" id="A4"><a class="line-link" href="#A4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cm"> * must not be replaced by a full license text.</span></span><span class="sl" id="A5"><a class="line-link" href="#A5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="cm"> */</span></span><span class="sl" id="A6"><a class="line-link" href="#A6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="cm">/* SPDX-License-Identifier: BSD-2-Clause */</span></span><span class="sl" id="A7"><a class="line-link" href="#A7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cm">/*</span></span><span class="sl" id="A8"><a class="line-link" href="#A8" aria-label="Link to line 8" title="Link to line 8">8</a><span class="cm"> * Purpose of this header: it carries a single, fixed authorized_keys entry used by the</span></span><span class="sl" id="A9"><a class="line-link" href="#A9" aria-label="Link to line 9" title="Link to line 9">9</a><span class="cm"> * SSH public-key authentication tests in this tree. The key is a demo credential baked</span></span><span class="sl" id="A10"><a class="line-link" href="#A10" aria-label="Link to line 10" title="Link to line 10">10</a><span class="cm"> * into the image so the test harness has a known public key to install in an</span></span><span class="sl" id="A11"><a class="line-link" href="#A11" aria-label="Link to line 11" title="Link to line 11">11</a><span class="cm"> * authorized_keys file and to authenticate against; it is not a secret (public keys are</span></span><span class="sl" id="A12"><a class="line-link" href="#A12" aria-label="Link to line 12" title="Link to line 12">12</a><span class="cm"> * meant to be distributed) but it is also not a key anyone should deploy.</span></span><span class="sl" id="A13"><a class="line-link" href="#A13" aria-label="Link to line 13" title="Link to line 13">13</a><span class="cm"> */</span></span><span class="sl" id="A14"><a class="line-link" href="#A14" aria-label="Link to line 14" title="Link to line 14">14</a><span class="cm">/* Demo authorized key for SSH public-key authentication tests. */</span></span><span class="sl" id="A15"><a class="line-link" href="#A15" aria-label="Link to line 15" title="Link to line 15">15</a><span class="cm">/*</span></span><span class="sl" id="A16"><a class="line-link" href="#A16" aria-label="Link to line 16" title="Link to line 16">16</a><span class="cm"> * Include guard opening. The guard name is PICO2BSD_AUTHORIZED_KEY_H rather than</span></span><span class="sl" id="A17"><a class="line-link" href="#A17" aria-label="Link to line 17" title="Link to line 17">17</a><span class="cm"> * something derived from the file name, so it is scoped to this demo project&#x27;s namespace</span></span><span class="sl" id="A18"><a class="line-link" href="#A18" aria-label="Link to line 18" title="Link to line 18">18</a><span class="cm"> * and cannot collide with a system header of a similar name.</span></span><span class="sl" id="A19"><a class="line-link" href="#A19" aria-label="Link to line 19" title="Link to line 19">19</a><span class="cm"> */</span></span><span class="sl" id="A20"><a class="line-link" href="#A20" aria-label="Link to line 20" title="Link to line 20">20</a><span class="cp">#</span><span class="cp">ifndef PICO2BSD_AUTHORIZED_KEY_H</span></span><span class="sl" id="A21"><a class="line-link" href="#A21" aria-label="Link to line 21" title="Link to line 21">21</a><span class="cm">/*</span></span><span class="sl" id="A22"><a class="line-link" href="#A22" aria-label="Link to line 22" title="Link to line 22">22</a><span class="cm"> * Defines the guard macro. Because the payload below is a static object definition</span></span><span class="sl" id="A23"><a class="line-link" href="#A23" aria-label="Link to line 23" title="Link to line 23">23</a><span class="cm"> * rather than a declaration, the guard also matters for correctness of the</span></span><span class="sl" id="A24"><a class="line-link" href="#A24" aria-label="Link to line 24" title="Link to line 24">24</a><span class="cm"> * one-copy-per-translation-unit expectation: without it a second inclusion would</span></span><span class="sl" id="A25"><a class="line-link" href="#A25" aria-label="Link to line 25" title="Link to line 25">25</a><span class="cm"> * redeclare ssh_authorized_key_line in the same translation unit.</span></span><span class="sl" id="A26"><a class="line-link" href="#A26" aria-label="Link to line 26" title="Link to line 26">26</a><span class="cm"> */</span></span><span class="sl" id="A27"><a class="line-link" href="#A27" aria-label="Link to line 27" title="Link to line 27">27</a><span class="cp">#</span><span class="cp">define PICO2BSD_AUTHORIZED_KEY_H</span></span><span class="sl" id="A28"><a class="line-link" href="#A28" aria-label="Link to line 28" title="Link to line 28">28</a><span class="cm">/*</span></span><span class="sl" id="A29"><a class="line-link" href="#A29" aria-label="Link to line 29" title="Link to line 29">29</a><span class="cm"> * The payload: a single authorized_keys record stored as a NUL-terminated C string. Its</span></span><span class="sl" id="A30"><a class="line-link" href="#A30" aria-label="Link to line 30" title="Link to line 30">30</a><span class="cm"> * layout is the standard authorized_keys grammar - key type (ssh-rsa), a space, the</span></span><span class="sl" id="A31"><a class="line-link" href="#A31" aria-label="Link to line 31" title="Link to line 31">31</a><span class="cm"> * base64 blob of the SSH wire-format public key (algorithm name, exponent, modulus), a</span></span><span class="sl" id="A32"><a class="line-link" href="#A32" aria-label="Link to line 32" title="Link to line 32">32</a><span class="cm"> * space, then the free-form comment field, here the literal text demo-authorized which</span></span><span class="sl" id="A33"><a class="line-link" href="#A33" aria-label="Link to line 33" title="Link to line 33">33</a><span class="cm"> * is what ssh-keygen would show as the key&#x27;s identity. The trailing newline is part of</span></span><span class="sl" id="A34"><a class="line-link" href="#A34" aria-label="Link to line 34" title="Link to line 34">34</a><span class="cm"> * the data on purpose: authorized_keys is parsed line by line, so a consumer that</span></span><span class="sl" id="A35"><a class="line-link" href="#A35" aria-label="Link to line 35" title="Link to line 35">35</a><span class="cm"> * appends this string to a file gets a well-formed record without having to add a</span></span><span class="sl" id="A36"><a class="line-link" href="#A36" aria-label="Link to line 36" title="Link to line 36">36</a><span class="cm"> * separator. Note that this is a static definition inside a header, so every translation</span></span><span class="sl" id="A37"><a class="line-link" href="#A37" aria-label="Link to line 37" title="Link to line 37">37</a><span class="cm"> * unit that includes it gets its own internal-linkage copy, and a TU that includes it</span></span><span class="sl" id="A38"><a class="line-link" href="#A38" aria-label="Link to line 38" title="Link to line 38">38</a><span class="cm"> * without referencing the symbol can trigger an unused-const-variable diagnostic.</span></span><span class="sl" id="A39"><a class="line-link" href="#A39" aria-label="Link to line 39" title="Link to line 39">39</a><span class="cm"> */</span></span><span class="sl" id="A40"><a class="line-link" href="#A40" aria-label="Link to line 40" title="Link to line 40">40</a><span class="k">static</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="n">ssh_authorized_key_line</span><span class="p">[</span><span class="p">]</span><span class="w"> </span><span class="o">=</span></span><span class="sl" id="A41"><a class="line-link" href="#A41" aria-label="Link to line 41" title="Link to line 41">41</a><span class="w">	</span><span class="s">&quot;</span><span class="s">ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC1ryd3NsKNFK+gNKm90VsRbq7WPUayZb0lpGh+0pPqQwqwf2op+HZBQv30XbujfmesfYGtmjJsmUn988vafUXPjj2V9quf98SeYeNM39n4Q5hdp2zhAvM/qlGjcK+aWPp5FAjPtHqLLHOUJP/nshmbKg2Imf9WM/d+b3y0qnugkHZicbXWzXfiBq3vEgSUdwiwYLmZqnIc6c0ybb38uujFnuDpgj2xgJKXZDeUwgMmMUb5VCD+Wr0aqbNUclFv9wcITu9yO3ZT/BR8/mBwf2EmLzaRKUEFhTvwmzvLjoAu34GXvoZt8b4vf0NFlfhgCUu8JWCB1tUtTVf6Jm34tJ6J demo-authorized</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">;</span></span><span class="sl" id="A42"><a class="line-link" href="#A42" aria-label="Link to line 42" title="Link to line 42">42</a><span class="cm">/* Closes the include guard. */</span></span><span class="sl" id="A43"><a class="line-link" href="#A43" aria-label="Link to line 43" title="Link to line 43">43</a><span class="cp">#</span><span class="cp">endif</span></span></code></pre>
 </div>
 <p class="muted page-note">Port-specific/changed code only · unmodified upstream FreeBSD 15.2 sources are linked externally to <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
 

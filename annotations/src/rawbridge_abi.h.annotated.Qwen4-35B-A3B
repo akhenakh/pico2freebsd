@@ -1,0 +1,222 @@
+/*
+ * Contract header for the raw Ethernet bridge between the two cores of the Pico
+ * platform: Pico SDK core 1 runs the CYW43439 Wi-Fi driver, and the FreeBSD kernel on
+ * core 0 runs the network stack. Everything the two independently compiled images must
+ * agree on -- field offsets, field widths, ring geometry and the magic sentinel -- is
+ * declared here, so a change on one side shows up as a compile error or an obvious
+ * mismatch rather than silent corruption. The single rb_shared object lives in core 1
+ * SRAM and both sides reach it through the same link-time address, which the FreeBSD
+ * side recovers from the Pico ELF symbol table; there is no runtime discovery, mailbox
+ * or address negotiation.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Shared-memory raw Ethernet bridge ABI between Pico SDK core 1 (CYW43439
+ * Wi-Fi driver) and the FreeBSD kernel on core 0.  The global rb_shared
+ * instance lives in core 1 SRAM; both sides address it by its link-time
+ * address extracted from the Pico ELF.
+ */
+/*
+ * Include guard. The same header is pulled into both the firmware build and the kernel
+ * build; the guard only prevents double definition inside one translation unit and does
+ * nothing to keep the two builds in sync -- that is the job of the fixed constants and
+ * the explicit padding below.
+ */
+#ifndef PICO2BSD_RAWBRIDGE_ABI_H
+/*
+ * Include guard for this ABI header, named PICO2BSD_RAWBRIDGE_ABI_H. The header is
+ * included by both sides of the raw bridge - the FreeBSD kernel side and the Pico SDK
+ * core 1 firmware - so the guard must be a plain unique macro rather than #pragma once,
+ * because the two toolchains link the same layout independently and only the textual
+ * layout of struct rb_shared has to agree. Nothing in the header depends on being
+ * included once: the macros and struct definitions are idempotent, but redefinition
+ * would still warn, so the guard keeps multiple inclusion (for example via a driver
+ * header that is itself pulled in from several places) harmless.
+ */
+#define PICO2BSD_RAWBRIDGE_ABI_H
+
+/*
+ * Supplies the fixed-width uint8_t, uint32_t and int32_t types used for every field in
+ * this header. It is the only include: the file has to be usable from a freestanding
+ * Pico SDK build as well as from the kernel, so it cannot depend on sys/types.h or any
+ * kernel header, and fixed-width types are mandatory because the byte layout itself is
+ * the ABI.
+ */
+#include <stdint.h>
+
+/*
+ * Maximum number of payload bytes carried in one ring slot. 1536 leaves headroom over
+ * the 1500-byte Ethernet MTU so a full frame plus its link header fits without
+ * fragmentation. The value is baked into struct rb_slot and therefore fixes the stride
+ * of every slot in both rings: if the two images disagree, one side computes a different
+ * address for slot 1 onwards and the ring corrupts itself.
+ */
+#define RB_FRAME_MAX	1536
+/*
+ * Number of slots per ring. Four is a power of two, which keeps index wrap cheap (a mask
+ * instead of a divide) and keeps the shared region small -- each ring is about 4 * (4 +
+ * 1536) = 6160 bytes, so both rings together consume roughly 12 KB of the core 1 SRAM
+ * budget. A depth of four lets a few frames be in flight while the other core is busy,
+ * which is the reason for queueing at all instead of a single hand-off slot.
+ */
+#define RB_RING_SLOTS	4
+/*
+ * Sentinel written into rb_shared.magic by the initialising side and checked by the
+ * other side before any ring is touched. The value packs the ASCII characters P, 2, B, R
+ * into a 32-bit word. Testing it first is what distinguishes a genuinely initialised
+ * bridge from zeroed or stale SRAM, where head and tail would both read as 0 and look
+ * like an empty but perfectly valid ring.
+ */
+#define RB_MAGIC	0x50324252u	/* "P2BR" */
+
+/*
+ * One queue element: a length word followed by the frame bytes. The struct is
+ * deliberately neither packed nor attributed, so its size is 4 + RB_FRAME_MAX with the
+ * natural alignment of uint32_t; both toolchains compute the same size because no member
+ * requires more than 4-byte alignment.
+ */
+struct rb_slot {
+	/*
+	 * Number of valid bytes in data[], written by the producer and read by the consumer.
+	 * The volatile qualifier forces a real load or store on every access instead of
+	 * letting the compiler keep the value in a register, which is what makes the
+	 * publish-then-consume handshake observable at all. Note that volatile alone does
+	 * not order the writes to data[] before the write to len; supplying that barrier is
+	 * the responsibility of the code on each side, and this header intentionally
+	 * provides none.
+	 */
+	volatile uint32_t len;
+	/*
+	 * The frame payload, sized for the worst case so that every slot has an identical
+	 * stride. It is not volatile because the array is only read after the consumer has
+	 * observed a published len; the ordering, not the type qualifier, is what makes the
+	 * read safe.
+	 */
+	uint8_t data[RB_FRAME_MAX];
+};
+
+/*
+ * A single-producer, single-consumer ring. Each side is the producer of exactly one of
+ * the two rings in struct rb_shared and the consumer of the other, so for any given ring
+ * one core writes only tail while the other writes only head. That ownership is what
+ * removes the need for locks or atomic read-modify-write: no word in the ring is ever
+ * written by both cores.
+ */
+struct rb_ring {
+	/*
+	 * Consumer index: the slot the consuming core will read next. It is advanced only by
+	 * the consumer, so the producer can load it without racing a writer and use the gap
+	 * between head and tail to decide whether the ring is full.
+	 */
+	volatile uint32_t head;	/* consumer index */
+	/*
+	 * Producer index: the slot the producing core will fill next, advanced only by that
+	 * core. Keeping head and tail as separate words rather than one combined index is
+	 * what lets each side test fullness and emptiness with a single load of a word it
+	 * does not own.
+	 */
+	volatile uint32_t tail;	/* producer index */
+	/*
+	 * The slot array. The header does not state whether head and tail are masked down to
+	 * RB_RING_SLOTS or allowed to run up to 2^32 and wrap; either convention works
+	 * provided both images use the same one, and in both cases the slot address is the
+	 * index taken modulo the slot count.
+	 */
+	struct rb_slot slots[RB_RING_SLOTS];
+};
+
+/*
+ * The complete shared control block: a status and counter header, the Wi-Fi bring-up
+ * results, the flash parking handshake, the peer MAC address and SSID, and finally the
+ * two data rings. Field order matters because the layout is the ABI -- the FreeBSD side
+ * reads these offsets out of the Pico ELF while the firmware writes them -- so the
+ * explicit pad fields below exist to make the offsets identical under both compilers
+ * instead of relying on implicit padding. Nothing here is atomic and there is no lock;
+ * consistency comes from the single-producer/single-consumer ring design plus the magic
+ * and ready handshake at the front.
+ */
+struct rb_shared {
+	/*
+	 * Must hold RB_MAGIC once the block is live. A consumer that reads any other value
+	 * should treat the whole region as uninitialised rather than interpreting the
+	 * remaining fields.
+	 */
+	volatile uint32_t magic;
+	/*
+	 * Set by the initialising side once it has finished populating the rest of the
+	 * block; the other side polls it before using the rings. It is the second half of
+	 * the startup handshake, following magic.
+	 */
+	volatile uint32_t ready;
+	/*
+	 * Non-zero while the wireless link is considered up. The kernel side uses it to
+	 * raise or lower its interface carrier, so a change here becomes visible to the
+	 * network stack without any interrupt or ioctl.
+	 */
+	volatile uint32_t link_up;
+	/*
+	 * tx_dropped and rx_dropped count frames discarded by the producing side, typically
+	 * because the ring was full when a frame arrived; tx_frames and rx_frames count
+	 * frames handed over successfully. All four are plain volatile counters incremented
+	 * only by their owning core, so they are diagnostic rather than authoritative --
+	 * useful for spotting a ring that is chronically overrunning, not for accounting.
+	 */
+	volatile uint32_t tx_dropped;
+	volatile uint32_t rx_dropped;
+	volatile uint32_t tx_frames;
+	volatile uint32_t rx_frames;
+	/*
+	 * Return codes from the Wi-Fi bring-up sequence: wifi_init_rc for driver and
+	 * interface initialisation, wifi_join_rc for the access point join, both signed
+	 * int32_t so a negative value can carry an error code, plus wifi_status as the
+	 * current state. These are how core 0 learns what core 1's Wi-Fi task did, since
+	 * there is no other channel between the cores; reading them is a poll, not an event
+	 * notification.
+	 */
+	volatile int32_t wifi_init_rc;
+	volatile int32_t wifi_join_rc;
+	volatile int32_t wifi_status;
+	/*
+	 * The flash parking handshake: flash_req is raised by the requesting side and
+	 * flash_ack is raised in reply. Two independent words are used instead of one shared
+	 * flag so that neither side ever has to read-modify-write a word the other side also
+	 * writes.
+	 */
+	volatile uint32_t flash_req;
+	volatile uint32_t flash_ack;
+	/*
+	 * The peer's Ethernet address and SSID, with explicit padding: mac[6] plus pad0[2]
+	 * places ssid on a 4-byte boundary, and pad1[3] brings the following rb_ring back to
+	 * 4-byte alignment. Writing the padding out rather than letting the compiler insert
+	 * it keeps the offsets stable across toolchains and states the intent in the source.
+	 */
+	uint8_t mac[6];
+	uint8_t pad0[2];
+	char ssid[33];
+	uint8_t pad1[3];
+	/*
+	 * Frames travelling from the FreeBSD kernel on core 0 to the Wi-Fi driver on core 1:
+	 * core 0 is the producer and writes tail, core 1 is the consumer and writes head.
+	 */
+	struct rb_ring tx;	/* core 0 -> core 1 frames */
+	/*
+	 * The reverse direction, from the Wi-Fi driver on core 1 back to the kernel on core
+	 * 0. Because each core produces into one ring and consumes from the other, no word
+	 * anywhere in this structure is written by both cores.
+	 */
+	struct rb_ring rx;	/* core 1 -> core 0 frames */
+};
+
+/*
+ * The one and only instance of the block, declared extern here and defined by whichever
+ * image owns the memory -- per the file header, core 1 SRAM. The declaration carries no
+ * section or visibility attribute, so placement is decided entirely by the defining
+ * side's linker script, and the FreeBSD side must be given that same address rather than
+ * computing one. Any code touching rb_shared is therefore reading or writing memory
+ * owned by the other core, and the volatile qualifiers above are the only thing
+ * preventing the compiler from optimising such accesses away.
+ */
+extern struct rb_shared rb_shared;
+
+#endif

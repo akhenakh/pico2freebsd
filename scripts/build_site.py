@@ -8,9 +8,11 @@ by scripts/build_wasm_dist.sh and are left untouched by this script.
 """
 from __future__ import annotations
 
+import difflib
 import html
 import json
 import os
+import re
 import shutil
 import sys
 import urllib.parse
@@ -34,7 +36,9 @@ from pygments.token import STANDARD_TYPES
 ROOT = Path(__file__).resolve().parent.parent
 SITE_DIR = ROOT / "scripts" / "site"
 ASSETS_DIR = SITE_DIR / "assets"
+ANNOTATIONS_DIR = ROOT / "annotations"
 DIST = Path(os.environ.get("DIST_DIR", ROOT / "dist")).resolve()
+ANNOTATION_VERSION_PREF = "Qwen4-35B-A3B"
 UPSTREAM_BASE = "https://akhenakh.github.io/freebsd-commented"
 UPSTREAM_HOME = UPSTREAM_BASE + "/"
 TRACE_LOG = SITE_DIR / "boot-trace.log"
@@ -71,6 +75,7 @@ FREEDBSD_TOP_SCRIPTS = [
 ]
 SCRIPT_FILES = [
     "scripts/build_site.py",
+    "scripts/annotate_pico2bsd.sh",
     "scripts/build_uf2.sh",
     "scripts/build_wasm_dist.sh",
     "scripts/fetch_freebsd.sh",
@@ -467,8 +472,8 @@ def token_class(ttype) -> str:
     return ""
 
 
-def highlight_lines(source: str, path: str) -> list[str]:
-    """Return one highlighted HTML fragment per source line."""
+def highlight_line_fragments(source: str, path: str) -> list[str]:
+    """Return highlighted inner HTML for each source line."""
     lexer = lexer_for(path, source)
     lines: list[list[tuple[str, str]]] = [[]]
     try:
@@ -489,7 +494,7 @@ def highlight_lines(source: str, path: str) -> list[str]:
     if len(lines) < expected:
         lines.extend([[] for _ in range(expected - len(lines))])
     out = []
-    for num, parts in enumerate(lines, 1):
+    for parts in lines:
         inner = ""
         for cls, text in parts:
             t = html.escape(text)
@@ -497,11 +502,309 @@ def highlight_lines(source: str, path: str) -> list[str]:
                 inner += f'<span class="{cls}">{t}</span>'
             else:
                 inner += t
+        out.append(inner)
+    return out
+
+
+def highlight_lines(source: str, path: str, prefix: str = "L") -> list[str]:
+    """Return one highlighted HTML line span per source line."""
+    inner_lines = highlight_line_fragments(source, path)
+    out = []
+    for num, inner in enumerate(inner_lines, 1):
         out.append(
-            f'<span class="sl" id="L{num}"><a class="line-link" href="#L{num}" '
+            f'<span class="sl" id="{prefix}{num}"><a class="line-link" href="#{prefix}{num}" '
             f'aria-label="Link to line {num}" title="Link to line {num}">{num}</a>{inner}</span>'
         )
     return out
+
+
+# ---- Annotation sidecar alignment (same conventions as freebsd-src-comment) ----
+
+def _split_lines(s: str) -> list[str]:
+    if not s:
+        return []
+    lines = s.split("\n")
+    if lines and lines[-1] == "":
+        lines = lines[:-1]
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
+def _clean_block_comment(raw: str) -> str:
+    out = []
+    for line in raw.split("\n"):
+        s = line.strip()
+        if s.startswith("*"):
+            s = s[1:]
+            if s.startswith(" "):
+                s = s[1:]
+        out.append(s.rstrip(" \t"))
+    while out and not out[0].strip():
+        out.pop(0)
+    while out and not out[-1].strip():
+        out.pop()
+    return "\n".join(out)
+
+
+def _parse_code_lines(lines: list[str]) -> tuple[list[dict], list[str]]:
+    """Split C-like source into code lines and comment blocks."""
+    infos = [{"code": [], "comments": []} for _ in lines]
+    in_block = False
+    block_start = -1
+    block_closer = "*/"
+    block_text: list[str] = []
+    for li, raw in enumerate(lines):
+        if in_block:
+            block_text.append("\n")
+        code: list[str] = []
+        i = 0
+        while i < len(raw):
+            if in_block:
+                if raw.startswith(block_closer, i):
+                    in_block = False
+                    txt = _clean_block_comment("".join(block_text))
+                    if txt and block_start >= 0:
+                        infos[block_start]["comments"].append(txt)
+                    block_text = []
+                    block_start = -1
+                    i += len(block_closer)
+                    continue
+                block_text.append(raw[i])
+                i += 1
+                continue
+            c = raw[i]
+            if c in "\"'":
+                quote = c
+                code.append(c)
+                i += 1
+                while i < len(raw):
+                    code.append(raw[i])
+                    if raw[i] == "\\" and i + 1 < len(raw):
+                        i += 1
+                        code.append(raw[i])
+                        i += 1
+                        continue
+                    if raw[i] == quote:
+                        i += 1
+                        break
+                    i += 1
+                continue
+            if raw.startswith("//", i):
+                txt = raw[i + 2 :].strip()
+                if txt:
+                    infos[li]["comments"].append(txt)
+                break
+            if raw.startswith("/*", i):
+                in_block = True
+                block_start = li
+                block_closer = "*/"
+                block_text = []
+                i += 2
+                continue
+            code.append(c)
+            i += 1
+        infos[li]["code"] = "".join(code)
+
+    pending: list[str] = []
+    code_lines: list[dict] = []
+    for li, info in enumerate(infos):
+        code = info["code"].strip()
+        if code:
+            comments = pending + info["comments"]
+            pending = []
+            code_lines.append({"raw": li, "code": code, "comments": comments})
+        else:
+            pending.extend(info["comments"])
+    return code_lines, pending
+
+
+def _subtract_comments(all_comments: list[str], existing: list[str]) -> list[str]:
+    counts: dict[str, int] = {}
+    for c in existing:
+        counts[c] = counts.get(c, 0) + 1
+    out = []
+    for c in all_comments:
+        if counts.get(c, 0) > 0:
+            counts[c] -= 1
+            continue
+        out.append(c)
+    return out
+
+
+def align_annotations(original: str, annotated: str) -> dict[int, list[str]]:
+    """Return comments added by the annotated copy keyed by 0-based raw line."""
+    orig_lines = _split_lines(original)
+    ann_lines = _split_lines(annotated)
+    out: dict[int, list[str]] = {}
+    orig_code, orig_trailing = _parse_code_lines(orig_lines)
+    ann_code, ann_trailing = _parse_code_lines(ann_lines)
+
+    def add_to(orig_code_idx: int, comments: list[str]) -> None:
+        if not comments:
+            return
+        key = len(orig_lines)
+        if 0 <= orig_code_idx < len(orig_code):
+            key = orig_code[orig_code_idx]["raw"]
+        out.setdefault(key, []).extend(comments)
+
+    if orig_code or ann_code:
+        sm = difflib.SequenceMatcher(
+            None,
+            [c["code"] for c in orig_code],
+            [c["code"] for c in ann_code],
+            autojunk=False,
+        )
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                for k in range(i2 - i1):
+                    added = _subtract_comments(
+                        ann_code[j1 + k]["comments"], orig_code[i1 + k]["comments"]
+                    )
+                    add_to(i1 + k, added)
+            elif tag == "insert":
+                added = []
+                for cl in ann_code[j1:j2]:
+                    added.extend(cl["comments"])
+                add_to(i1, added)
+            elif tag == "replace":
+                ob = orig_code[i1:i2]
+                ab = ann_code[j1:j2]
+                n = min(len(ob), len(ab))
+                for k in range(n):
+                    added = _subtract_comments(ab[k]["comments"], ob[k]["comments"])
+                    add_to(i1 + k, added)
+                if len(ab) > n:
+                    orig_comments = []
+                    for cl in ob:
+                        orig_comments.extend(cl["comments"])
+                    extra = []
+                    for cl in ab[n:]:
+                        extra.extend(cl["comments"])
+                    add_to(i1, _subtract_comments(extra, orig_comments))
+    added = _subtract_comments(ann_trailing, orig_trailing)
+    if added:
+        out.setdefault(len(orig_lines), []).extend(added)
+    return out
+
+
+def annotation_versions_for(rel_path: str) -> list[tuple[str, Path]]:
+    """Find sidecars for a port source path under annotations/."""
+    directory = ANNOTATIONS_DIR / Path(rel_path).parent
+    base = Path(rel_path).name
+    out: list[tuple[str, Path]] = []
+    if not directory.is_dir():
+        return out
+    prefix = base + ".annotated."
+    legacy = base + ".annotated"
+    for p in sorted(directory.iterdir()):
+        if not p.is_file():
+            continue
+        if p.name == legacy:
+            out.append(("default", p))
+        elif p.name.startswith(prefix):
+            version = p.name[len(prefix) :]
+            if version:
+                out.append((version, p))
+    out.sort(key=lambda item: (item[0] == "default", item[0]))
+    return out
+
+
+def load_annotations(files: list[dict]) -> int:
+    count = 0
+    for f in files:
+        versions = annotation_versions_for(f["path"])
+        f["annotation_versions"] = versions
+        f["has_annotation"] = False
+        if not versions:
+            continue
+        chosen = next((v for v in versions if v[0] == ANNOTATION_VERSION_PREF), versions[0])
+        try:
+            ann_text = chosen[1].read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        f["annotation_version"] = chosen[0]
+        f["annotation_text"] = ann_text
+        f["annotation_comments"] = align_annotations(f["text"], ann_text)
+        f["has_annotation"] = True
+        count += 1
+    return count
+
+
+_UPSTREAM_PATH_RE = re.compile(r"(?<![\w./-])(sys/[A-Za-z0-9_./-]+\.(?:c|h|S))(?::(\d+))?")
+_LOCAL_PATH_RE_CACHE: dict[tuple[str, ...], re.Pattern | None] = {}
+
+
+def _local_path_re(port_paths: tuple[str, ...]) -> re.Pattern | None:
+    if port_paths in _LOCAL_PATH_RE_CACHE:
+        return _LOCAL_PATH_RE_CACHE[port_paths]
+    local_paths = sorted(port_paths, key=len, reverse=True)
+    if local_paths:
+        pat = re.compile(
+            r"(?<![\w./-])("
+            + "|".join(re.escape(p) for p in local_paths)
+            + r")(?![\w./-])"
+        )
+    else:
+        pat = None
+    _LOCAL_PATH_RE_CACHE[port_paths] = pat
+    return pat
+
+
+def _linkify_annotation_text(text: str, root: str, port_paths: tuple[str, ...]) -> str:
+    """Escape annotation prose and turn port/upstream source paths into links."""
+    local_re = _local_path_re(port_paths)
+    parts: list[str] = []
+    pos = 0
+    while pos < len(text):
+        next_match = None
+        next_kind = ""
+        if local_re is not None:
+            m = local_re.search(text, pos)
+            if m:
+                next_match = m
+                next_kind = "local"
+        m = _UPSTREAM_PATH_RE.search(text, pos)
+        if m and (next_match is None or m.start() < next_match.start()):
+            next_match = m
+            next_kind = "upstream"
+        if next_match is None:
+            parts.append(html.escape(text[pos:]))
+            break
+        if next_match.start() > pos:
+            parts.append(html.escape(text[pos : next_match.start()]))
+        if next_kind == "local":
+            path = next_match.group(1)
+            href = root + local_file_rel(path)
+            parts.append(
+                f'<a class="ref file-ref" href="{href}">{html.escape(path)}</a>'
+            )
+        else:
+            path = next_match.group(1)
+            line = int(next_match.group(2)) if next_match.group(2) else 0
+            href = upstream_file_url(path, line)
+            label = next_match.group(0)
+            parts.append(
+                f'<a class="ref file-ref" href="{href}" target="_blank" rel="noopener">{html.escape(label)}</a>'
+            )
+        pos = next_match.end()
+    return "".join(parts)
+
+
+def render_annotation_html(
+    comments: list[str], root: str, port_paths: tuple[str, ...]
+) -> str:
+    text = "\n\n".join(c.strip() for c in comments if c.strip())
+    if not text:
+        return ""
+    paras = re.split(r"\n\s*\n", text)
+    out = []
+    for para in paras:
+        para = para.strip()
+        if not para:
+            continue
+        rendered = _linkify_annotation_text(para, root, port_paths)
+        rendered = rendered.replace("\n", "<br>\n")
+        out.append(f"<p>{rendered}</p>")
+    return "\n".join(out)
 
 
 def base_common(root: str, title: str, active: str) -> dict:
@@ -613,6 +916,7 @@ def render_help(home: dict) -> str:
     <strong>On this page</strong>
     <a href="#scope">Scope: port code only</a>
     <a href="#map">Source map</a>
+    <a href="#ai">AI annotations</a>
     <a href="#boot">Follow the boot sequence</a>
     <a href="#demo">Web Demo</a>
     <a href="#search">Search, anchors &amp; theme</a>
@@ -621,7 +925,7 @@ def render_help(home: dict) -> str:
   <div class="help-content">
     <section id="scope" class="help-section help-why">
       <h2>Scope: port-specific code only</h2>
-      <p>This viewer contains only the code that is new or changed for Pico2BSD: the RP2350 Cortex-M33 port layer, port headers and userland, the two patches applied to upstream FreeBSD 15.2, the core-1 CYW43439 raw bridge, board definitions, and the build/test tooling.</p>
+      <p>This viewer contains only the code that is new or changed for Pico2BSD: the RP2350 Cortex-M33 port layer, port headers and userland, the two patches applied to upstream FreeBSD 15.2, the core-1 CYW43439 raw bridge, board definitions, and the build/test tooling. The C, header and assembly code is annotated with educational comments generated by the local <code>Qwen4-35B-A3B</code> model using the same <code>freebsd-src-comment</code> annotator as the upstream browser.</p>
       <p>Unmodified FreeBSD kernel files are <strong>not copied here</strong>. Whenever a port file relates to upstream code, or a boot-trace line comes from upstream FreeBSD, the link opens the annotated upstream browser at <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">akhenakh.github.io/freebsd-commented ↗</a>. The two upstream files touched by <code>freebsd/patches/</code> are linked both from the patch page and from the upstream site.</p>
       <p>This is an experimental / teaching port. It is not a supported FreeBSD architecture and is not suitable for production. Expected limitations are listed in <code>freebsd/README.md</code>.</p>
     </section>
@@ -636,6 +940,11 @@ def render_help(home: dict) -> str:
         <li><strong>Userland</strong> (<code>freebsd/userland/</code>) — flat FreeBSD-ABI Thumb test program, <code>/bin/hello</code> ELF32 payload, syscall stubs and linker script.</li>
         <li><strong>Build &amp; tooling</strong> — <code>build.sh</code>, <code>run.sh</code>, <code>CMakeLists.txt</code>, <code>Taskfile.yml</code>, <code>freebsd/*.sh</code>, <code>merge_image.py</code>, <code>scripts/*</code> including the rp2350sim patch.</li>
       </ul>
+    </section>
+
+    <section id="ai" class="help-section">
+      <h2>AI annotations</h2>
+      <p>Annotated files carry an <span class="badge annotated">Annotated</span> badge and open on the <strong>Side by side</strong> tab: the real Pygments-highlighted source on the left, with the explanations aligned to the exact original line on the right by diffing comment-stripped code lines. The <strong>Source</strong> tab shows the unmodified source and the <strong>Commented code</strong> tab shows the complete annotated copy with the comments inserted. Sidecars live under <code>annotations/</code> as <code>&lt;file&gt;.annotated.Qwen4-35B-A3B</code>; the annotator used the same <code>freebsd-src-comment</code> binary, local llama.cpp server, boot-context summaries in <code>scripts/annotator-content/</code>, and a port-specific symbol/call-graph SQLite index. Generated headers under <code>freebsd/include/opt/</code> are shown unannotated because they are one-line configuration snippets.</p>
     </section>
 
     <section id="boot" class="help-section">
@@ -674,9 +983,10 @@ def render_help(home: dict) -> str:
     <section id="pipeline" class="help-section">
       <h2>How it is built</h2>
       <ul class="help-list">
-        <li><code>scripts/build_site.py</code> collects the port-specific file set, highlights source with Pygments using Chroma-compatible token classes, renders pages and writes <code>data/search.js</code>. Static assets (CSS, JS, Iosevka font, Beastie) are vendored under <code>scripts/site/assets/</code> from the same design as <code>freebsd-src-comment</code>.</li>
-        <li><code>scripts/build_wasm_dist.sh</code> applies <code>scripts/rp2350sim-pico2bsd.patch</code> to the pinned rp2350sim snapshot and builds the Shirei UI into <code>dist/demo/</code>, preserving the viewer at the site root.</li>
-        <li>The GitHub Pages workflow checks out the pinned rp2350sim commit, rebuilds the viewer, rebuilds the WASM demo and deploys <code>dist/</code>.</li>
+        <li><code>scripts/build_site.py</code> collects the port-specific file set, loads the <code>annotations/</code> sidecars, aligns comments to original lines with the same diffview rules as <code>freebsd-src-comment</code>, highlights source with Pygments using Chroma-compatible token classes, renders pages and writes <code>data/search.js</code>. Static assets (CSS, JS, Iosevka font, Beastie) are vendored under <code>scripts/site/assets/</code> from the same design as <code>freebsd-src-comment</code>.</li>
+        <li>Annotations are generated with <code>freebsd-src-comment annotate -provider openaicompat -base-url http://127.0.0.1:11434/v1 -model Qwen4-35B-A3B -annotation-version Qwen4-35B-A3B ...</code> against the local llama.cpp server and a port-only SQLite index built from this repository; sidecars are committed under <code>annotations/</code>.</li>
+        <li><code>scripts/build_wasm_dist.sh</code> applies the minimal <code>scripts/rp2350sim-pico2bsd.patch</code> (Pico2BSD board, browser-local CYW43439 responder, keep the CYW43439 model in the browser) to the pinned upstream rp2350sim snapshot (hardware-parity fixes included), builds the Shirei UI into <code>dist/demo/</code>, injects <code>rp2350simDefaults</code>, and preserves the viewer at the site root.</li>
+        <li>The GitHub Pages workflow checks out the same pinned rp2350sim commit, rebuilds the viewer, rebuilds the WASM demo and deploys <code>dist/</code>.</li>
       </ul>
     </section>
   </div>
@@ -689,6 +999,7 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
     root = ""
     total_lines = sum(f["lines"] for f in files)
     patch_count = sum(1 for f in files if f["path"].startswith("freebsd/patches/"))
+    annotated_count = sum(1 for f in files if f.get("has_annotation"))
     stage_count = len(boot["stages"])
     line_count = len(boot["lines"])
     groups = {group_for(f["path"]) for f in files}
@@ -719,10 +1030,14 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
         f = by_path.get(p)
         if not f:
             continue
+        href = local_file_rel(p) + ("#annotated" if f.get("has_annotation") else "")
+        badges = f'<span class="badge port">{esc(f["category"])}</span>'
+        if f.get("has_annotation"):
+            badges += ' <span class="badge annotated">Annotated</span>'
         cards.append(
-            f"""    <a class="annotated-card interesting-card" href="{local_file_rel(p)}">
+            f"""    <a class="annotated-card interesting-card" href="{href}">
       <div class="annotated-card-top">
-        <span class="badge annotated">{esc(f["category"])}</span>
+        {badges}
         <span class="pill">{esc(f["lang"])}</span>
       </div>
       <strong class="interesting-title">{esc(curated_titles.get(Path(p).name, Path(p).name))}</strong>
@@ -745,7 +1060,7 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
     <div class="hero-stats">
       <div><strong>{len(files)}</strong><span>port files</span></div>
       <div><strong>{total_lines:,}</strong><span>source lines</span></div>
-      <div><strong>{patch_count}</strong><span>upstream patches</span></div>
+      <div><strong>{annotated_count}</strong><span>annotated files</span></div>
       <div><strong>{line_count}</strong><span>boot trace lines</span></div>
       <div><strong>{stage_count}</strong><span>boot stages</span></div>
     </div>
@@ -772,9 +1087,10 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
   <div class="path-card">
     <div class="path-tag">Path 02 · Reference</div>
     <h2><a href="files.html">Browse the port source files</a></h2>
-    <p>Only the code that differs from upstream FreeBSD 15.2: port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling.</p>
-    <div class="path-meta">{len(files)} files across {len(groups)} directory groups</div>
+    <p>Only the code that differs from upstream FreeBSD 15.2: port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling. {annotated_count} C, header and assembly files carry side-by-side AI annotations generated with the local <code>Qwen4-35B-A3B</code> model.</p>
+    <div class="path-meta">{len(files)} files across {len(groups)} directory groups <span>·</span> {annotated_count} annotated <span>·</span> {patch_count} upstream patches</div>
     <a class="path-cta" href="files.html">Open the file browser →</a>
+    <a class="link" href="files.annotated.html">Browse annotated files only →</a>
   </div>
   <div class="path-card">
     <div class="path-tag">Path 03 · Live</div>
@@ -824,7 +1140,7 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
     <div><div class="eyebrow">How it is built</div><h2>A static site with no server required</h2></div>
   </div>
   <div class="feature-grid">
-    <div class="feature"><h3>Highlighted ahead of time</h3><p>Every port source file is tokenised by Pygments during the build and written with the same Chroma token classes and Iosevka font as the upstream browser. The page only loads HTML, CSS and a small progressive-enhancement script.</p></div>
+    <div class="feature"><h3>Annotated by local AI</h3><p>Port code is annotated with the same <code>freebsd-src-comment</code> annotator and local llama.cpp <code>Qwen4-35B-A3B</code> model used for the upstream browser. File pages offer side-by-side annotations aligned by line diff plus the full commented copy.</p></div>
     <div class="feature"><h3>Honest scope boundary</h3><p>Only port-specific and patched code is rendered locally. Port pages carry chips for the upstream FreeBSD files they wrap, patches link the exact upstream files they modify, and boot-trace lines link upstream sources externally.</p></div>
     <div class="feature"><h3>Real trace, real demo</h3><p>The boot trace is captured from a real rp2350sim console run of the final ELF image. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
   </div>
@@ -833,8 +1149,12 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
     return render_page("", "Home", "home", body, "Port-specific source viewer and boot trace for Pico2BSD (FreeBSD 15.2 on RP2350)."), body
 
 
-def render_files(files: list[dict]) -> str:
+def render_files(files: list[dict], only_annotated: bool = False) -> str:
     root = ""
+    all_files = files
+    annotated_total = sum(1 for f in files if f.get("has_annotation"))
+    if only_annotated:
+        files = [f for f in files if f.get("has_annotation")]
     groups: dict[str, list[dict]] = {}
     for f in files:
         groups.setdefault(group_for(f["path"]), []).append(f)
@@ -850,10 +1170,15 @@ def render_files(files: list[dict]) -> str:
             dir_link = f'<a class="dir-path dir-link" href="{local_dir_rel(g)}" title="Open directory listing">{esc(display)}</a>'
         rows = []
         for f in f_list:
+            annotated = bool(f.get("has_annotation"))
+            annotated_attr = "1" if annotated else "0"
+            badges = f'<span class="badge port">{esc(f["category"])}</span>'
+            if annotated:
+                badges += f' <a class="badge annotated" href="{local_file_rel(f["path"])}#annotated">Annotated</a>'
             rows.append(
-                f"""      <li class="file-row" data-path="{esc(f["path"])}" data-annotated="1">
+                f"""      <li class="file-row" data-path="{esc(f["path"])}" data-annotated="{annotated_attr}">
         <a class="file-name" href="{local_file_rel(f["path"])}">{esc(Path(f["path"]).name)}</a>
-        <span class="badge annotated">{esc(f["category"])}</span>
+        {badges}
         <span class="file-meta">{f["lines"]} lines · {human_bytes(f["size"])}</span>
       </li>"""
             )
@@ -873,11 +1198,22 @@ def render_files(files: list[dict]) -> str:
     </ul>
   </details>"""
         )
+    mode = "annotated" if only_annotated else "all"
+    title = "Source Files — Annotated" if only_annotated else "Source files"
+    eyebrow = "Path 02 · Annotated source reference" if only_annotated else "Path 02 · Source reference"
+    lede_scope = (
+        f"{len(files)} annotated port files out of {len(all_files)} total ({annotated_total} with Qwen4-35B-A3B side-by-side annotations)."
+        if only_annotated
+        else f"Port-specific and changed code for Pico2BSD: {len(files)} files across {len(groups)} directory groups, {annotated_total} of them annotated with AI explanations generated by the local Qwen4-35B-A3B model using the same annotator as freebsd-src-comment."
+    )
+    checkbox = " checked" if only_annotated else ""
+    other_href = "files.html" if only_annotated else "files.annotated.html"
+    other_label = "Show all port files" if only_annotated else "Annotated files only"
     body = f"""
 <header class="page-head">
-  <div class="eyebrow">Path 02 · Source reference</div>
-  <h1>Source files</h1>
-  <p class="page-lede">Port-specific and changed code for Pico2BSD: {len(files)} files across {len(groups)} directory groups. This includes the RP2350 machine layer, port headers/userland, the two upstream patches, the core-1 CYW43439 bridge, board definitions and build/test tooling. Unmodified FreeBSD 15.2 files are linked to <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a> instead of being copied here.</p>
+  <div class="eyebrow">{eyebrow}</div>
+  <h1>{esc(title)}</h1>
+  <p class="page-lede">{lede_scope} Unmodified FreeBSD 15.2 files are linked to <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a> instead of being copied here.</p>
 </header>
 
 <div class="filter-bar">
@@ -885,22 +1221,23 @@ def render_files(files: list[dict]) -> str:
     <span aria-hidden="true">⌕</span>
     <input id="file-filter" type="search" placeholder="Fuzzy search port files: vfs, ethernet, sshd, console…" autocomplete="off" spellcheck="false" aria-label="Fuzzy search port source files">
   </div>
+  <label class="filter-check"><input id="annotated-only" type="checkbox"{checkbox}> Annotated only</label>
   <button class="btn" id="expand-all" type="button">Expand all</button>
   <button class="btn" id="collapse-all" type="button">Collapse all</button>
   <span class="muted" id="filter-count" aria-live="polite"></span>
 </div>
-<p class="muted page-note" id="file-search-note">Fuzzy search matches all {len(files)} port files by full path, basename or tokens (case-insensitive). Clear the box to browse directory groups; directory paths open their own listing page.</p>
+<p class="muted page-note" id="file-search-note">Fuzzy search matches {len(files)} port files by full path, basename or tokens (case-insensitive). Clear the box to browse directory groups; directory paths open their own listing page. <a href="{other_href}">{other_label} →</a></p>
 
 <div class="fuzzy-results" id="fuzzy-results" hidden></div>
 
-<div id="files-browse" data-files-mode="all">
+<div id="files-browse" data-files-mode="{mode}">
 <div class="dir-groups" id="file-groups">
 {chr(10).join(group_html)}
 </div>
 <div class="empty-state" id="no-files-match" hidden>No files match the current filter.</div>
 </div>
 """
-    return render_page(root, "Source files", "files", body, "Browse the port-specific and patched source files of Pico2BSD.")
+    return render_page(root, title, "files", body, "Browse the port-specific and patched source files of Pico2BSD.")
 
 
 def render_dir_pages(files: list[dict]) -> dict[str, str]:
@@ -970,11 +1307,13 @@ def render_dir_pages(files: list[dict]) -> dict[str, str]:
             )
         file_items = []
         for f in sorted(entry["files"], key=lambda x: x["path"]):
+            ann_badge = '<span class="badge annotated">Annotated</span>' if f.get("has_annotation") else ""
             file_items.append(
                 f"""    <li>
       <a class="dir-entry dir-file-entry" href="{root}{local_file_rel(f["path"])}">
         <span class="dir-entry-name">{esc(Path(f["path"]).name)}</span>
-        <span class="badge annotated">{esc(f["category"])}</span>
+        <span class="badge port">{esc(f["category"])}</span>
+        {ann_badge}
         <span class="dir-entry-meta">{f["lines"]} lines · {human_bytes(f["size"])}</span>
       </a>
     </li>"""
@@ -1006,6 +1345,7 @@ def render_dir_pages(files: list[dict]) -> dict[str, str]:
 
 
 def render_file_pages(files: list[dict]) -> dict[str, str]:
+    port_paths = tuple(f["path"] for f in files)
     out: dict[str, str] = {}
     for f in files:
         p = f["path"]
@@ -1063,6 +1403,74 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
         patch_note = ""
         if p.endswith(".patch"):
             patch_note = '<p class="muted page-note">This diff is applied to the external FreeBSD 15.2 source tree by <code>freebsd/build.sh</code>. The upstream files are never edited in place in this repository.</p>'
+        has_annotation = bool(f.get("has_annotation"))
+        ann_version = f.get("annotation_version", ANNOTATION_VERSION_PREF)
+        ann_badge = ' <span class="badge annotated">Annotated</span>' if has_annotation else ""
+        ann_pill = f' <span class="pill">{esc(ann_version)}</span>' if has_annotation else ""
+        if has_annotation:
+            comments = f.get("annotation_comments", {})
+            inner_lines = highlight_line_fragments(f["text"], p)
+            rows = []
+            for idx, inner in enumerate(inner_lines):
+                line_no = idx + 1
+                cs = comments.get(idx, [])
+                if cs:
+                    ann_html = render_annotation_html(cs, root, port_paths)
+                    rows.append(
+                        f"""      <div class="diff-row has-annotation" id="S{line_no}">
+        <a class="diff-ln" href="#S{line_no}" aria-label="Link to line {line_no}" title="Link to line {line_no}">{line_no}</a>
+        <div class="diff-code"><pre class="line-code"><code>{inner}</code></pre></div>
+        <div class="diff-ann">{ann_html}</div>
+      </div>"""
+                    )
+                else:
+                    rows.append(
+                        f"""      <div class="diff-row" id="S{line_no}">
+        <a class="diff-ln" href="#S{line_no}" aria-label="Link to line {line_no}" title="Link to line {line_no}">{line_no}</a>
+        <div class="diff-code"><pre class="line-code"><code>{inner}</code></pre></div>
+        <div class="diff-ann"></div>
+      </div>"""
+                    )
+            trailing = comments.get(len(inner_lines), [])
+            if trailing:
+                ann_html = render_annotation_html(trailing, root, port_paths)
+                rows.append(
+                    f"""      <div class="diff-row has-annotation annotation-only">
+        <div class="diff-ln"></div>
+        <div class="diff-code"><span class="diff-spacer"></span></div>
+        <div class="diff-ann">{ann_html}</div>
+      </div>"""
+                )
+            commented_lines = "".join(highlight_lines(f["annotation_text"], p, prefix="A"))
+            tabs_html = """<div class="tabs" role="tablist" aria-label="File views">
+  <button class="tab active" type="button" data-tab="annotated" role="tab" aria-selected="true">Side by side</button>
+  <button class="tab" type="button" data-tab="source" role="tab" aria-selected="false">Source</button>
+  <button class="tab" type="button" data-tab="commented" role="tab" aria-selected="false">Commented code</button>
+</div>"""
+            panels_html = f"""<div class="code-panel" id="view-annotated" data-view="annotated" role="tabpanel">
+  <div class="annotation-note">
+    <span><strong>AI-assisted annotations</strong> — generated with the local <code>{esc(ann_version)}</code> model through the <code>freebsd-src-comment</code> annotator, aligned to the original source by line diff. Switch tabs for plain source or the full commented copy.</span>
+    <a class="btn btn-small" href="#source">Plain source view</a>
+  </div>
+  <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
+{chr(10).join(rows)}
+  </div>
+</div>
+<div class="code-panel" id="view-source" data-view="source" role="tabpanel" hidden>
+<pre class="chroma code-block"><code>{lines_html}</code></pre>
+</div>
+<div class="code-panel" id="view-commented" data-view="commented" role="tabpanel" hidden>
+  <div class="annotation-note">
+    <span><strong>Commented code</strong> — the full annotated copy with comments inserted. Original code is preserved.</span>
+    <button class="btn btn-small js-show-source" type="button">Plain source view</button>
+  </div>
+<pre class="chroma code-block"><code>{commented_lines}</code></pre>
+</div>"""
+        else:
+            tabs_html = ""
+            panels_html = f"""<div class="code-panel code-panel-single" id="view-source" data-view="source">
+<pre class="chroma code-block"><code>{lines_html}</code></pre>
+</div>"""
         body = f"""
 <nav class="breadcrumbs" aria-label="Breadcrumb">
   {crumb_html}
@@ -1073,17 +1481,18 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
     <div class="file-path"><code>{esc(p)}</code></div>
   </div>
   <div class="file-stats">
-    <span class="badge annotated">{esc(f["category"])}</span>
+    <span class="badge port">{esc(f["category"])}</span>
+    {ann_badge}
     <span class="pill">{esc(f["lang"])}</span>
     <span class="pill">{f["lines"]:,} lines</span>
     <span class="pill">{human_bytes(f["size"])}</span>
+    {ann_pill}
   </div>
 </header>
 {upstream_html}
 {patch_note}
-<div class="code-panel code-panel-single" id="view-source" data-view="source">
-<pre class="chroma code-block"><code>{lines_html}</code></pre>
-</div>
+{tabs_html}
+{panels_html}
 <p class="muted page-note">Port-specific/changed code only · unmodified upstream FreeBSD 15.2 sources are linked externally to <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
 """
         out[rel] = render_page(root, Path(p).name, "", body, f"{p} — port-specific source file in the Pico2BSD viewer.")
@@ -1268,11 +1677,15 @@ def main() -> int:
                 "category": category_for(p),
             }
         )
+    annotated_count = load_annotations(files)
     port_paths = {f["path"] for f in files}
 
-    # Search index: [path, 1, lines, bytes]. Flag 1 marks these port files.
+    # Search index: [path, annotated, lines, bytes].
     search_index = {
-        "files": [[f["path"], 1, f["lines"], f["size"]] for f in files],
+        "files": [
+            [f["path"], 1 if f.get("has_annotation") else 0, f["lines"], f["size"]]
+            for f in files
+        ],
         "symbols": [],
     }
     write_text(
@@ -1287,6 +1700,7 @@ def main() -> int:
     home_html, _ = render_home(files, boot, UPSTREAM_HIGHLIGHTS)
     write_text(DIST / "index.html", home_html)
     write_text(DIST / "files.html", render_files(files))
+    write_text(DIST / "files.annotated.html", render_files(files, only_annotated=True))
     write_text(DIST / "help.html", render_help(base_common("", "Help", "help")))
 
     for rel, html_text in render_dir_pages(files).items():
@@ -1299,7 +1713,8 @@ def main() -> int:
 
     print(
         f"site: {len(files)} port files, {sum(f['lines'] for f in files)} lines, "
-        f"{boot_stats['line_count']} boot lines, {boot_stats['ref_count']} refs"
+        f"{annotated_count} annotated, {boot_stats['line_count']} boot lines, "
+        f"{boot_stats['ref_count']} refs"
     )
     return 0
 

@@ -1,0 +1,58 @@
+/*
+ * Compatibility shim header for building the mbedTLS sources inside the FreeBSD/RP2350
+ * tree. Its job is to be pulled in ahead of the mbedTLS headers so that the kernel's own
+ * BSD type and string-function declarations are the ones visible: it clears the POSIX
+ * feature-test macro that would otherwise steer the type headers down a conformance
+ * path, then includes sys/types.h and sys/libkern.h to supply size_t and the
+ * bcopy/bzero/strcmp/strlen/memcpy/memmove/memcmp prototypes that mbedTLS code expects
+ * to find. Nothing here implements behaviour; it only fixes the preprocessor and
+ * declaration environment for the translation units that follow.
+ */
+/* FreeBSD/RP2350 mbedTLS compat: hide POSIX mode so kernel BSD types are visible. */
+/*
+ * Include guard. The same shim can be reached more than once because mbedTLS headers are
+ * included from several places in the tree, and the guard keeps the _POSIX_C_SOURCE
+ * manipulation and the two includes idempotent so repeated inclusion cannot produce
+ * redefinition warnings or re-undefine effects.
+ */
+#ifndef _RP2350_MBEDTLS_STRING_H_
+/*
+ * Guard macro _RP2350_MBEDTLS_STRING_H_, named after the header itself so it cannot
+ * collide with the upstream mbedTLS string.h guard or with any system header guard in
+ * the build.
+ */
+#define _RP2350_MBEDTLS_STRING_H_
+/*
+ * Feature-test macro handling. _POSIX_C_SOURCE is defined by the build environment (or
+ * by mbedTLS' own configuration headers) to request a POSIX-conforming declaration set;
+ * in the kernel build that is wrong, because the kernel exposes BSD types and libkern
+ * interfaces rather than the POSIX conformance layer. The macro is therefore removed
+ * before any type header is included, so that the following includes see the kernel's
+ * normal declarations. The #ifdef wrapper keeps this valid when the macro was never
+ * defined in the first place.
+ */
+#ifdef _POSIX_C_SOURCE
+/*
+ * Undefining _POSIX_C_SOURCE here is the actual point of the header: it must happen
+ * before sys/types.h is parsed, since feature-test macros are consumed at include time
+ * and cannot be changed retroactively for an already-processed header.
+ */
+#undef _POSIX_C_SOURCE
+#endif
+/*
+ * Supplies the kernel's fundamental type definitions - size_t, ssize_t and friends -
+ * which every mbedTLS prototype in the following code depends on. Including it after the
+ * _POSIX_C_SOURCE undefine is what makes the BSD-visible type set the one that gets
+ * declared.
+ */
+#include <sys/types.h>
+/*
+ * Supplies the kernel string and memory routine prototypes (bcopy, bzero, bcmp, strcmp,
+ * strncmp, strlen, strlcpy, memcpy, memmove, memchr, memcmp and related declarations)
+ * that mbedTLS sources call. This is the kernel implementation side of the shim: the
+ * declarations come from sys/libkern.h rather than from any libc string.h, so mbedTLS
+ * code compiled here binds to the kernel's own routines.
+ */
+#include <sys/libkern.h>
+/* Closes the include guard; everything above is only processed on the first inclusion. */
+#endif

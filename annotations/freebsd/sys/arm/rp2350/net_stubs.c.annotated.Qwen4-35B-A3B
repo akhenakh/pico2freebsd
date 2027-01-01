@@ -1,0 +1,1021 @@
+/*
+ * Link-time stub layer for the RP2350 port. The imported FreeBSD mbuf, socket, inet and
+ * routing sources reference a number of subsystems this port deliberately does not
+ * build: kqueue/select wakeup plumbing, AIO and sendfile, jail and khelp OSD hooks,
+ * link-layer hook tables, taskqueues, sysctl handlers and a wall clock. Each symbol
+ * below is defined with the smallest behaviour that keeps the loopback data path
+ * working, so the kernel links and the unused features fail cleanly instead of dragging
+ * in the full subsystem. Where a stub must fail it returns EOPNOTSUPP or EINVAL, which
+ * are ordinary documented errors, rather than dereferencing something that was never set
+ * up.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Minimal stubs for optional kernel subsystems referenced by
+ * the imported FreeBSD mbuf/socket/netinet code but not needed for the
+ * loopback data path (kqueue/select wakeups, AIO/sendfile, jail/khelp,
+ * link-layer tables, taskqueues, sysctl handlers and wall-clock time).
+ */
+/*
+ * Basic kernel parameters and the standard type and macro set (u_int, boolean, howmany)
+ * that the rest of this file relies on.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel prototypes: bzero/bcopy, malloc/free, panic and printf, all used by the
+ * stubs and globals below.
+ */
+#include <sys/systm.h>
+/*
+ * errno values; EOPNOTSUPP, EINVAL and ENOMEM are what the failing stubs return to their
+ * callers.
+ */
+#include <sys/errno.h>
+/*
+ * kqueue interfaces: struct knote, struct knlist and the knlist_* prototypes stubbed out
+ * further down.
+ */
+#include <sys/event.h>
+/* struct file and the FREAD/FWRITE flags used by the _fdrop and getsock stubs. */
+#include <sys/file.h>
+/*
+ * File descriptor table interfaces: struct filedesc and the getsock/getsock_cap
+ * prototypes.
+ */
+#include <sys/filedesc.h>
+/*
+ * Kernel startup globals and prototypes; physmem and tick below satisfy references
+ * emitted by the imported code.
+ */
+#include <sys/kernel.h>
+/* struct osd and the khelp_init_osd/khelp_destroy_osd prototypes stubbed below. */
+#include <sys/khelp.h>
+/*
+ * kthread_add/kproc_kthread_add prototypes; the RP2350 implementations live in
+ * freebsd/sys/arm/rp2350/sched.c.
+ */
+#include <sys/kthread.h>
+/*
+ * malloc/free, the M_TEMP type and the M_WAITOK/M_ZERO flags used by
+ * counter_rate_alloc().
+ */
+#include <sys/malloc.h>
+/*
+ * moduledata_t, MOD_LOAD and the module_register_init() prototype implemented at the end
+ * of this file.
+ */
+#include <sys/module.h>
+/* Privilege and capability checking macros referenced by the socket code. */
+#include <sys/priv.h>
+/* struct proc, struct thread and curthread, needed by the thread-taking stubs. */
+#include <sys/proc.h>
+/* arc4rand/arc4random/arc4random_buf prototypes implemented below. */
+#include <sys/random.h>
+/* struct uidinfo, rlim_t and the chgsbsize() prototype. */
+#include <sys/resourcevar.h>
+/* struct selinfo and the selrecord/selwakeuppri/seldrain prototypes stubbed below. */
+#include <sys/selinfo.h>
+/* struct sigio and the funsetown/pgsigio prototypes. */
+#include <sys/sigio.h>
+/* Signal delivery helpers referenced by the socket and terminal paths. */
+#include <sys/signalvar.h>
+/*
+ * struct socket, struct sockaddr and the sb_which enumeration used by the AIO wake
+ * stubs.
+ */
+#include <sys/socket.h>
+/*
+ * Socket internals: soaio_queue_generic, soaio_rcv/soaio_snd and sowakeup_aio
+ * prototypes.
+ */
+#include <sys/socketvar.h>
+/* struct sockopt and accept_filt_setopt(). */
+#include <sys/sockopt.h>
+/*
+ * struct sysctl_oid, SYSCTL_HANDLER_ARGS and the sysctl_handle_* prototypes stubbed
+ * below.
+ */
+#include <sys/sysctl.h>
+/* struct taskqueue, struct timeout_task and the taskqueue_* prototypes. */
+#include <sys/taskqueue.h>
+/* struct taskqgroup, struct grouptask and taskqgroup_attach_cpu(). */
+#include <sys/gtaskqueue.h>
+/*
+ * struct bintime, struct timeval, struct timespec, binuptime() and the
+ * bintime2timeval/bintime2timespec converters used by the time stubs.
+ */
+#include <sys/time.h>
+/* struct uio and uiomove_fromphys(). */
+#include <sys/uio.h>
+/* sf_buf_alloc/sf_buf_free/sf_buf_ref prototypes. */
+#include <sys/unistd.h>
+/* cap_rights_t and the cap_recv_rights/cap_send_rights objects defined below. */
+#include <sys/caprights.h>
+/* counter_u64_t and the counter_rate API used by the ICMP bad-port throttle. */
+#include <sys/counter.h>
+/* struct eventhandler_list and eventhandler_prune_list(). */
+#include <sys/eventhandler.h>
+/* Virtual memory statistics counters referenced by the imported network code. */
+#include <sys/vmmeter.h>
+/* vm_offset_t, vm_paddr_t and the page-size types. */
+#include <vm/vm.h>
+/*
+ * struct vm_page and the page interfaces used by uiomove_fromphys() and the sf_buf
+ * stubs.
+ */
+#include <vm/vm_page.h>
+
+/* struct ifnet, if_addr and the DLT_* link types. */
+#include <net/if.h>
+/* ifnet internals and the address list walked by the routing stubs. */
+#include <net/if_var.h>
+/* Link-layer address table hooks referenced by the imported ARP and neighbour code. */
+#include <net/if_llatbl.h>
+/* struct arpstat and the ARP statistics counters. */
+#include <net/if_arp.h>
+/* struct rtentry, struct rt_addrinfo and the routing socket message helpers. */
+#include <net/route.h>
+/* struct in_addr/in6_addr and the inet protocol constants. */
+#include <netinet/in.h>
+/* struct inpcb and the inpcb statistics referenced by the TCP and UDP code. */
+#include <netinet/in_pcb.h>
+/* TCP statistics counters, including tcp_bad_csums and the LRO counters defined below. */
+#include <netinet/tcp_var.h>
+/* UDP statistics counters. */
+#include <netinet/udp_var.h>
+/* The CARP hook pointers carp_forus_p and carp_output_p. */
+#include <netinet/ip_carp.h>
+/* Receive-side scaling helpers referenced by inpcb code. */
+#include <netinet/in_rss.h>
+/* struct bpf_if and the bpfattach/bpfdetach/bpf_mtap prototypes. */
+#include <net/bpf.h>
+/* The vlan_input_p hook pointer. */
+#include <net/if_vlan_var.h>
+/* devctl_notify(). */
+#include <sys/devctl.h>
+/* uuid_ether_add/uuid_ether_del. */
+#include <sys/uuid.h>
+/* struct osd, osd_method_t, osd_destructor_t and osd_register(). */
+#include <sys/osd.h>
+
+/* Kernel globals expected by the imported sources. */
+/*
+ * physmem is the page count of physical memory; the imported vm and mbuf cluster sizing
+ * code reads it, and 128 pages matches the small RAM window this port uses. It is a
+ * plain global rather than a computed value because the port does not run the usual
+ * physical memory probe.
+ */
+long physmem = 128;
+/*
+ * tick is the tick length in microseconds. It stays zero because the RP2350 timebase is
+ * the 1 MHz TIMER0 read by binuptime() and polled by rp2350_poll_time() in
+ * freebsd/sys/arm/rp2350/sched.c, not a SysTick-derived tick width.
+ */
+int tick;
+/*
+ * qgroup_softirq is the global softirq taskqgroup pointer the imported gtaskqueue code
+ * expects to find. It stays NULL because no taskqueues are created in this port; see the
+ * taskqueue stubs below.
+ */
+struct taskqgroup *qgroup_softirq;
+/*
+ * sysctl_oid placeholders. The SYSCTL_ declarations in the imported sources emit
+ * references to these structures; defining zero-filled objects here lets the kernel
+ * link, and because nothing ever registers them the nodes simply do not exist at
+ * runtime.
+ */
+struct sysctl_oid sysctl___net;
+struct sysctl_oid sysctl___net_link;
+struct sysctl_oid sysctl___net_route;
+/*
+ * MALLOC_DEFINE creates the M_RTABLE malloc type together with its two name strings.
+ * Routing table allocations in the imported route code use this type, so it has to exist
+ * even though the port never grows a routing table through it.
+ */
+MALLOC_DEFINE(M_RTABLE, "routetbl", "routing tables");
+/*
+ * Placeholder for the kern.features sysctl subtree referenced by the imported sources;
+ * same reasoning as the net nodes above.
+ */
+struct sysctl_oid sysctl___kern_features;
+#ifndef RP2350_NET_ETHERNET
+/*
+ * When the RP2350 Ethernet driver is not built, the ARP statistics array referenced by
+ * the imported ARP code is supplied here as a flat array of uint64 counters sized to
+ * match struct arpstat, so reads of individual fields return zero.
+ */
+counter_u64_t arpstat[sizeof(struct arpstat) / sizeof(uint64_t)];
+#endif
+/*
+ * The tcp_* counter_u64_t objects are referenced by the imported TCP input and
+ * compression code. counter_u64_t is a per-cpu counter type; with a single CPU and no
+ * traffic on these paths they remain zero, and these definitions exist only to satisfy
+ * the linker.
+ */
+counter_u64_t tcp_bad_csums;
+counter_u64_t tcp_comp_total;
+counter_u64_t tcp_extra_mbuf;
+counter_u64_t tcp_inp_lro_compressed;
+counter_u64_t tcp_inp_lro_direct_queue;
+counter_u64_t tcp_inp_lro_locks_taken;
+counter_u64_t tcp_inp_lro_wokeup_queue;
+counter_u64_t tcp_uncomp_total;
+counter_u64_t tcp_would_have_but;
+
+/* Optional link-layer hook pointers: none installed in this port. */
+/*
+ * Optional link-layer hook pointers. The imported code calls through these only when
+ * they are non-NULL, so leaving them NULL disables VLAN input tagging and CARP without
+ * any conditional compilation inside the imported sources.
+ */
+void (*vlan_input_p)(struct ifnet *, struct mbuf *);
+int (*carp_forus_p)(struct ifnet *, u_char *);
+int (*carp_output_p)(struct ifnet *, struct mbuf *, const struct sockaddr *);
+
+/*
+ * Empty capability sets. The socket layer uses cap_recv_rights and cap_send_rights as
+ * the default rights for receive and send operations; this port has no capability-aware
+ * descriptor path, so a zeroed cap_rights_t is the neutral value that grants nothing.
+ */
+const cap_rights_t cap_recv_rights = {{ 0 }};
+const cap_rights_t cap_send_rights = {{ 0 }};
+
+/* ---- time of day / uptime (RP2350 has only the 1 MHz uptime timer) ---- */
+/*
+ * bintime() is the wall-clock binary-time entry point. The RP2350 has no RTC and no wall
+ * clock, only the 1 MHz TIMER0 uptime counter, so every wall-clock query in the kernel
+ * returns uptime. binuptime() in freebsd/sys/arm/rp2350/sched.c reads TIMER0 through the
+ * TIMEHR/TIMELR latch sequence and converts microseconds into a 64.64 bintime.
+ */
+void
+bintime(struct bintime *bt)
+{
+	binuptime(bt);
+}
+
+void
+/*
+ * getbintime() is the same value under its other historical name; both spellings exist
+ * because different imported callers use them.
+ */
+getbintime(struct bintime *bt)
+{
+	binuptime(bt);
+}
+
+void
+/*
+ * getbinuptime() explicitly asks for time since boot, which is exactly what binuptime()
+ * returns here.
+ */
+getbinuptime(struct bintime *bt)
+{
+	binuptime(bt);
+}
+
+void
+/*
+ * getboottimebin() would normally return the boot-time bintime so that wall clock minus
+ * boot time yields uptime. With no RTC the boot time is effectively defined as zero, so
+ * returning uptime is self-consistent: code computing wallclock minus boottime still
+ * gets a monotonic elapsed value.
+ */
+getboottimebin(struct bintime *bt)
+{
+	binuptime(bt);
+}
+
+void
+/*
+ * microtime() converts the bintime from binuptime() into a struct timeval with
+ * bintime2timeval(). The seconds field therefore counts microseconds since boot rather
+ * than seconds since the epoch.
+ */
+microtime(struct timeval *tvp)
+{
+	struct bintime bt;
+
+	binuptime(&bt);
+	bintime2timeval(&bt, tvp);
+}
+
+void
+/*
+ * getmicrotime() and getmicrouptime() below are the same value; the distinction between
+ * wall clock and uptime clock does not exist on this port.
+ */
+getmicrotime(struct timeval *tvp)
+{
+	microtime(tvp);
+}
+
+void
+/* The uptime spelling of microtime(); identical result. */
+getmicrouptime(struct timeval *tvp)
+{
+	microtime(tvp);
+}
+
+void
+/*
+ * nanotime() is the timespec form of the same uptime source, using bintime2timespec()
+ * for the conversion.
+ */
+nanotime(struct timespec *tsp)
+{
+	struct bintime bt;
+
+	binuptime(&bt);
+	bintime2timespec(&bt, tsp);
+}
+
+void
+/* nanouptime() delegates to nanotime(); both report uptime. */
+nanouptime(struct timespec *tsp)
+{
+	nanotime(tsp);
+}
+
+void
+/*
+ * _gone_in() is the variadic hook the imported code uses to report features that have
+ * been removed. Nothing is printed: the port silently drops the message.
+ */
+_gone_in(int major __unused, const char *msg __unused, ...)
+{
+}
+
+int
+/*
+ * Kernel environment lookup. The upstream implementation in sys/kern/kern_envp.c returns
+ * 0 when the variable was found and an error otherwise; this stub always returns 0
+ * without writing *data, so a caller that relies on the value sees success with whatever
+ * its storage already held.
+ */
+getenv_quad(const char *name __unused, quad_t *data __unused)
+{
+	return (0);
+}
+
+/* ---- deterministic PRNG for ISN/tcp offsets/arc4random users ---- */
+/*
+ * Static PRNG state, seeded lazily on the first arc4rand() call from the uptime bintime.
+ * It is deterministic for a given boot timing and is never left at zero.
+ */
+static uint64_t rp_rand_state;
+
+static uint64_t
+/*
+ * xorshift64 generator. The zero guard prevents the state from collapsing into the
+ * absorbing fixed point of xorshift, and the 0x9e3779b97f4a7c15 golden-ratio constant
+ * breaks the state out of zero. This is not a cryptographically secure generator; it
+ * exists so that ISN selection, TCP offsets and the sshd, trng and dhcp code paths that
+ * call arc4random() get varying values.
+ */
+rp_rand_next(void)
+{
+	uint64_t x = rp_rand_state;
+
+	if (x == 0)
+		x = 0x9e3779b97f4a7c15ULL;
+	x ^= x << 13;
+	x ^= x >> 7;
+	x ^= x << 17;
+	rp_rand_state = x;
+	return (x);
+}
+
+void
+/*
+ * arc4rand() fills len bytes. The reseed argument is ignored because there is no entropy
+ * source to reseed from. The seeding branch runs once, mixing the uptime seconds and
+ * fraction into the state. The nested loops consume one 64-bit word at a time and stop
+ * early once the word shifts down to zero, which avoids emitting long runs of zero bytes
+ * but also means the output is not a uniform byte stream.
+ */
+arc4rand(void *ptr, u_int len, int reseed __unused)
+{
+	uint8_t *p = ptr;
+
+	if (rp_rand_state == 0) {
+		struct bintime bt;
+
+		binuptime(&bt);
+		rp_rand_state = ((uint64_t)bt.sec << 32) ^ bt.frac ^
+		    0x9e3779b97f4a7c15ULL;
+	}
+	while (len > 0) {
+		uint64_t v = rp_rand_next();
+
+		while (len > 0 && v != 0) {
+			*p++ = (uint8_t)v;
+			v >>= 8;
+			len--;
+		}
+	}
+}
+
+uint32_t
+/*
+ * arc4random() returns the low 32 bits of the generator. Callers include rng_entropy()
+ * and rp_kernel_rand() in freebsd/sys/arm/rp2350/sshd.c, rp2350_trng_bytes() in
+ * freebsd/sys/arm/rp2350/trng.c and rp_dhcp_run() in freebsd/sys/arm/rp2350/dhcp.c, so
+ * this one generator feeds both the network self-test and the SSH key exchange.
+ */
+arc4random(void)
+{
+	return ((uint32_t)rp_rand_next());
+}
+
+void
+/*
+ * arc4random_buf() is the buffer form; it narrows size_t to u_int, which is safe for the
+ * small buffers used on this port.
+ */
+arc4random_buf(void *ptr, size_t len)
+{
+	arc4rand(ptr, (u_int)len, 0);
+}
+
+uint32_t
+/*
+ * arc4random_uniform() uses a plain modulo instead of the rejection sampling of the real
+ * implementation, so the result is slightly biased towards low values. An upper_bound
+ * below 2 returns 0 immediately, matching the contract that the result lies in the range
+ * zero to upper_bound minus one.
+ */
+arc4random_uniform(uint32_t upper_bound)
+{
+	if (upper_bound < 2)
+		return (0);
+	return (arc4random() % upper_bound);
+}
+
+/* ---- credentials / resource limits ---- */
+int
+/*
+ * chgsbsize() is the mbuf cluster accounting hook. It records the new high-water mark
+ * and returns 1 (changed) without consulting any uidinfo limit, so cluster accounting is
+ * effectively unlimited and the caller's resource-limit check always sees a change.
+ */
+chgsbsize(struct uidinfo *uip __unused, u_int *hiwat, u_int to,
+    rlim_t max __unused)
+{
+	if (hiwat != NULL)
+		*hiwat = to;
+	return (1);
+}
+
+/* ---- select / kqueue wakeups (not used by the kernel loopback test) ---- */
+void
+/*
+ * select and poll wakeup stubs. selrecord() is what a driver calls to note that a thread
+ * is waiting on this selinfo, and selwakeuppri()/seldrain() deliver or clear that note.
+ * With all three empty, select() and poll() on sockets never wake from kernel-side
+ * events; the loopback test path does not rely on them.
+ */
+seldrain(struct selinfo *sip __unused)
+{
+}
+
+void
+/* Empty selrecord(); no waiting thread is ever registered against a selinfo. */
+selrecord(struct thread *selector __unused, struct selinfo *sip __unused)
+{
+}
+
+void
+/* Empty selwakeuppri(); nothing is ever woken through a selinfo. */
+selwakeuppri(struct selinfo *sip __unused, int pri __unused)
+{
+}
+
+void
+/*
+ * knlist_* stubs. A knlist is the per-object list of kqueue knotes, maintained under a
+ * supplied lock by the real implementation in sys/kern/kern_event.c. Here the list is
+ * never populated: knlist_empty() always reports empty, so any code that checks whether
+ * anyone is watching a socket sees nobody.
+ */
+knlist_init(struct knlist *knl __unused, void *lock __unused,
+    void (*kl_lock)(void *) __unused, void (*kl_unlock)(void *) __unused,
+    void (*kl_assert_lock)(void *, int) __unused)
+{
+}
+
+void
+/* Mutex variant of knlist_init(); equally empty. */
+knlist_init_mtx(struct knlist *knl __unused, struct mtx *lock __unused)
+{
+}
+
+void
+/* knlist_destroy(); nothing to tear down. */
+knlist_destroy(struct knlist *knl __unused)
+{
+}
+
+int
+/* Always reports an empty list, which is the invariant the other knlist stubs maintain. */
+knlist_empty(struct knlist *knl __unused)
+{
+	return (1);
+}
+
+void
+/*
+ * knlist_add(); registrations are silently dropped, so a kqueue event never reaches
+ * userland.
+ */
+knlist_add(struct knlist *knl __unused, struct knote *kn __unused,
+    int islocked __unused)
+{
+}
+
+void
+/* knlist_remove(); symmetric no-op. */
+knlist_remove(struct knlist *knl __unused, struct knote *kn __unused,
+    int islocked __unused)
+{
+}
+
+int
+/*
+ * knote_triv_copy() would duplicate a knote into another process during fork. Returning
+ * 0 reports success without copying anything.
+ */
+knote_triv_copy(struct knote *kn __unused, struct proc *p1 __unused)
+{
+	return (0);
+}
+
+/* ---- signals / file descriptor helpers ---- */
+void
+/*
+ * funsetown() releases the SIGIO ownership link on a descriptor. Clearing *sigiop is the
+ * whole job here; no signal is ever sent because pgsigio() below is empty.
+ */
+funsetown(struct sigio **sigiop)
+{
+	if (sigiop != NULL)
+		*sigiop = NULL;
+}
+
+void
+/*
+ * pgsigio() would deliver sig to the process group owning the descriptor. It is a no-op,
+ * so asynchronous SIGIO and SIGURG notification is unavailable.
+ */
+pgsigio(struct sigio **sigiop __unused, int sig __unused,
+    int checkctty __unused)
+{
+}
+
+int
+/*
+ * _fdrop() is the internal descriptor close used when the last reference to a struct
+ * file goes away; the real version in sys/kern/kern_descrip.c releases the file.
+ * Returning 0 without closing means the file would be leaked rather than released, which
+ * is acceptable only because this port never reaches that path.
+ */
+_fdrop(struct file *fp __unused, struct thread *td __unused)
+{
+	return (0);
+}
+
+int
+/*
+ * getsock() looks up a descriptor and returns the socket with the requested rights.
+ * Returning EOPNOTSUPP makes every socket syscall that needs descriptor lookup fail
+ * cleanly instead of dereferencing a file pointer that was never filled in.
+ */
+getsock(struct thread *td __unused, int fd __unused,
+    const cap_rights_t *rightsp __unused, struct file **fpp __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+int
+/* Capability-aware variant of getsock(); same EOPNOTSUPP failure for the same reason. */
+getsock_cap(struct thread *td __unused, int fd __unused,
+    const cap_rights_t *rightsp __unused, struct file **fpp __unused,
+    struct filecaps *havecaps __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+int
+/*
+ * accept_filt_setopt() applies socket options to a socket being set up by an accept
+ * filter. EINVAL states plainly that the option is not supported.
+ */
+accept_filt_setopt(struct socket *so __unused, struct sockopt *sopt __unused)
+{
+	return (EINVAL);
+}
+
+/* ---- khelp / AIO / sendfile hooks ---- */
+int
+/*
+ * khelp OSD hooks. struct osd is the object-state-data container used by AIO and similar
+ * subsystems to attach per-object state; khelp_init_osd() and khelp_destroy_osd() would
+ * allocate and free it. Returning 0 without allocating means no OSD is ever set up, so
+ * nothing on the loopback path may depend on one.
+ */
+khelp_init_osd(uint32_t classes __unused, struct osd *hosd __unused)
+{
+	return (0);
+}
+
+int
+/*
+ * Destroy counterpart of khelp_init_osd(); nothing was allocated, so there is nothing to
+ * release.
+ */
+khelp_destroy_osd(struct osd *hosd __unused)
+{
+	return (0);
+}
+
+int
+/*
+ * soaio_queue_generic() queues an AIO read or write job on a socket. EOPNOTSUPP is the
+ * documented failure for a socket without AIO support, so aio_read() and aio_write() on
+ * sockets return a normal error.
+ */
+soaio_queue_generic(struct socket *so __unused, struct kaiocb *job __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+void
+/*
+ * soaio_rcv() and soaio_snd() below are the taskqueue callbacks that would run the AIO
+ * transfer. They are never invoked because soaio_queue_generic() refuses the job.
+ */
+soaio_rcv(void *context __unused, int pending __unused)
+{
+}
+
+void
+/* Send-side AIO callback; equally unreachable. */
+soaio_snd(void *context __unused, int pending __unused)
+{
+}
+
+void
+/*
+ * sowakeup_aio() would wake a pending AIO operation when socket buffer space changes;
+ * empty here.
+ */
+sowakeup_aio(struct socket *so __unused, sb_which which __unused)
+{
+}
+
+int
+/*
+ * sendfile_wait_generic() blocks until the socket has room for need bytes. EOPNOTSUPP
+ * means sendfile to a socket fails immediately rather than hanging.
+ */
+sendfile_wait_generic(struct socket *so __unused, off_t need __unused,
+    int *space __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+int
+/*
+ * uiomove_fromphys() copies from an array of physical pages into a uio and is used by
+ * the sendfile path. EOPNOTSUPP disables it.
+ */
+uiomove_fromphys(struct vm_page *ma[] __unused, vm_offset_t offset __unused,
+    int n __unused, struct uio *uio __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+void
+/*
+ * bpfattach() and bpfdetach() would create and destroy the BPF tap on an interface.
+ * Empty, so no packet capture interface exists.
+ */
+bpfattach(struct ifnet *ifp __unused, u_int dlt __unused, u_int hdrlen __unused)
+{
+}
+
+void
+/* Detach counterpart of bpfattach(); nothing to tear down. */
+bpfdetach(struct ifnet *ifp __unused)
+{
+}
+
+void
+/*
+ * bpf_mtap() and bpf_mtap2() hand a copy of an mbuf, or a raw buffer, to the tap. Empty,
+ * so the per-packet capture hooks in the imported code cost nothing at runtime.
+ */
+bpf_mtap(struct bpf_if *bp __unused, struct mbuf *m __unused)
+{
+}
+
+void
+/* Raw-buffer variant of the capture hook; also empty. */
+bpf_mtap2(struct bpf_if *bp __unused, void *data __unused,
+    u_int dlen __unused, struct mbuf *m __unused)
+{
+}
+
+int
+/*
+ * uuid_ether_add() and uuid_ether_del() maintain the list of Ethernet addresses whose
+ * traffic the Ethernet UUID feature should capture. Returning 0 reports success without
+ * recording anything.
+ */
+uuid_ether_add(const uint8_t *addr __unused)
+{
+	return (0);
+}
+
+int
+/* Removal counterpart; also a no-op that reports success. */
+uuid_ether_del(const uint8_t *addr __unused)
+{
+	return (0);
+}
+
+void
+/*
+ * devctl_notify() publishes kernel events to the devctl event stream. Empty, so no event
+ * stream is produced.
+ */
+devctl_notify(const char *system __unused, const char *subsystem __unused,
+    const char *type __unused, const char *data __unused)
+{
+}
+
+void
+/*
+ * rt_missmsg_fib() reports a routing lookup failure to the routing socket. Empty, so
+ * route misses are silent.
+ */
+rt_missmsg_fib(int type __unused, struct rt_addrinfo *info __unused,
+    int flags __unused, int error __unused, int fibnum __unused)
+{
+}
+
+int
+/*
+ * rtsock_addrmsg(), rtsock_routemsg() and rtsock_routemsg_info() below publish address
+ * and route changes to the routing socket. Returning 0 means the notification is treated
+ * as sent while nothing reaches any listener.
+ */
+rtsock_addrmsg(int cmd __unused, struct ifaddr *ifa __unused,
+    int fibnum __unused)
+{
+	return (0);
+}
+
+int
+/* Route change notification; suppressed. */
+rtsock_routemsg(int cmd __unused, struct rtentry *rt __unused,
+    struct nhop_object *nh __unused, int fibnum __unused)
+{
+	return (0);
+}
+
+int
+/* Route notification carrying a full rt_addrinfo; suppressed. */
+rtsock_routemsg_info(int cmd __unused, struct rt_addrinfo *info __unused,
+    int fibnum __unused)
+{
+	return (0);
+}
+
+int
+/*
+ * osd_register() would register an OSD type with a destructor and a method table.
+ * Returning 0 without registering means later lookups of that type find nothing.
+ */
+osd_register(u_int type __unused, osd_destructor_t destructor __unused,
+    const osd_method_t *methods __unused)
+{
+	return (0);
+}
+
+void
+/*
+ * eventhandler_prune_list() drops event handlers whose module has been unloaded. Empty
+ * because no modules are loaded or unloaded dynamically in this port.
+ */
+eventhandler_prune_list(struct eventhandler_list *list __unused)
+{
+}
+
+/* ---- sf_buf: identity-mapped direct map means the page itself is enough ---- */
+/*
+ * sf_buf stubs. On most platforms sf_buf_alloc() maps a vm_page into kernel address
+ * space and returns a handle whose kva field holds that mapping. This port uses an
+ * identity direct map, so the page is already reachable at its physical address and the
+ * handle can simply be the vm_page pointer itself; sf_buf_free() and sf_buf_ref() are
+ * correspondingly empty. Callers must treat the handle as opaque, because dereferencing
+ * sf_buf fields such as sf_buf_kva() would read vm_page storage instead.
+ */
+struct sf_buf *
+sf_buf_alloc(struct vm_page *m, int pri __unused)
+{
+	return ((struct sf_buf *)m);
+}
+
+void
+/* No separate allocation was made, so there is nothing to release. */
+sf_buf_free(struct sf_buf *sf __unused)
+{
+}
+
+void
+/*
+ * Reference counting is unnecessary because the handle is the page itself and the page
+ * owns its own reference.
+ */
+sf_buf_ref(struct sf_buf *sf __unused)
+{
+}
+
+/* ---- taskqueues: creation is a no-op; network selftest runs synchronously ---- */
+/*
+ * taskqueue stubs. taskqueue_create() returns NULL, which is the signal to the imported
+ * code that no taskqueue backend is available; taskqueue_start_threads() and the enqueue
+ * and timeout helpers then succeed or no-op so the caller stays on the synchronous path.
+ * The network self-test in this port therefore runs inline rather than being deferred to
+ * a softint thread.
+ */
+struct taskqueue *
+taskqueue_create(const char *name __unused, int mflags __unused,
+    taskqueue_enqueue_fn enqueue __unused, void *context __unused)
+{
+	return (NULL);
+}
+
+int
+/*
+ * Starting threads for a queue that was never created is reported as success so callers
+ * do not tear down their setup.
+ */
+taskqueue_start_threads(struct taskqueue **tqp __unused, int count __unused,
+    int pri __unused, const char *name __unused, ...)
+{
+	return (0);
+}
+
+void
+/*
+ * taskqueue_thread_enqueue() is the standard enqueue function passed to
+ * taskqueue_create(); empty because no queue exists.
+ */
+taskqueue_thread_enqueue(void *context __unused)
+{
+}
+
+int
+/*
+ * taskqueue_enqueue_timeout_sbt(), taskqueue_cancel_timeout() and
+ * taskqueue_drain_timeout() manage callout-driven timeout tasks. All are no-ops
+ * returning success, so a timeout task queued here never runs and draining it returns
+ * immediately.
+ */
+taskqueue_enqueue_timeout_sbt(struct taskqueue *queue __unused,
+    struct timeout_task *timeout_task __unused, sbintime_t sbt __unused,
+    sbintime_t pr __unused, int flags __unused)
+{
+	return (0);
+}
+
+int
+/* Cancel counterpart; reports that nothing was pending. */
+taskqueue_cancel_timeout(struct taskqueue *queue __unused,
+    struct timeout_task *timeout_task __unused, u_int *pendp __unused)
+{
+	return (0);
+}
+
+void
+/* Drain counterpart; returns at once because nothing was ever queued. */
+taskqueue_drain_timeout(struct taskqueue *queue __unused,
+    struct timeout_task *timeout_task __unused)
+{
+}
+
+int
+/*
+ * taskqgroup_attach_cpu() binds a grouptask to a CPU softirq queue. Returning 0 without
+ * attaching means the task is never scheduled.
+ */
+taskqgroup_attach_cpu(struct taskqgroup *qgroup __unused,
+    struct grouptask *grptask __unused, void *uniq __unused, int cpu __unused,
+    device_t dev __unused, struct resource *irq __unused,
+    const char *name __unused)
+{
+	return (0);
+}
+
+/* ---- sysctl handler placeholders ---- */
+/*
+ * sysctl handler placeholders. SYSCTL_HANDLER_ARGS expands to the standard oid, parent,
+ * arg, ref and ui prototype, so these match what the SYSCTL_ macros in the imported
+ * sources expect. Each returns 0 (success) without reading or writing the sysctl
+ * argument, so the node exists but carries no data.
+ */
+int
+sysctl_handle_bool(SYSCTL_HANDLER_ARGS)
+{
+	return (0);
+}
+
+int
+/* Counter-array handler; the tcp_* counters above are never exposed through sysctl. */
+sysctl_handle_counter_u64_array(SYSCTL_HANDLER_ARGS)
+{
+	return (0);
+}
+
+int
+/* msec-to-ticks conversion handler; returns success without producing a value. */
+sysctl_msec_to_ticks(SYSCTL_HANDLER_ARGS)
+{
+	return (0);
+}
+
+int
+/* sec-to-timeval conversion handler; same behaviour. */
+sysctl_sec_to_timeval(SYSCTL_HANDLER_ARGS)
+{
+	return (0);
+}
+
+/* ---- counter(9) rate limiting (ICMP bad-port throttle) ---- */
+/*
+ * struct counter_rate is the opaque rate-limiting handle used by the ICMP bad-port
+ * throttle in the imported sources. A single int is enough for callers to hold and free
+ * a pointer; the real callout-driven window state machine is not implemented.
+ */
+struct counter_rate {
+	int dummy;
+};
+
+/*
+ * counter_rate_alloc() allocates the placeholder from M_TEMP with M_WAITOK | M_ZERO.
+ * M_WAITOK means the call may sleep, so callers must not hold a spinlock or any other
+ * critical section across it.
+ */
+struct counter_rate *
+counter_rate_alloc(int flags __unused, int period __unused)
+{
+	return (malloc(sizeof(struct counter_rate), M_TEMP, M_WAITOK | M_ZERO));
+}
+
+void
+/*
+ * counter_rate_free() releases the placeholder; the NULL check keeps it safe for callers
+ * that never allocated.
+ */
+counter_rate_free(struct counter_rate *cr)
+{
+	if (cr != NULL)
+		free(cr, M_TEMP);
+}
+
+int64_t
+/*
+ * counter_ratecheck() always returns 0 without consulting the handle, so the rate
+ * limiter never accumulates and never suppresses: every event is allowed through.
+ */
+counter_ratecheck(struct counter_rate *cr __unused, int64_t limit __unused)
+{
+	return (0);
+}
+
+uint64_t
+/* counter_rate_get() returns the current window count, which is always zero here. */
+counter_rate_get(struct counter_rate *cr __unused)
+{
+	return (0);
+}
+
+/* ---- module event dispatch: needed for DECLARE_CC_MODULE(newreno) ---- */
+void
+/*
+ * module_register_init() is the SYSINIT-driven entry point that DECLARE_MODULE and
+ * DECLARE_CC_MODULE declarations in the imported sources expand to, including the
+ * newreno case named above. It fires the module event handler with MOD_LOAD so the
+ * driver init routine runs at the right point in boot. The full module framework is not
+ * implemented: there is no refcounting, no MODULE_DATA registration and no unload path,
+ * so these modules can never be removed.
+ */
+module_register_init(const void *arg)
+{
+	const moduledata_t *data = arg;
+
+	if (data != NULL && data->evhand != NULL)
+		(void)data->evhand(NULL, MOD_LOAD, data->priv);
+}

@@ -1,0 +1,100 @@
+/*
+ * Compatibility shim that supplies the C99 printf format-specifier macros mbedTLS
+ * expects to find in <inttypes.h>. The mbedtls-compat directory is placed on the include
+ * path for the RP2350/Pico SDK build so that mbedTLS sources which build format strings
+ * with PRId32/PRId64 and friends compile against the SDK toolchain headers. Only the
+ * signed-decimal, unsigned and hexadecimal spellings for the 8/16/32/64-bit widths are
+ * covered here; other PRI* forms (PRIi*, PRIo*, PRIuMAX, PRIxPTR, ...) are not provided
+ * and must come from the toolchain.
+ */
+/* FreeBSD/RP2350 mbedTLS compat. */
+/*
+ * Include guard. The name is deliberately namespaced as _RP2350_INTTYPES_H_ rather than
+ * the conventional _INTTYPES_H_, so this shim and the toolchain's own <inttypes.h> can
+ * both be reached in one translation unit without one silently suppressing the other.
+ * The consequence is that the macro bodies below must match the libc spellings exactly,
+ * otherwise a compiler that sees both definitions reports a conflicting redefinition.
+ */
+#ifndef _RP2350_INTTYPES_H_
+#define _RP2350_INTTYPES_H_
+/*
+ * Pulls in the fixed-width integer typedefs (int8_t, int16_t, int32_t, int64_t and the
+ * uint*_t counterparts) that the format specifiers below have to agree with. This
+ * resolves to the RP2350 toolchain/sysroot header rather than a file in this source
+ * tree; on the arm-none-eabi target it makes int32_t an int and int64_t a long long,
+ * which is exactly the assumption the specifiers here encode.
+ */
+#include <stdint.h>
+/*
+ * Signed decimal specifiers. int8_t and int16_t are promoted to int when passed through
+ * a variadic call such as mbedtls_snprintf(), so the plain "d" conversion is the correct
+ * one for all three widths. These are string literals so they can be concatenated
+ * directly into a format string, for example mbedtls_snprintf(buf, len, "rc: " PRId32
+ * "\n", rc).
+ */
+#define PRId8 "d"
+/*
+ * Signed decimal conversion for int16_t. Like the 8-bit case, an int16_t is promoted to
+ * int before the call, so no length modifier is needed and d is the correct conversion;
+ * supplying ld or hhd here would be wrong for this target and would desynchronise the
+ * argument list.
+ */
+#define PRId16 "d"
+/*
+ * Signed decimal conversion for int32_t. int32_t is int on this 32-bit ARM target, so d
+ * matches exactly. Note that the standard header uses a different spelling on LP64
+ * hosts, which makes this literal target-specific rather than portable.
+ */
+#define PRId32 "d"
+/*
+ * int64_t is long long on this target, so the 64-bit decimal form needs the ll length
+ * modifier. Dropping it would be a format/type mismatch that -Wformat flags and that
+ * produces wrong output on platforms where the width differs.
+ */
+#define PRId64 "lld"
+/*
+ * Unsigned decimal conversion for uint8_t. The value is promoted to int (or unsigned
+ * int) at the call site, so the bare u conversion is correct and no length modifier is
+ * needed.
+ */
+#define PRIu8 "u"
+/*
+ * Unsigned decimal conversion for uint16_t. The promoted argument type is int/unsigned
+ * int, so u with no length modifier is the exact match for this target.
+ */
+#define PRIu16 "u"
+/*
+ * Unsigned decimal conversion for uint32_t. uint32_t is unsigned int on this target, so
+ * u matches without a length modifier; this is the spelling that differs from the LP64
+ * host headers.
+ */
+#define PRIu32 "u"
+/*
+ * Unsigned 64-bit form; same long long assumption as PRId64 above, with the "u"
+ * conversion instead of "d".
+ */
+#define PRIu64 "llu"
+/*
+ * Lowercase hexadecimal conversion for int8_t/uint8_t. The promoted argument is an int,
+ * so x needs no length modifier; the macro emits bare hex digits, so callers that want a
+ * 0x prefix must add the # flag to the conversion themselves.
+ */
+#define PRIx8 "x"
+/*
+ * Lowercase hexadecimal conversion for int16_t/uint16_t. Promotion to int makes the
+ * plain x conversion correct; no h or hh length modifier is used here.
+ */
+#define PRIx16 "x"
+/*
+ * Lowercase hexadecimal conversion for int32_t/uint32_t. The type is int/unsigned int on
+ * this target, so x is the exact conversion and is the form used for register dumps and
+ * hex diagnostics.
+ */
+#define PRIx32 "x"
+/*
+ * Hexadecimal 64-bit form, again with the ll length modifier. Note that no leading 0x is
+ * included: the conversion is bare, matching the libc PRIx64 spelling, so callers add
+ * their own prefix if they want one.
+ */
+#define PRIx64 "llx"
+#endif

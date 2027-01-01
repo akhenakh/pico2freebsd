@@ -1,0 +1,78 @@
+/*
+ * Public interface header for the raw bridge component of the picoBSD port. It exposes a
+ * deliberately small lifecycle API - bring-up, configuration, readiness signalling,
+ * Wi-Fi status reporting and a periodic poll hook - while leaving the shared
+ * on-the-wire/shared-memory layout to src/rawbridge_abi.h, which is pulled in below.
+ * Translation units that only need to drive the bridge include this header and receive
+ * the ABI constants transitively.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+/*
+ * Include guard for the header, using the PICO2BSD_RAWBRIDGE_H token defined on the next
+ * line. The guard matters because the bridge implementation and its consumers both reach
+ * the ABI header, and re-including the declarations would be a redefinition error.
+ */
+#ifndef PICO2BSD_RAWBRIDGE_H
+/*
+ * Include guard for this header. The macro PICO2BSD_RAWBRIDGE_H is defined here and
+ * tested on the preceding line, so the body of the header - the include of
+ * src/rawbridge_abi.h and the rawbridge_* prototypes - is seen only once per translation
+ * unit even when several include chains reach it. The guard is closed by the matching
+ * #endif at the end of the file. The header itself pulls in no config(8) options and
+ * declares no data or types, only the entry points used to drive the raw bridge:
+ * rawbridge_init(), rawbridge_set_ssid(), rawbridge_set_ready(),
+ * rawbridge_set_wifi_status() and rawbridge_poll().
+ */
+#define PICO2BSD_RAWBRIDGE_H
+
+/*
+ * Shared ABI definitions for the bridge. The include index shows src/rawbridge_abi.h
+ * supplies RB_MAGIC (an identification word used to validate the shared region),
+ * RB_FRAME_MAX (the largest frame the bridge can carry) and RB_RING_SLOTS (the depth of
+ * the frame ring). Those constants bound what the entry points declared below operate
+ * on, so producer and consumer must be built against the same values.
+ */
+#include "rawbridge_abi.h"
+
+/*
+ * Bring-up entry point for the bridge. It takes no arguments and returns nothing, so any
+ * allocation or hardware setup it performs is handled internally and the caller is
+ * expected to invoke it exactly once, before the configuration setters and before
+ * rawbridge_poll() starts being driven.
+ */
+void rawbridge_init(void);
+/*
+ * Publishes the service set identifier the bridge should associate with. The parameter
+ * follows the plain NUL-terminated C string convention used throughout the port; the
+ * value is configuration state consumed later by the Wi-Fi bring-up whose result is
+ * reported through rawbridge_set_wifi_status().
+ */
+void rawbridge_set_ssid(const char *ssid);
+/*
+ * Marks the bridge as ready. Being argument-less and void, it is a pure state
+ * transition: it flips the readiness condition that other components observe before
+ * relying on the frame path described by the ABI constants in src/rawbridge_abi.h.
+ */
+void rawbridge_set_ready(void);
+/*
+ * Reports the outcome of the two-stage wireless bring-up. init_rc is the return code of
+ * the radio/driver initialisation step and join_rc the return code of the association
+ * attempt; keeping the two codes separate lets a status display distinguish 'the
+ * interface never came up' from 'the interface came up but the join failed'. Both are
+ * plain ints, so the implementation is free to map them onto whatever status
+ * representation the ABI exposes.
+ */
+void rawbridge_set_wifi_status(int init_rc, int join_rc);
+/*
+ * One iteration of the bridge's polling loop: the hook that advances the state machine,
+ * moves frames through the ring and refreshes the reported status. The void return means
+ * progress is observed through the state published by the other entry points, so the
+ * caller drives this from its own loop or timer rather than expecting the bridge to own
+ * a thread.
+ */
+void rawbridge_poll(void);
+
+/* End of the include guard. */
+#endif

@@ -1,0 +1,43 @@
+/*
+ * SPDX license identifier for this header. The BSD-2-Clause tag is what the project's
+ * license-scan tooling reads to classify the file, so it must stay on the first line and
+ * must not be replaced by a full license text.
+ */
+/* SPDX-License-Identifier: BSD-2-Clause */
+/*
+ * Purpose of this header: it carries a single, fixed authorized_keys entry used by the
+ * SSH public-key authentication tests in this tree. The key is a demo credential baked
+ * into the image so the test harness has a known public key to install in an
+ * authorized_keys file and to authenticate against; it is not a secret (public keys are
+ * meant to be distributed) but it is also not a key anyone should deploy.
+ */
+/* Demo authorized key for SSH public-key authentication tests. */
+/*
+ * Include guard opening. The guard name is PICO2BSD_AUTHORIZED_KEY_H rather than
+ * something derived from the file name, so it is scoped to this demo project's namespace
+ * and cannot collide with a system header of a similar name.
+ */
+#ifndef PICO2BSD_AUTHORIZED_KEY_H
+/*
+ * Defines the guard macro. Because the payload below is a static object definition
+ * rather than a declaration, the guard also matters for correctness of the
+ * one-copy-per-translation-unit expectation: without it a second inclusion would
+ * redeclare ssh_authorized_key_line in the same translation unit.
+ */
+#define PICO2BSD_AUTHORIZED_KEY_H
+/*
+ * The payload: a single authorized_keys record stored as a NUL-terminated C string. Its
+ * layout is the standard authorized_keys grammar - key type (ssh-rsa), a space, the
+ * base64 blob of the SSH wire-format public key (algorithm name, exponent, modulus), a
+ * space, then the free-form comment field, here the literal text demo-authorized which
+ * is what ssh-keygen would show as the key's identity. The trailing newline is part of
+ * the data on purpose: authorized_keys is parsed line by line, so a consumer that
+ * appends this string to a file gets a well-formed record without having to add a
+ * separator. Note that this is a static definition inside a header, so every translation
+ * unit that includes it gets its own internal-linkage copy, and a TU that includes it
+ * without referencing the symbol can trigger an unused-const-variable diagnostic.
+ */
+static const char ssh_authorized_key_line[] =
+	"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC1ryd3NsKNFK+gNKm90VsRbq7WPUayZb0lpGh+0pPqQwqwf2op+HZBQv30XbujfmesfYGtmjJsmUn988vafUXPjj2V9quf98SeYeNM39n4Q5hdp2zhAvM/qlGjcK+aWPp5FAjPtHqLLHOUJP/nshmbKg2Imf9WM/d+b3y0qnugkHZicbXWzXfiBq3vEgSUdwiwYLmZqnIc6c0ybb38uujFnuDpgj2xgJKXZDeUwgMmMUb5VCD+Wr0aqbNUclFv9wcITu9yO3ZT/BR8/mBwf2EmLzaRKUEFhTvwmzvLjoAu34GXvoZt8b4vf0NFlfhgCUu8JWCB1tUtTVf6Jm34tJ6J demo-authorized\n";
+/* Closes the include guard. */
+#endif

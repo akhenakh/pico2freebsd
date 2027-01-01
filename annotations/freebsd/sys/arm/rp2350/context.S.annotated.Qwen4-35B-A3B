@@ -1,0 +1,512 @@
+/*
+ * Assembly half of the RP2350 (Cortex-M33) machine-dependent layer. It provides the
+ * cooperative context switch used by the ULE scheduler (rp2350_switch, rp2350_throw),
+ * the two fork-resume trampolines that release a forked child from Handler mode
+ * (rp2350_fork_resume, rp2350_fork_resume_psp), the first-entry trampoline into
+ * unprivileged userland (rp_user_enter) and the SVCall, SysTick, PendSV and USBCTRL
+ * vectors (SVC_Handler, systick_handler, pendsv_handler, usbctrl_irq_handler).
+ * Everything here is Thumb state and talks to the C side through the AAPCS: arguments in
+ * r0-r3, results in r0, and r4-r11 preserved across the bl. The C counterparts live in
+ * freebsd/sys/arm/rp2350/machdep.c and, for the fork resume record, in
+ * freebsd/sys/arm/rp2350/vfs.c.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Cooperative Cortex-M33 context switch for the FreeBSD ULE scheduler.
+ *   void rp2350_switch(uint32_t **oldsp, uint32_t *newsp);
+ *   void rp2350_throw(uint32_t *newsp) __dead2;
+ */
+	/*
+	 * .syntax unified selects the unified assembly syntax, which is what allows the
+	 * Thumb-only directives (.thumb, .thumb_func) and instruction forms used throughout
+	 * this file.
+	 */
+	.syntax unified
+	/*
+	 * .thumb assembles every following instruction in Thumb state. Cortex-M cores
+	 * execute only Thumb instructions, so there is no ARM-state code anywhere in this
+	 * port.
+	 */
+	.thumb
+	/* .text places the switch and throw routines in the executable code section. */
+	.text
+	/*
+	 * .align 2 aligns the next symbol to a 4-byte boundary, as required for Thumb
+	 * function entry and for the vector/EXC_RETURN machinery that branches into these
+	 * routines.
+	 */
+	.align 2
+
+	/*
+	 * void rp2350_switch(uint32_t **oldsp, uint32_t *newsp) - cooperative context
+	 * switch. r0 is the address of a pointer that receives the outgoing thread's stack
+	 * pointer, r1 is the incoming thread's saved stack pointer. The routine saves the
+	 * nine callee-saved registers plus lr, records SP, adopts the new SP and pops the
+	 * new thread's frame, branching through the saved lr slot. It performs no interrupt
+	 * masking and touches nothing but the register file and SP, so the scheduler is
+	 * responsible for the interrupt state it runs in and for guaranteeing that newsp
+	 * points at a frame laid out exactly as the push below produces.
+	 */
+	.global rp2350_switch
+	.type rp2350_switch, %function
+rp2350_switch:
+	/*
+	 * push {r4-r11, lr} saves the nine callee-saved registers and the link register - 36
+	 * bytes - onto whichever stack SP currently selects (MSP in Handler mode, PSP in
+	 * Thread mode when CONTROL.SPSEL is set). The saved lr slot is what the matching pop
+	 * below turns into the branch target, so a thread's entire context is described by
+	 * the SP value stored next.
+	 */
+	push	{r4-r11, lr}
+	/*
+	 * str sp, [r0] writes the post-push stack pointer through oldsp; the caller keeps
+	 * this as the thread's saved SP and passes it back as newsp when the thread is
+	 * resumed.
+	 */
+	str	sp, [r0]
+	/*
+	 * mov sp, r1 adopts the incoming thread's frame. There is no validation: newsp must
+	 * already point at a 36-byte {r4-r11, lr} frame with the low bits clear, otherwise
+	 * the pop restores garbage and branches to a bad address.
+	 */
+	mov	sp, r1
+	/*
+	 * pop {r4-r11, pc} restores the new thread's callee-saved registers and loads PC
+	 * from the saved lr slot, which holds the return address recorded when that thread
+	 * last switched away. From this instruction the outgoing thread no longer executes.
+	 */
+	pop	{r4-r11, pc}
+	.size rp2350_switch, .-rp2350_switch
+
+	/*
+	 * void rp2350_throw(uint32_t *newsp) __dead2 - the same frame adoption as
+	 * rp2350_switch but without pushing or storing the old stack pointer, so the current
+	 * thread's context is deliberately abandoned. It is used on paths that never return
+	 * (thread teardown and similar); the outgoing stack is simply dropped, which is why
+	 * the function is declared __dead2 and must not be used where the current thread is
+	 * expected to be resumed later.
+	 */
+	.global rp2350_throw
+	.type rp2350_throw, %function
+rp2350_throw:
+	/*
+	 * mov sp, r0 - unlike rp2350_switch there is no push and no store through r0, so
+	 * nothing is left behind for a later resume of this thread.
+	 */
+	mov	sp, r0
+	/*
+	 * pop {r4-r11, pc} - identical to the switch path: the frame at newsp supplies both
+	 * the registers and the branch target.
+	 */
+	pop	{r4-r11, pc}
+	.size rp2350_throw, .-rp2350_throw
+
+/*
+ * rp2350_fork_resume releases a forked child that was created from the SVCall handler.
+ * Because fork runs in Handler mode with IPSR indicating an active SVCall, branching
+ * straight to userland would leave the exception active; the child must instead be
+ * released with an EXC_RETURN. r4 holds a pointer to struct rp_fork_resume (built by the
+ * C fork path in freebsd/sys/arm/rp2350/vfs.c), laid out as the hardware exception frame
+ * - an unused r0 slot, then r1, r2, r3, r12, lr, pc and xPSR at offsets 4..32 - followed
+ * by the callee-saved r4-r11 at offsets 36..64. The routine builds a 32-byte frame on
+ * the current (MSP) stack, fills it from that record, restores r4-r11, enables
+ * interrupts and returns with EXC_RETURN 0xFFFFFFF9 (Thread mode, MSP).
+ */
+/* Resume a forked user thread from its saved SVC register frame by building
+ * a Thread-mode exception frame and performing an EXC_RETURN.  This is
+ * required because fork is invoked from the SVC handler (Handler mode);
+ * jumping straight to userland would leave the CPU with IPSR=SVC active.
+ * r4 points to struct rp_fork_resume (see vfs.c). */
+	.global rp2350_fork_resume
+	.type rp2350_fork_resume, %function
+	.thumb_func
+rp2350_fork_resume:
+	/*
+	 * mov r12, r4 copies the resume record pointer into r12 (the intra-procedure scratch
+	 * register), because r4 itself is reloaded from the record at the end of the
+	 * sequence.
+	 */
+	mov	r12, r4
+	/* ldr r0, [r12, #0] loads the translated user stack pointer recorded for the child. */
+	ldr	r0, [r12, #0]		/* translated user SP */
+	/*
+	 * bic r0, r0, #7 clears the low three bits so the frame base is 8-byte aligned, as
+	 * both the AAPCS and the exception frame layout require.
+	 */
+	bic	r0, r0, #7		/* align frame base to 8 bytes */
+	/*
+	 * subs r0, r0, #32 reserves the eight-word hardware exception frame immediately
+	 * below the child's user stack pointer; the user SP itself is left unchanged.
+	 */
+	subs	r0, r0, #32		/* fake hardware frame below user SP */
+	/*
+	 * mov sp, r0 makes that reserved area the current stack. The frame is built on the
+	 * kernel (MSP) stack because the EXC_RETURN used at the end selects MSP as the
+	 * source stack.
+	 */
+	mov	sp, r0
+	/*
+	 * The eight load/store pairs that follow fill the frame in the order the hardware
+	 * expects on exception entry: xPSR at offset 28, PC at 24, LR at 20, r12 at 16, r3
+	 * at 12, r2 at 8, r1 at 4 and r0 at 0. Each value is taken from the matching slot of
+	 * the resume record, which mirrors this ordering.
+	 */
+	ldr	r3, [r12, #32]		/* saved xPSR */
+	str	r3, [sp, #28]
+	ldr	r3, [r12, #28]		/* saved PC after SVC */
+	str	r3, [sp, #24]
+	ldr	r3, [r12, #24]		/* saved user LR */
+	str	r3, [sp, #20]
+	ldr	r3, [r12, #20]		/* saved r12 */
+	str	r3, [sp, #16]
+	ldr	r3, [r12, #16]		/* saved r3 */
+	str	r3, [sp, #12]
+	ldr	r3, [r12, #12]		/* saved r2 */
+	str	r3, [sp, #8]
+	ldr	r3, [r12, #8]		/* saved r1 */
+	str	r3, [sp, #4]
+	/*
+	 * movs r3, #0 forces r0 to zero in the child's frame: fork() returns 0 in the child,
+	 * and the exception return loads r0 from this slot the first time the child runs.
+	 */
+	movs	r3, #0			/* fork returns 0 in the child */
+	str	r3, [sp, #0]
+	/*
+	 * The callee-saved registers r5-r11 are restored from offsets 40..64 and r4 from
+	 * offset 36. r4 is loaded last because r12 still holds the record pointer; after
+	 * these loads the child's full register file is in place.
+	 */
+	ldr	r5, [r12, #40]
+	ldr	r6, [r12, #44]
+	ldr	r7, [r12, #48]
+	ldr	r8, [r12, #52]
+	ldr	r9, [r12, #56]
+	ldr	r10, [r12, #60]
+	ldr	r11, [r12, #64]
+	ldr	r4, [r12, #36]
+	/*
+	 * cpsie i clears CPSR.I so interrupts are enabled before the child runs; without it
+	 * the resumed thread would execute with IRQs masked.
+	 */
+	cpsie	i
+	/*
+	 * ldr lr, =0xfffffff9 loads the EXC_RETURN magic value: bit 2 clear selects the MSP,
+	 * bit 3 clear selects Thread mode, and the remaining bits request an integer-only
+	 * register restore with no lazy floating-point state. The assembler places the
+	 * constant in a literal pool.
+	 */
+	ldr	lr, =0xfffffff9		/* EXC_RETURN: Thread mode, MSP */
+	/*
+	 * bx lr with an EXC_RETURN value is not an ordinary branch: the core recognises the
+	 * magic value and performs an exception return, popping the eight-word frame from
+	 * the selected stack into the register file, restoring xPSR and clearing IPSR so the
+	 * child runs in Thread mode with SVCall no longer active.
+	 */
+	bx	lr
+	/*
+	 * .ltorg flushes the pending literal pool into the current section so the
+	 * =0xfffffff9 constant is emitted within reach of the ldr above.
+	 */
+	.ltorg
+	.size rp2350_fork_resume, .-rp2350_fork_resume
+
+/*
+ * rp2350_fork_resume_psp is the unprivileged counterpart of rp2350_fork_resume: the
+ * child thread runs on its process stack pointer, so the frame is written into the PSP
+ * stack and the return uses EXC_RETURN 0xfffffffd, whose bit 2 selects PSP instead of
+ * MSP. The record layout, the 8-byte alignment fixup, the 32-byte frame reservation and
+ * the r0 = 0 fork return value are identical; only the destination stack and the
+ * EXC_RETURN value differ.
+ */
+/* Resume a forked unprivileged user thread on its PSP stack.  The handler
+ * builds a PSP exception frame and returns via EXC_RETURN 0xfffffffd. */
+	.global rp2350_fork_resume_psp
+	.type rp2350_fork_resume_psp, %function
+	.thumb_func
+rp2350_fork_resume_psp:
+	/*
+	 * mov r12, r4 - same reason as in the MSP variant: r4 is overwritten from the record
+	 * itself at the end of the sequence.
+	 */
+	mov	r12, r4
+	ldr	r0, [r12, #0]		/* translated user SP */
+	bic	r0, r0, #7
+	subs	r0, r0, #32
+	/*
+	 * msr psp, r0 installs the frame base as the process stack pointer. The stores that
+	 * follow write directly into that PSP stack through the r2 alias, so the frame is
+	 * materialised in the child's own stack before the exception return loads SP from
+	 * PSP.
+	 */
+	msr	psp, r0
+	/*
+	 * mov r2, r0 keeps the frame base in r2 for the store sequence; r2 is used only as
+	 * an address base and is never clobbered by the ldr r3 / str r3 pairs.
+	 */
+	mov	r2, r0
+	ldr	r3, [r12, #32]
+	str	r3, [r2, #28]
+	ldr	r3, [r12, #28]		/* PC */
+	str	r3, [r2, #24]
+	ldr	r3, [r12, #24]		/* user LR */
+	str	r3, [r2, #20]
+	ldr	r3, [r12, #20]		/* r12 */
+	str	r3, [r2, #16]
+	ldr	r3, [r12, #16]		/* r3 */
+	str	r3, [r2, #12]
+	ldr	r3, [r12, #12]		/* r2 */
+	str	r3, [r2, #8]
+	ldr	r3, [r12, #8]		/* r1 */
+	str	r3, [r2, #4]
+	/*
+	 * movs r3, #0 followed by str r3, [r2, #0] again forces the child's r0 to zero so
+	 * that fork() appears to return 0 in the child.
+	 */
+	movs	r3, #0			/* fork returns 0 in child */
+	str	r3, [r2, #0]
+	ldr	r5, [r12, #40]
+	ldr	r6, [r12, #44]
+	ldr	r7, [r12, #48]
+	ldr	r8, [r12, #52]
+	ldr	r9, [r12, #56]
+	ldr	r10, [r12, #60]
+	ldr	r11, [r12, #64]
+	ldr	r4, [r12, #36]
+	/* cpsie i enables interrupts before the exception return, matching the MSP variant. */
+	cpsie	i
+	/*
+	 * EXC_RETURN 0xfffffffd: bit 2 set selects the PSP, bit 3 clear selects Thread mode,
+	 * integer-only restore. The core takes SP from PSP rather than from the current MSP.
+	 */
+	ldr	lr, =0xfffffffd		/* EXC_RETURN: Thread mode, PSP */
+	/*
+	 * bx lr triggers the exception return; the hardware loads r0-r3, r12, lr, pc and
+	 * xPSR from the PSP frame built above and resumes the child in Thread mode.
+	 */
+	bx	lr
+	.ltorg
+	.size rp2350_fork_resume_psp, .-rp2350_fork_resume_psp
+
+/*
+ * rp_user_enter is the first entry into unprivileged userland: r0 holds the user entry
+ * point and r1 the top of the user stack. The sequence installs PSP, enables interrupts,
+ * switches CONTROL to nPRIV|SPSEL and branches to the entry point. Because the CONTROL
+ * write takes effect for the instructions after the following isb, the trampoline itself
+ * must still be fetchable and executable at unprivileged level - hence the dedicated
+ * .mpu_tramp section, the 32-byte alignment and the padding below.
+ */
+/* Enter unprivileged userland on a dedicated PSP stack.  r0=entry, r1=top.
+ * This tiny trampoline lives in a dedicated 32-byte MPU region so the
+ * instruction fetch after dropping privilege is still mapped. */
+	/*
+	 * .section .mpu_tramp, "ax" places the trampoline in an allocated, executable
+	 * section that the MPU setup maps into its own region, separate from the rest of the
+	 * kernel text which unprivileged code may not access.
+	 */
+	.section .mpu_tramp, "ax"
+	/*
+	 * .balign 32 aligns the trampoline to the 32-byte MPU region granularity so a single
+	 * region can describe it exactly.
+	 */
+	.balign 32
+	.global rp_user_enter
+	.type rp_user_enter, %function
+	.thumb_func
+rp_user_enter:
+	/*
+	 * msr psp, r1 installs the top of the user stack as the process stack pointer;
+	 * userland then runs with SPSEL selecting PSP.
+	 */
+	msr	psp, r1
+	/*
+	 * isb forces an instruction synchronization barrier so the PSP write is complete and
+	 * observed before the privilege change below.
+	 */
+	isb
+	/*
+	 * cpsie i enables interrupts; userland runs with IRQs enabled and relies on the
+	 * SysTick and USBCTRL vectors in this file.
+	 */
+	cpsie	i
+	/*
+	 * movs r2, #3 builds the CONTROL value: bit 0 (nPRIV) drops to unprivileged level
+	 * and bit 1 (SPSEL) selects the PSP as the active stack pointer for Thread mode.
+	 */
+	movs	r2, #3			/* CONTROL.nPRIV | SPSEL */
+	/*
+	 * msr control, r2 performs the privilege drop. From the next executed instruction
+	 * the core is unprivileged, so everything after this point must live in memory the
+	 * MPU still permits.
+	 */
+	msr	control, r2
+	/*
+	 * isb after the CONTROL write is required: it ensures subsequent instructions
+	 * execute with the new privilege level and stack selection instead of stale pipeline
+	 * state.
+	 */
+	isb
+	/*
+	 * bx r0 transfers control to the user entry point, unprivileged and on PSP. There is
+	 * no return path through here - userland comes back only through SVC_Handler.
+	 */
+	bx	r0
+	.size rp_user_enter, .-rp_user_enter
+	/*
+	 * .space 32 - (. - rp_user_enter) pads the trampoline out to exactly 32 bytes so it
+	 * occupies one whole MPU region and does not spill into following memory that may
+	 * not be mapped for unprivileged access.
+	 */
+	.space	32 - (. - rp_user_enter)
+	/* .text returns to the normal code section for the exception vectors below. */
+	.text
+
+/*
+ * SVC_Handler is the SVCall vector (exception 11). On entry the hardware has already
+ * stacked r0-r3, r12, lr, pc and xPSR on the thread's stack and set IPSR to 11. The
+ * handler adds the callee-saved r4-r11 and lr on the kernel stack and hands both frame
+ * pointers to the C dispatcher rp_svc_dispatch, which performs the syscall and may
+ * rewrite the user registers in the hardware frame. The trailing bx lr uses the
+ * EXC_RETURN value still held in lr to return to Thread mode.
+ */
+/* Cortex-M33 SVCall: save r4-r11, pass a pointer to the saved register
+ * frame to the C syscall dispatcher, then exception-return. */
+	.global SVC_Handler
+	.type SVC_Handler, %function
+	.thumb_func
+SVC_Handler:
+	/*
+	 * push {r4-r11, lr} builds the kernel-side frame on MSP (36 bytes). The pointer to
+	 * it is what the C dispatcher receives in r0, so it can inspect or adjust the
+	 * registers saved on the syscall path.
+	 */
+	push	{r4-r11, lr}		/* kernel stack (MSP) */
+	/* mov r0, sp passes the kernel frame as the first argument to the dispatcher. */
+	mov	r0, sp			/* saved r4-r11, lr */
+	/*
+	 * mrs r1, psp reads the process stack pointer, which is where the hardware stacked
+	 * the user frame. This assumes SVCall is only ever taken from unprivileged Thread
+	 * mode, the invariant of this port's syscall path. The second argument lets the
+	 * dispatcher read and update the user context's r0-r3, r12, lr and xPSR.
+	 */
+	mrs	r1, psp			/* user hardware frame */
+	/*
+	 * bl rp_svc_dispatch calls the C syscall dispatcher. It must preserve r4-r11 and
+	 * leave lr holding the EXC_RETURN value so the pop/bx sequence below can perform the
+	 * exception return.
+	 */
+	bl	rp_svc_dispatch
+	/*
+	 * pop {r4-r11, lr} restores the kernel frame and reloads the EXC_RETURN value into
+	 * lr.
+	 */
+	pop	{r4-r11, lr}
+	/* cpsie i re-enables interrupts before returning to userland. */
+	cpsie	i
+	/*
+	 * bx lr with the EXC_RETURN value performs the exception return, restoring the user
+	 * frame from PSP and clearing IPSR.
+	 */
+	bx	lr
+	.size SVC_Handler, .-SVC_Handler
+
+/*
+ * systick_handler is the SysTick exception vector, the source of the periodic hardware
+ * tick that drives timekeeping and, through the scheduler, preemption. Only lr is saved
+ * because the C handler rp2350_systick_isr follows the AAPCS and preserves r4-r11
+ * itself, and the hardware frame (r0-r3, r12, lr, pc, xPSR) is restored automatically by
+ * the exception return.
+ */
+/* Cortex-M33 SysTick hardware tick and PendSV reschedule hook. */
+	.global systick_handler
+	.type systick_handler, %function
+	.thumb_func
+systick_handler:
+	/* push {lr} keeps the EXC_RETURN value across the C call; nothing else needs saving. */
+	push	{lr}
+	/* bl rp2350_systick_isr performs the tick work in C. */
+	bl	rp2350_systick_isr
+	/*
+	 * pop {pc} loads PC from the saved EXC_RETURN, which is the exception return back to
+	 * whatever was interrupted.
+	 */
+	pop	{pc}
+	.size systick_handler, .-systick_handler
+
+	/*
+	 * pendsv_handler is the PendSV vector, the standard place to perform a preemptive
+	 * context switch on Cortex-M: PendSV is pended by the scheduler and runs at the
+	 * lowest interrupt priority, so the switch happens only after all other interrupt
+	 * handling has completed and the core is in a consistent state. The handler passes
+	 * the kernel frame and the current PSP to rp2350_pendsv_preempt, which saves the
+	 * outgoing thread and arranges the incoming one.
+	 */
+	.global pendsv_handler
+	.type pendsv_handler, %function
+	.thumb_func
+pendsv_handler:
+	/*
+	 * push {r4-r11, lr} saves the callee-saved registers and the EXC_RETURN value on the
+	 * current kernel stack (36 bytes).
+	 */
+	push	{r4-r11, lr}
+	/*
+	 * mov r0, sp - first argument: pointer to the saved r4-r11 and to the EXC_RETURN
+	 * value.
+	 */
+	mov	r0, sp			/* saved r4-r11, EXC_RETURN */
+	/*
+	 * mrs r1, psp - second argument: the interrupted thread's process stack, i.e. the
+	 * user hardware frame, so the C code can save or adjust it.
+	 */
+	mrs	r1, psp
+	/*
+	 * bl rp2350_pendsv_preempt saves the current thread context and selects the next
+	 * one. If it switches SP onto another thread's kernel stack, the pop below resumes
+	 * that thread's registers rather than this one's.
+	 */
+	bl	rp2350_pendsv_preempt
+	/*
+	 * pop {r4-r11, lr} restores from whatever stack SP points at when the call returns,
+	 * and reloads the EXC_RETURN value.
+	 */
+	pop	{r4-r11, lr}
+	/*
+	 * cpsie i re-enables interrupts, then bx lr performs the exception return using the
+	 * EXC_RETURN value; the hardware restores the frame of whichever thread is now
+	 * current.
+	 */
+	cpsie	i
+	bx	lr
+	.size pendsv_handler, .-pendsv_handler
+
+/*
+ * usbctrl_irq_handler is the NVIC IRQ 14 (USBCTRL_IRQ) vector for the RP2350 USB
+ * controller. It exists so setup and buffer events are serviced by interrupt rather than
+ * polled, keeping the USB CDC ACM console used by this port responsive even while a
+ * kernel thread busy-waits. The body is a thin wrapper around the C handler
+ * rp_usb_cdc_irq.
+ */
+/* RP2350 USBCTRL_IRQ (NVIC IRQ 14): service setup/buffer events promptly so
+ * the host sees a responsive device even while a kernel thread busy-waits. */
+	.global usbctrl_irq_handler
+	.type usbctrl_irq_handler, %function
+	.thumb_func
+usbctrl_irq_handler:
+	/*
+	 * push {r4, lr} saves the link register (holding the EXC_RETURN value) and r4;
+	 * pushing two registers also keeps SP 8-byte aligned as the AAPCS requires at a call
+	 * boundary.
+	 */
+	push	{r4, lr}
+	/*
+	 * bl rp_usb_cdc_irq services the controller in C: handling setup and buffer events
+	 * for the USB CDC ACM console.
+	 */
+	bl	rp_usb_cdc_irq
+	/*
+	 * pop {r4, pc} restores r4 and loads PC from the saved EXC_RETURN, returning from
+	 * the interrupt.
+	 */
+	pop	{r4, pc}
+	.size usbctrl_irq_handler, .-usbctrl_irq_handler

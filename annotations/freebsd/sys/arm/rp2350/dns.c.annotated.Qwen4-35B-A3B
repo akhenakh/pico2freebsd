@@ -1,0 +1,482 @@
+/*
+ * DNS A-record resolver used by the kernel shell. It builds a DNS query by hand, sends
+ * it over a real FreeBSD UDP socket (socreate()/sosend()/soreceive()) to the resolver
+ * address recorded from the DHCP lease in freebsd/sys/arm/rp2350/ethernet.c, and parses
+ * the answer records back into printable text. Everything runs in kernel thread context
+ * on the single RP2350 CPU, so the code polls the raw Ethernet bridge instead of
+ * sleeping on the socket; the only caller is shell_one() in
+ * freebsd/sys/arm/rp2350/shell.c, which serves the dns and nslookup commands.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Small DNS A-record resolver for the FreeBSD/RP2350 kernel shell.  Queries
+ * the DHCP-configured resolver over a real FreeBSD UDP socket through the
+ * imported mbuf/socket/netinet stack and et0.
+ */
+/*
+ * Basic kernel parameters and the fundamental types (size_t, u_int, NULL) used
+ * throughout the resolver.
+ */
+#include <sys/param.h>
+/*
+ * Kernel core prototypes: snprintf(), bzero(), memcpy(), strchr(), strlen() and DELAY(),
+ * the busy-wait that paces the reply-polling loop below.
+ */
+#include <sys/systm.h>
+/*
+ * errno values returned by the socket layer (socreate(), sosend(), soreceive()) and
+ * printed in the diagnostic strings.
+ */
+#include <sys/errno.h>
+/*
+ * struct proc and the curthread/thread0 globals, needed because socreate() takes the
+ * calling thread's credential.
+ */
+#include <sys/proc.h>
+/*
+ * Socket API: socreate(), sosend(), soreceive(), soclose() plus the PF_INET, SOCK_DGRAM,
+ * IPPROTO_UDP and MSG_DONTWAIT constants used below.
+ */
+#include <sys/socket.h>
+/*
+ * struct socket, the kernel socket object created by socreate() and released by
+ * soclose() on every exit path.
+ */
+#include <sys/socketvar.h>
+/*
+ * Time declarations pulled in by the socket headers; also the home of the timeval types
+ * used across the network stack.
+ */
+#include <sys/time.h>
+/*
+ * struct ucred and thread0.td_ucred, borrowed by this kernel thread so the socket layer
+ * has a credential to attach to the new socket.
+ */
+#include <sys/ucred.h>
+/*
+ * struct uio and struct iovec, the kernel I/O descriptors used to hand the query and
+ * reply buffers to sosend()/soreceive().
+ */
+#include <sys/uio.h>
+
+/*
+ * AF_INET, struct sockaddr_in, IPPROTO_UDP and the htons()/htonl() byte-order macros
+ * used to describe the DNS endpoint.
+ */
+#include <netinet/in.h>
+
+/*
+ * Cross-file hooks into freebsd/sys/arm/rp2350/ethernet.c: rp_eth_get_dns() returns the
+ * resolver address from the current DHCP lease in host byte order (zero until a lease is
+ * bound), rp_eth_poll() drains the shared-SRAM RX ring and the network ISR queue, and
+ * rp_eth_arp_resolve() blocks until the resolver's MAC address is present in the
+ * interface LLTABLE.
+ */
+extern uint32_t rp_eth_get_dns(void);
+extern void rp_eth_poll(void);
+extern int rp_eth_arp_resolve(uint32_t ip_host);
+
+/*
+ * Wire-format constants. DNS_PORT is the well-known DNS UDP port, DNS_HEADER_LEN is the
+ * 12-octet fixed DNS header (ID, FLAGS, QDCOUNT, ANCOUNT, NSCOUNT, ARCOUNT), and
+ * DNS_MAX_NAME is the RFC 1035 limit of 255 octets for a domain name.
+ */
+#define	DNS_PORT		53
+/*
+ * Size of the fixed DNS message header (RFC 1035 section 4.1.1): 2 bytes ID, 2 bytes
+ * flags, then QDCOUNT, ANCOUNT, NSCOUNT and ARCOUNT as two-byte big-endian counts.
+ * rp_dns_resolve() uses it both as the offset where the question name starts when
+ * building the query and as the minimum length accepted for a reply, so any datagram
+ * shorter than this is treated as unusable.
+ */
+#define	DNS_HEADER_LEN		12
+/*
+ * Upper bound on the wire length of a DNS domain name: 255 octets of length-prefixed
+ * labels plus the terminating zero-length label. rp_dns_encode_name() rejects names
+ * whose strlen() reaches this value and stops emitting labels once the running total
+ * would reach it, which keeps the encoded name inside the 512-byte static query buffer.
+ */
+#define	DNS_MAX_NAME		255
+
+/*
+ * Query ID counter, incremented for every query so a received datagram can be matched
+ * against the request that produced it. It is only touched from the shell thread and
+ * carries no lock; rp_dns_resolve() deliberately skips the value 0 so that a reply ID
+ * can never be confused with an untouched buffer.
+ */
+static uint16_t rp_dns_next_id;
+
+/*
+ * Encode a dotted domain name into the DNS label sequence: each label is prefixed by a
+ * length octet and the name is terminated by a zero-length root label, as required by
+ * RFC 1035 section 3.1. Returns the number of octets written into out, or -1 when the
+ * name is empty, reaches DNS_MAX_NAME, contains an empty or over-long label, or does not
+ * fit in cap. Only rp_dns_resolve() calls it, and it never emits compression pointers.
+ */
+static int
+rp_dns_encode_name(const char *name, uint8_t *out, size_t cap)
+{
+	const char *p = name;
+	size_t pos = 0;
+	size_t total = 0;
+
+	/*
+	 * Reject the empty name and any name whose textual length reaches the 255-octet
+	 * limit. The encoded form is always longer than the textual form (one length octet
+	 * per label plus the root terminator), so this is a cheap first cut and the
+	 * per-label checks below are what actually enforce the format.
+	 */
+	if (name == NULL || name[0] == '\0')
+		return (-1);
+	if (strlen(name) >= DNS_MAX_NAME)
+		return (-1);
+	/*
+	 * Walk the name label by label. strchr() locates the next dot and len is the label
+	 * length, which must be between 1 and 63 octets because the length prefix is a
+	 * single byte. total accumulates the encoded size for the DNS_MAX_NAME test while
+	 * pos tracks the write position in out; the pos + len + 2 > cap condition reserves
+	 * room for the length octet and the trailing root label.
+	 */
+	while (*p != '\0') {
+		const char *dot = strchr(p, '.');
+		size_t len = dot != NULL ? (size_t)(dot - p) : strlen(p);
+
+		if (len == 0 || len > 63)
+			return (-1);
+		total += len + 1;
+		if (total >= DNS_MAX_NAME || pos + len + 2 > cap)
+			return (-1);
+		out[pos++] = (uint8_t)len;
+		memcpy(out + pos, p, len);
+		pos += len;
+		/*
+		 * A trailing dot, as in an FQDN such as example.com., is accepted: after
+		 * consuming it the loop breaks instead of emitting an empty label, which would
+		 * be rejected by the len == 0 test.
+		 */
+		if (dot == NULL) {
+			p += len;
+			break;
+		}
+		p = dot + 1;
+		if (*p == '\0')
+			break;
+	}
+	/*
+	 * Emit the root label (a single zero octet) and return the total encoded length.
+	 * This cap check is the last chance to avoid overflowing the caller's query buffer.
+	 */
+	if (pos + 1 > cap)
+		return (-1);
+	out[pos++] = 0;
+	return ((int)pos);
+}
+
+/*
+ * Advance *off past one domain name inside a received DNS message. A name is either a
+ * sequence of length-prefixed labels ending in a zero octet, or a compression pointer
+ * whose top two bits are set. Returns 0 on success with *off pointing just past the
+ * name, or -1 if the message is truncated or carries a reserved label type. Compression
+ * targets are never followed, which is safe here because the parser only needs record
+ * boundaries, not reconstructed names.
+ */
+static int
+rp_dns_skip_name(const uint8_t *msg, size_t len, size_t *off)
+{
+	size_t p = *off;
+
+	/*
+	 * Scan labels until the terminating zero octet. Each iteration validates that the
+	 * label length b fits inside the received datagram before skipping it, so a
+	 * malformed or truncated reply can never make the parser read past got octets of the
+	 * static reply buffer.
+	 */
+	while (p < len) {
+		uint8_t b = msg[p];
+
+		if (b == 0) {
+			*off = p + 1;
+			return (0);
+		}
+		/*
+		 * Compression pointer: the two octets starting at p are the pointer, so the name
+		 * ends here and *off advances by two. A pointer that would run off the end of
+		 * the message is rejected as malformed.
+		 */
+		if ((b & 0xc0) == 0xc0) {
+			if (p + 1 >= len)
+				return (-1);
+			*off = p + 2;
+			return (0);
+		}
+		/*
+		 * Reserved label types. The 0xc0 test above already caught pointers, so any
+		 * remaining value with the high bits set (the 0x40 and 0x80 prefixes) is not a
+		 * legal label length and the message is treated as malformed.
+		 */
+		if ((b & 0xc0) != 0)
+			return (-1);
+		if (p + 1 + b > len)
+			return (-1);
+		p += 1 + b;
+	}
+	return (-1);
+}
+
+/*
+ * Resolve a name to IPv4 A records and append one printable line per record to out. The
+ * exchange is synchronous and cooperative: the resolver address comes from the DHCP
+ * lease, ARP is resolved first, the query is sent with MSG_DONTWAIT, and the reply is
+ * collected by polling the raw Ethernet bridge in a bounded loop rather than sleeping,
+ * because this port has no interrupt-driven socket wakeup path. Returns the number of
+ * octets written into out, or the length snprintf() would have needed for the error
+ * message; shell_one() in freebsd/sys/arm/rp2350/shell.c uses that value to advance its
+ * output cursor.
+ */
+int
+rp_dns_resolve(const char *name, char *out, size_t cap)
+{
+	struct sockaddr_in dst;
+	struct socket *so = NULL;
+	struct uio uio;
+	struct iovec iov;
+	/*
+	 * Query and reply buffers are static rather than automatic: 512 bytes each is a
+	 * large fraction of the 4096-byte kthread stacks allocated by rp_kthread_setup() in
+	 * freebsd/sys/arm/rp2350/sched.c, so keeping them out of the stack protects the
+	 * shell thread from overflowing its own frame.
+	 */
+	static uint8_t query[512], reply[512];
+	uint32_t server;
+	uint16_t id, flags, qdcount, ancount;
+	size_t qlen, off, got;
+	size_t used = 0;
+	int error, i, found = 0, n;
+	uint8_t *p;
+
+	/*
+	 * Argument and configuration checks. A zero cap means the caller has no room for
+	 * output, so nothing is done; a missing name, or a zero resolver address because no
+	 * DHCP lease has been bound yet, produces a diagnostic instead of any socket
+	 * activity.
+	 */
+	if (cap == 0)
+		return (0);
+	if (name == NULL || name[0] == '\0')
+		return (snprintf(out, cap, "dns: missing name\n"));
+	server = rp_eth_get_dns();
+	if (server == 0)
+		return (snprintf(out, cap, "dns: no resolver configured\n"));
+	/*
+	 * Borrow thread0's credentials. Kernel threads created by kthread_add() in
+	 * freebsd/sys/arm/rp2350/sched.c have no ucred of their own, and socreate() requires
+	 * a non-NULL credential, so the shell thread temporarily adopts the swapper's.
+	 */
+	curthread->td_ucred = thread0.td_ucred;
+	curthread->td_realucred = thread0.td_realucred;
+	/*
+	 * Resolve the resolver's link-layer address before sending. rp_eth_arp_resolve() in
+	 * freebsd/sys/arm/rp2350/ethernet.c loops on arpresolve() while pumping
+	 * rp_eth_poll(), so the first UDP send already has a usable next hop; a timeout here
+	 * means the CYW43439 bridge is not carrying traffic.
+	 */
+	if (rp_eth_arp_resolve(server) != 0)
+		return (snprintf(out, cap, "dns: ARP timeout for resolver\n"));
+
+	/*
+	 * Build the DNS query in the static buffer. The 12-octet header is filled in by
+	 * hand: the ID from rp_dns_next_id (skipping 0 so a stale reply cannot be mistaken
+	 * for this one), the RD (recursion desired) flag in query[2], and QDCOUNT = 1 in
+	 * query[5]. rp_dns_encode_name() writes the QNAME into the space left after the
+	 * header, then QTYPE 1 (A) and QCLASS 1 (IN) are appended; qlen ends up as the exact
+	 * datagram length handed to sosend().
+	 */
+	bzero(query, sizeof(query));
+	id = ++rp_dns_next_id;
+	if (id == 0)
+		id = ++rp_dns_next_id;
+	query[0] = (uint8_t)(id >> 8);
+	query[1] = (uint8_t)id;
+	query[2] = 0x01;	/* RD */
+	query[5] = 1;		/* QDCOUNT */
+	p = query + DNS_HEADER_LEN;
+	n = rp_dns_encode_name(name, p, sizeof(query) - DNS_HEADER_LEN - 4);
+	if (n < 0)
+		return (snprintf(out, cap, "dns: invalid name %.80s\n", name));
+	qlen = (size_t)(DNS_HEADER_LEN + n);
+	query[qlen++] = 0;
+	query[qlen++] = 1;	/* QTYPE A */
+	query[qlen++] = 0;
+	query[qlen++] = 1;	/* QCLASS IN */
+
+	/*
+	 * Create a real FreeBSD UDP socket. socreate() allocates the inpcb/udpcb pair and
+	 * the socket buffer space; failure is reported directly because no socket exists yet
+	 * and there is nothing to release.
+	 */
+	error = socreate(PF_INET, &so, SOCK_DGRAM, IPPROTO_UDP,
+	    curthread->td_ucred, curthread);
+	if (error != 0)
+		return (snprintf(out, cap, "dns: socreate failed %d\n", error));
+	/*
+	 * Describe the destination and the payload, then send. The sockaddr_in must be in
+	 * network byte order (htons()/htonl()), and the uio is a single UIO_SYSSPACE iovec
+	 * because query lives in kernel memory. MSG_DONTWAIT keeps sosend() from blocking:
+	 * on this port the transmit path only queues a frame into the shared-SRAM ring in
+	 * freebsd/sys/arm/rp2350/ethernet.c.
+	 */
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(DNS_PORT);
+	dst.sin_addr.s_addr = htonl(server);
+	bzero(&uio, sizeof(uio));
+	iov.iov_base = query;
+	iov.iov_len = qlen;
+	uio.uio_iov = &iov;
+	uio.uio_iovcnt = 1;
+	uio.uio_resid = (ssize_t)qlen;
+	uio.uio_rw = UIO_WRITE;
+	uio.uio_segflg = UIO_SYSSPACE;
+	uio.uio_td = curthread;
+	error = sosend(so, (struct sockaddr *)&dst, &uio, NULL, NULL,
+	    MSG_DONTWAIT, curthread);
+	/*
+	 * Send failure path: the socket is closed before returning so the descriptor and its
+	 * mbuf cluster space are not leaked.
+	 */
+	if (error != 0) {
+		soclose(so);
+		return (snprintf(out, cap, "dns: send failed %d\n", error));
+	}
+	/*
+	 * Bounded receive loop: up to 5000 iterations of rp_eth_poll() plus a 100
+	 * microsecond DELAY(). Each pass re-arms the uio for a UIO_READ into the static
+	 * reply buffer and calls soreceive() with MSG_DONTWAIT; a datagram is accepted only
+	 * when it is at least a full header long and its first two octets match the query
+	 * ID, otherwise got is reset and polling continues. rp_eth_poll() is what actually
+	 * moves the reply out of the CYW43439 bridge ring, since nothing interrupts this
+	 * thread.
+	 */
+	got = 0;
+	for (i = 0; i < 5000; i++) {
+		int sflags = MSG_DONTWAIT;
+
+		rp_eth_poll();
+		bzero(reply, sizeof(reply));
+		bzero(&uio, sizeof(uio));
+		iov.iov_base = reply;
+		iov.iov_len = sizeof(reply);
+		uio.uio_iov = &iov;
+		uio.uio_iovcnt = 1;
+		uio.uio_resid = (ssize_t)sizeof(reply);
+		uio.uio_rw = UIO_READ;
+		uio.uio_segflg = UIO_SYSSPACE;
+		uio.uio_td = curthread;
+		error = soreceive(so, NULL, &uio, NULL, NULL, &sflags);
+		if (error == 0) {
+			got = sizeof(reply) - (size_t)uio.uio_resid;
+			if (got >= DNS_HEADER_LEN &&
+			    reply[0] == query[0] && reply[1] == query[1])
+				break;
+			got = 0;
+		}
+		DELAY(100);
+	}
+	/*
+	 * The socket is closed on every path after the loop, so the error returns below
+	 * cannot leak it. A short or absent reply is reported as a timeout.
+	 */
+	soclose(so);
+	if (got < DNS_HEADER_LEN)
+		return (snprintf(out, cap, "dns: timeout resolving %.80s\n", name));
+	/*
+	 * Validate the response header: bit 15 must be set to indicate a response rather
+	 * than a query, and the 4-bit RCODE in the low nibble must be zero. SERVFAIL (2) and
+	 * NXDOMAIN (3) get their conventional names; any other non-zero code is reported
+	 * generically.
+	 */
+	flags = (uint16_t)((reply[2] << 8) | reply[3]);
+	if ((flags & 0x8000) == 0)
+		return (snprintf(out, cap, "dns: bad reply for %.80s\n", name));
+	n = flags & 0x0f;
+	if (n != 0) {
+		const char *rcode = n == 2 ? "SERVFAIL" :
+		    n == 3 ? "NXDOMAIN" : "error";
+		return (snprintf(out, cap, "dns: %.80s: %s (rcode=%d)\n",
+		    name, rcode, n));
+	}
+	/*
+	 * Skip the question section. rp_dns_skip_name() consumes each QNAME and the four
+	 * trailing QTYPE/QCLASS octets are stepped over explicitly; a malformed question
+	 * aborts the whole parse rather than guessing at record boundaries, because every
+	 * later offset depends on off being correct.
+	 */
+	qdcount = (uint16_t)((reply[4] << 8) | reply[5]);
+	ancount = (uint16_t)((reply[6] << 8) | reply[7]);
+	off = DNS_HEADER_LEN;
+	for (i = 0; i < qdcount; i++) {
+		if (rp_dns_skip_name(reply, got, &off) != 0 || off + 4 > got)
+			return (snprintf(out, cap, "dns: malformed question\n"));
+		off += 4;
+	}
+	/*
+	 * Walk the answer section. Each record is a NAME followed by the fixed 10-octet
+	 * trailer TYPE (2), CLASS (2), TTL (4) and RDLENGTH (2), then rdlen octets of RDATA.
+	 * Every offset is bounds-checked against got before it is read, and a record that
+	 * does not fit stops the loop instead of reading past the datagram.
+	 */
+	for (i = 0; i < ancount; i++) {
+		uint16_t type, rclass, rdlen;
+
+		if (rp_dns_skip_name(reply, got, &off) != 0 ||
+		    off + 10 > got)
+			break;
+		/*
+		 * Read the fixed fields with explicit big-endian assembly rather than a uint16_t
+		 * cast, so parsing does not depend on the alignment of the static reply buffer.
+		 */
+		type = (uint16_t)((reply[off] << 8) | reply[off + 1]);
+		rclass = (uint16_t)((reply[off + 2] << 8) | reply[off + 3]);
+		rdlen = (uint16_t)((reply[off + 8] << 8) | reply[off + 9]);
+		off += 10;
+		if (off + rdlen > got)
+			break;
+		/*
+		 * Only A records (TYPE 1, CLASS 1, RDLENGTH 4) are reported; every other type is
+		 * skipped by advancing off by rdlen. The four RDATA octets are already in
+		 * network order, so they print directly as a dotted quad. The snprintf() result
+		 * is checked against the remaining space: if the line would not fit, used is
+		 * clamped to cap - 1 and the loop stops, which leaves the output NUL-terminated.
+		 */
+		if (type == 1 && rclass == 1 && rdlen == 4) {
+			int written;
+
+			if (used >= cap)
+				break;
+			written = snprintf(out + used, cap - used,
+			    "dns: %s -> %u.%u.%u.%u\n", name,
+			    reply[off], reply[off + 1], reply[off + 2],
+			    reply[off + 3]);
+			if (written <= 0)
+				break;
+			if ((size_t)written >= cap - used) {
+				used = cap - 1;
+				found++;
+				break;
+			}
+			used += (size_t)written;
+			found++;
+		}
+		off += rdlen;
+	}
+	/*
+	 * If no A record was accepted, report that; otherwise return the number of octets
+	 * written, which shell_one() in freebsd/sys/arm/rp2350/shell.c uses to advance its
+	 * output cursor for the next command in a semicolon-separated line.
+	 */
+	if (found == 0)
+		return (snprintf(out, cap, "dns: %.80s: no A records\n", name));
+	return ((int)used);
+}

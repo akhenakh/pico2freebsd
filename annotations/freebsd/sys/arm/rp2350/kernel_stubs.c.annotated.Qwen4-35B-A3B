@@ -1,0 +1,401 @@
+/*
+ * Minimal kernel primitive layer for the RP2350 (Cortex-M33) port. It instantiates the
+ * small set of kernel globals and functions that the imported FreeBSD sources
+ * sys/kern/init_main.c, sys/kern/subr_prf.c, sys/kern/subr_sbuf.c and
+ * sys/kern/subr_msgbuf.c reference at link time, so that their SYSINIT constructors can
+ * execute during early boot. There is no virtual memory, no userland and no preemptive
+ * scheduling in this environment, so every routine and object below is deliberately
+ * trivial: it satisfies the declaration, type and calling convention without
+ * implementing real behaviour. The invariant to keep in mind is that nothing here may
+ * block, fault or sleep, and nothing here may call back into code that is not yet
+ * usable.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Kernel stubs: enough FreeBSD kernel primitives to let real
+ * sys/kern/init_main.c + subr_prf.c + subr_sbuf.c + subr_msgbuf.c run their
+ * SYSINITs on the RP2350.
+ */
+/*
+ * Basic kernel parameters and the standard type/macro set (MAXPATHLEN, min(), max(),
+ * howmany(), and the fundamental integer types) that every other header below relies on.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel prototypes: the memory and string routines (memcpy, memset, memmove,
+ * bcopy) and the general system definitions the imported sys/kern sources expect to see.
+ */
+#include <sys/systm.h>
+/*
+ * Console interface declarations: the console device state and hooks that the printf and
+ * message-buffer code in the imported sources refers to.
+ */
+#include <sys/cons.h>
+/*
+ * errno values; ENAMETOOLONG is the only one actually returned here, by the copyinstr()
+ * stub below.
+ */
+#include <sys/errno.h>
+/*
+ * Kernel-wide declarations for the boot path: kernel state globals and the boot-time
+ * hooks referenced by sys/kern/init_main.c.
+ */
+#include <sys/kernel.h>
+/*
+ * KASSERT/KASSERTF macros. The imported sources are full of assertions, so they must at
+ * least compile in this port; whether they fire depends on the port's assertion policy.
+ */
+#include <sys/kassert.h>
+/*
+ * Generic lock primitives (struct lock_manager, lockinit()) that underlie both struct
+ * mtx and struct sx.
+ */
+#include <sys/lock.h>
+/*
+ * Allocator interface (MALLOC_DECLARE, MALLOC_DEFINE, malloc(), free()); included so
+ * that allocator references from the imported sources resolve to real symbols.
+ */
+#include <sys/malloc.h>
+/*
+ * mbuf definitions (struct mbuf, MGET, m_getcl and the cluster machinery) needed because
+ * the console and message-buffer code in the imported sources touches mbuf types.
+ */
+#include <sys/mbuf.h>
+/*
+ * struct msgbuf and the message-buffer API (msgbufinit(), msgbuf_write(), msgbuf_read())
+ * whose backing store, consmsgbuf, is defined below.
+ */
+#include <sys/msgbuf.h>
+/*
+ * struct mtx and the mtx_init()/mtx_lock()/mtx_unlock() declarations for the msgbuf_lock
+ * object defined below.
+ */
+#include <sys/mutex.h>
+/*
+ * struct proc, struct session and the process-tree declarations referenced by
+ * sys/kern/init_main.c and by the sess_hold()/sess_release() stubs.
+ */
+#include <sys/proc.h>
+/*
+ * struct sbuf and the sbuf_*() API implemented by sys/kern/subr_sbuf.c, which is
+ * imported into this port and needs its type definitions.
+ */
+#include <sys/sbuf.h>
+/*
+ * struct sx and the sx_init()/sx_xlock()/sx_xunlock() declarations for the proctree_lock
+ * object defined below.
+ */
+#include <sys/sx.h>
+/*
+ * SYSCTL_HANDLER_ARGS, struct sysctl_oid and struct sysctl_req: the types used by the
+ * sysctl handler stubs and by the parent OID objects defined below.
+ */
+#include <sys/sysctl.h>
+/*
+ * time_t and the timekeeping globals (time_second, time_uptime) that are declared
+ * volatile below.
+ */
+#include <sys/time.h>
+/* struct tty and the tty_checkoutq()/tty_putchar() prototypes stubbed below. */
+#include <sys/tty.h>
+/*
+ * struct uio and the uiomove() interface; the console and sysctl code in the imported
+ * sources passes uio structures around.
+ */
+#include <sys/uio.h>
+/*
+ * Boot-trace interface: the boottrace() prototype and the boottrace_enabled gate stubbed
+ * below.
+ */
+#include <sys/boottrace.h>
+
+/*
+ * These are definitions, not declarations. In a full kernel each of these objects lives
+ * in the subsystem that owns it; here they are instantiated in this translation unit
+ * purely so the imported sys/kern sources link. All of them start zeroed in BSS and none
+ * is initialised by mtx_init() or sx_init(), which is only safe because boot is
+ * single-core and cooperative and no code path actually takes these locks.
+ */
+/* Kernel globals referenced by the imported FreeBSD sources. */
+/*
+ * Serialization lock for the console message buffer. sys/kern/subr_msgbuf.c guards
+ * writes to consmsgbuf and its readers with this mutex; leaving it uninitialised is
+ * acceptable only because nothing in this port ever locks it.
+ */
+struct mtx msgbuf_lock;
+/*
+ * Shared lock protecting the process list (the parent/child tree). Referenced by the
+ * process-tree code imported from sys/kern/init_main.c; a zeroed struct sx suffices as
+ * long as no one takes it.
+ */
+struct sx proctree_lock;
+/*
+ * The console message buffer itself: the fixed-size store of log records that
+ * printf()/logprintf() append to and that the console drains. Defining it here gives
+ * sys/kern/subr_msgbuf.c and sys/kern/subr_prf.c their backing storage.
+ */
+struct msgbuf consmsgbuf;
+/*
+ * Pointer to the console tty, used by the console output paths to decide where to echo
+ * characters. It stays NULL unless the RP2350 console code installs one.
+ */
+struct tty *constty;
+/*
+ * Console mute counter. When non-zero the console output paths suppress output (the full
+ * kernel uses it to silence the console during dumps and panics); the imported sources
+ * test it, so the symbol must exist.
+ */
+int cn_mute;
+/*
+ * Simple flag consulted by the imported logging code. Nothing in this port ever sets it,
+ * so it remains zero for the whole boot.
+ */
+int log_open;
+/*
+ * Indicator that the kernel debugger is in control. The panic and printf paths check it
+ * to avoid touching shared state while a debugger owns the machine; it is always zero
+ * here.
+ */
+int kdb_active;
+/*
+ * Storage for the panic message pointer. The full kernel's panic path sets this before
+ * halting; this port only needs the symbol to exist for the imported references.
+ */
+const char *panicstr;
+/*
+ * Pointer to the process associated with the page fault being handled by the VM fault
+ * path. Present only to satisfy link-time references, since this port has no virtual
+ * memory.
+ */
+struct proc *pageproc;
+/*
+ * Seconds since boot. Declared volatile because it is read from contexts that do not
+ * hold a lock; nothing in this file advances it, so it stays zero unless the port's
+ * timer code updates it.
+ */
+volatile time_t time_uptime;
+/*
+ * Wall-clock seconds since the epoch, maintained by the timekeeping code in a full
+ * kernel. It exists here so the imported sources can read it without a link error.
+ */
+volatile time_t time_second;
+/*
+ * Placeholder sysctl_oid for the _kern node. The SYSCTL_NODE and SYSCTL_ADD_* macros in
+ * sys/sysctl.h expand to references to symbols named after each node, so these objects
+ * must exist for the imported sysctl declarations to link; nothing here registers or
+ * walks them.
+ */
+struct sysctl_oid sysctl___kern;
+/*
+ * Placeholder sysctl_oid for the _debug node, for the same reason as sysctl___kern
+ * above.
+ */
+struct sysctl_oid sysctl___debug;
+/*
+ * Gate read by the boot-trace instrumentation. The boottrace() stub below ignores it,
+ * but the imported sources test it, so the flag has to be defined.
+ */
+bool boottrace_enabled;
+/*
+ * Stub for the kernel's copy-out primitive. In a full kernel copyout() validates the
+ * user address and copies through the VM system, returning EFAULT when the range is not
+ * mapped; here there is no userland and no vm_map, so the transfer is a plain memcpy and
+ * success is reported unconditionally. Callers such as the sysctl and printf paths only
+ * distinguish success from failure, so this is safe provided uaddr really is a kernel
+ * address.
+ */
+int copyout(const void *kaddr, void *uaddr, size_t len)
+{
+	memcpy(uaddr, kaddr, len);
+	return (0);
+}
+
+/*
+ * Stub for the kernel's copy-in primitive, the mirror image of copyout(): no address
+ * validation, no fault handling, always success. It exists so that code imported from
+ * the full kernel can compile and run against a flat kernel address space.
+ */
+int copyin(const void *uaddr, void *kaddr, size_t len)
+{
+	memcpy(kaddr, uaddr, len);
+	return (0);
+}
+
+/*
+ * Stub for copying a NUL-terminated string out of user address space. It copies byte by
+ * byte for at most len bytes, stops at the first terminator, and reports the number of
+ * bytes consumed including the NUL through *done when the caller supplies one. If no
+ * terminator appears within len bytes it returns ENAMETOOLONG, matching the real
+ * copyinstr() contract; the real implementation would additionally validate uaddr and
+ * could return EFAULT, which is meaningless when every address is a kernel address.
+ */
+int copyinstr(const void *uaddr, void *kaddr, size_t len, size_t *done)
+{
+	size_t i = 0;
+	const char *s = uaddr;
+	char *d = kaddr;
+	/*
+	 * The loop is the entire implementation. It stops early on the terminator so that
+	 * *done reflects the string length rather than the buffer size, and it never writes
+	 * past len bytes into kaddr.
+	 */
+	while (i < len) {
+		d[i] = s[i];
+		if (s[i] == '\0') {
+			if (done != NULL)
+				*done = i + 1;
+			return (0);
+		}
+		i++;
+	}
+	return (ENAMETOOLONG);
+}
+
+/*
+ * Environment-string lookup hook. The (void) casts discard the parameters to silence
+ * unused-parameter warnings; returning -1 tells the caller that no such variable exists,
+ * which is the correct answer for a kernel with no environment. Every caller must
+ * therefore treat a lookup as a miss.
+ */
+int getenv_string(const char *name, char *data, int size)
+{
+	(void)name; (void)data; (void)size;
+	return (-1);
+}
+
+/*
+ * Session reference-count hooks. struct session is declared in sys/proc.h and the real
+ * implementations increment and decrement the session reference count; with no sessions
+ * in this port both are no-ops that exist only to satisfy the linker.
+ */
+void sess_hold(struct session *s) { (void)s; }
+/*
+ * Release half of the session reference-count pair; likewise a no-op here, so there is
+ * no lifetime accounting to get wrong.
+ */
+void sess_release(struct session *s) { (void)s; }
+
+/*
+ * Tty output-queue checkout. The real function reserves the tty's output queue so the
+ * caller can write to it safely; the stub reports success without touching tp.
+ */
+int tty_checkoutq(struct tty *tp) { (void)tp; return (0); }
+/*
+ * Single-character tty output. The stub accepts and discards the character; actual
+ * console output on the RP2350 goes through the port's own console driver rather than
+ * the generic tty layer.
+ */
+int tty_putchar(struct tty *tp, char c) { (void)tp; (void)c; return (0); }
+
+/*
+ * The locking story for this port: msgbuf_lock and proctree_lock are never initialised
+ * and never taken, because boot is single-core and cooperative and there is nothing to
+ * block on. The stubs that follow are the remaining hooks the imported sources call
+ * while processing their SYSINITs.
+ */
+/* Mutex/sx stubs: early single-core boot has no blocking locks yet. */
+/*
+ * Boot-trace event recorder. The real boottrace() formats a variadic event string and
+ * records it when boottrace_enabled is set; here the arguments are discarded and zero is
+ * returned, so instrumentation calls compile and execute but produce no output.
+ */
+int boottrace(const char *tdname, const char *eventfmt, ...)
+{ (void)tdname; (void)eventfmt; return (0); }
+
+/*
+ * Standard sysctl handler for integer variables. SYSCTL_HANDLER_ARGS expands to the
+ * (oidp, arg1, arg2, req) parameter list every sysctl handler must accept; the real
+ * handler reads or writes the variable named by arg1 depending on the request. This stub
+ * does nothing and returns 0, so a sysctl access to such an OID succeeds without
+ * changing anything.
+ */
+int sysctl_handle_int(SYSCTL_HANDLER_ARGS) { (void)oidp; (void)arg1; (void)arg2; (void)req; return (0); }
+/*
+ * String-variable sysctl handler stub, same shape as sysctl_handle_int() above: the
+ * request is ignored and success is returned unconditionally.
+ */
+int sysctl_handle_string(SYSCTL_HANDLER_ARGS) { (void)oidp; (void)arg1; (void)arg2; (void)req; return (0); }
+/*
+ * Opaque-variable sysctl handler stub. Opaque handlers in the real kernel copy an
+ * arbitrary structure through the sysctl request; here the request is discarded.
+ */
+int sysctl_handle_opaque(SYSCTL_HANDLER_ARGS) { (void)oidp; (void)arg1; (void)arg2; (void)req; return (0); }
+
+/*
+ * ARM EABI (AAPCS) auxiliary memory routines. Clang emits calls to these names for
+ * structure assignment, array initialisation and zeroing; the kernel normally routes
+ * memcpy/memset/memmove to libkern, so these definitions exist only to resolve those
+ * references. They are deliberately simple byte loops with no alignment or
+ * word-at-a-time optimisation, and they must not call anything else, because they can be
+ * used before the rest of the kernel is usable.
+ */
+/* Compiler ARM EABI memory helpers (clang may emit these calls). */
+/*
+ * Byte-at-a-time copy. Note that the EABI normally specifies a destination-pointer
+ * return while this definition returns void, which is fine as long as the generated
+ * calls ignore the result. Overlapping ranges are not handled; use __aeabi_memmove() for
+ * that case.
+ */
+void __aeabi_memcpy(void *dst, const void *src, size_t n)
+{
+	uint8_t *d = dst; const uint8_t *s = src;
+	while (n-- > 0)
+		*d++ = *s++;
+}
+/*
+ * EABI variant intended for 4-byte-aligned data. It simply forwards to the generic byte
+ * loop, trading the alignment-based speedup for correctness.
+ */
+void __aeabi_memcpy4(void *d, const void *s, size_t n) { __aeabi_memcpy(d, s, n); }
+/* EABI variant intended for 8-byte-aligned data; forwards to the same generic byte loop. */
+void __aeabi_memcpy8(void *d, const void *s, size_t n) { __aeabi_memcpy(d, s, n); }
+/*
+ * Zeroes n bytes. The post-decrement condition (n-- > 0) tests the count before
+ * decrementing it, so a zero length performs no store at all and an underflowed n is
+ * never used.
+ */
+void __aeabi_memclr(void *dst, size_t n)
+{
+	uint8_t *d = dst;
+	while (n-- > 0)
+		*d++ = 0;
+}
+/* 4-byte-aligned zeroing variant; forwards to __aeabi_memclr(). */
+void __aeabi_memclr4(void *d, size_t n) { __aeabi_memclr(d, n); }
+/* 8-byte-aligned zeroing variant; forwards to __aeabi_memclr(). */
+void __aeabi_memclr8(void *d, size_t n) { __aeabi_memclr(d, n); }
+/*
+ * Fills n bytes with the low byte of c; the cast to uint8_t implements the usual
+ * truncation of the int fill value. The parameter order used here is (dst, n, c), so
+ * these definitions only need to agree with the calls the compiler emits for this build.
+ */
+void __aeabi_memset(void *dst, size_t n, int c)
+{
+	uint8_t *d = dst;
+	while (n-- > 0)
+		*d++ = (uint8_t)c;
+}
+/* 4-byte-aligned fill variant; forwards to __aeabi_memset(). */
+void __aeabi_memset4(void *d, size_t n, int c) { __aeabi_memset(d, n, c); }
+/*
+ * Overlap-safe move. When the destination lies below the source the copy runs forward;
+ * otherwise both pointers are advanced to the end of the range and the copy runs
+ * backward, which is what makes overlapping ranges behave like memmove() instead of
+ * overwriting the source before it is read. A zero length takes the backward branch and
+ * the loop simply does not execute.
+ */
+void __aeabi_memmove(void *dst, const void *src, size_t n)
+{
+	uint8_t *d = dst; const uint8_t *s = src;
+	if (d < s) {
+		while (n-- > 0) *d++ = *s++;
+	} else {
+		d += n; s += n;
+		while (n-- > 0) *--d = *--s;
+	}
+}
+/* 4-byte-aligned move variant; forwards to __aeabi_memmove(). */
+void __aeabi_memmove4(void *d, const void *s, size_t n) { __aeabi_memmove(d, s, n); }
+/* 8-byte-aligned move variant; forwards to __aeabi_memmove(). */
+void __aeabi_memmove8(void *d, const void *s, size_t n) { __aeabi_memmove(d, s, n); }

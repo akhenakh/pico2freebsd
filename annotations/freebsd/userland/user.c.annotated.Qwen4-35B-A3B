@@ -1,0 +1,1352 @@
+/*
+ * Freestanding userland self-test for the RP2350 FreeBSD-ABI kernel. The image is loaded
+ * at 0x20060000, its entry point _start() calls user_main(), and every kernel
+ * interaction goes through one SVC stub. Because there is no libc, no dynamic loader and
+ * no sys/*.h headers available here, all types, syscall numbers, structure layouts and
+ * errno values are redeclared locally so the binary stays self-contained and
+ * position-independent. The checks it performs map onto step 18 of the boot sequence:
+ * vnode/VFS operations (open, read, write, close, getdirentries, truncate, rename,
+ * statfs), the /dev character-device vnodes, signal delivery, process groups and
+ * sessions, fork/vfork/wait4, and finally execve.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Tiny FreeBSD-ABI Thumb userland loaded by the RP2350 kernel from a flat
+ * image at 0x20060000.  It exercises open/read/write/close/getdirentries
+ * against the kernel's FreeBSD vnode ramfs.
+ */
+/*
+ * Fixed-width scalar types standing in for the kernel's own types. usize is unsigned
+ * long (32 bits on Thumb) so it matches the size_t the kernel's copyin/copyout paths use
+ * for byte counts; u64/i64 exist to describe the 64-bit ino_t and off_t fields found in
+ * struct dirent and struct u_statfs below, where a 32-bit long would give the wrong
+ * layout.
+ */
+typedef unsigned int u32;
+typedef unsigned long usize;
+typedef unsigned long long u64;
+typedef long long i64;
+
+/*
+ * The only bridge to the kernel: an assembly routine that issues the SVC instruction
+ * with the syscall number and up to four arguments in the first argument registers,
+ * returning the kernel's raw result as a long. By FreeBSD convention a negative return
+ * is a negated errno, which is exactly what the tests below compare against (-1 EPERM,
+ * -2 ENOENT, -3 ESRCH, -4 EINTR, -14 EFAULT, -17 EEXIST). Nothing here validates or
+ * retries; each wrapper is a single pass-through.
+ */
+extern long user_syscall(long num, long a1, long a2, long a3, long a4);
+
+/*
+ * FreeBSD system call numbers, not Linux's, matching the kernel's SVC dispatch table.
+ * They are hard-coded because a freestanding image has no sys/syscall.h; a wrong value
+ * would silently invoke a different syscall rather than fail loudly. The block is
+ * grouped roughly by subsystem: process control (exit, fork, wait4, execve, vfork),
+ * descriptors and I/O (read, write, open, close, lseek, fstat, fstatat, statfs, fstatfs,
+ * getdirentries, truncate, ftruncate, rename, unlink, mkdir), credentials (getpid,
+ * getppid, getuid, geteuid), signals (kill, sigaction) and process groups/sessions
+ * (getpgrp, setpgid, setsid, getpgid, getsid).
+ */
+#define SYS_exit		1
+/*
+ * FreeBSD syscall number for fork(2), 2. The kernel side is fork1() in
+ * sys/kern/kern_fork.c, which duplicates the calling thread's process and address space
+ * with copy-on-write and returns the child PID to the parent and 0 in the child.
+ * sys_fork() below is the only wrapper; user_main() uses that return value to decide
+ * which side of the fork it is on and to drive the wait4() status check.
+ */
+#define SYS_fork		2
+/*
+ * FreeBSD syscall number for read(2), 3, served by the kernel's read() in
+ * sys/kern/vfs_syscalls.c, which moves bytes from the vnode into the user buffer with
+ * uiomove() and returns the count or a negative errno. sys_read() wraps it, and every
+ * file-content assertion in user_main() (the /hello.txt read, the truncate readbacks,
+ * the /dev/zero fill) goes through it.
+ */
+#define SYS_read		3
+/*
+ * FreeBSD syscall number for write(2), 4, served by the kernel's write() in
+ * sys/kern/vfs_syscalls.c, which copies user bytes into the vnode and returns the number
+ * written. This is the only output path in the whole image: puts() and putbuf() both
+ * funnel into sys_write() with fd 1, so a broken write path silences the self-test
+ * entirely.
+ */
+#define SYS_write		4
+/*
+ * FreeBSD syscall number for open(2), 5, served by the kernel's open() in
+ * sys/kern/vfs_syscalls.c, which resolves the pathname against the process cwd,
+ * allocates a filedesc slot and returns the lowest free descriptor. sys_open() passes
+ * the path pointer, flags and mode straight through, and the negative returns are raw
+ * errno values that user_main() compares against -2 (ENOENT) and -14 (EFAULT).
+ */
+#define SYS_open		5
+/*
+ * FreeBSD syscall number for close(2), 6, served by the kernel's close() in
+ * sys/kern/vfs_syscalls.c, which releases the filedesc slot and the vnode reference and
+ * runs the vnode close path on the last reference. sys_close() is called after every
+ * read/write sequence in user_main() so that descriptor slots are not exhausted across
+ * the many open tests.
+ */
+#define SYS_close		6
+/*
+ * FreeBSD syscall number for wait4(2), 7, served by the kernel's wait4() in
+ * sys/kern/sys_generic.c, which reaps a terminated child, stores the status word in user
+ * memory and returns the child PID, or -4 (EINTR) when a signal arrives first.
+ * user_main() decodes the status as (code << 8), the standard WEXITSTATUS encoding, and
+ * retries once on EINTR after the fork test.
+ */
+#define SYS_wait4		7
+/*
+ * FreeBSD syscall number for getpid(2), 20, which the kernel answers from the calling
+ * thread's process structure in sys/kern/kern_prot.c. It is used both as a self-identity
+ * check (the parent asserts getpgrp() == getpid()) and as the target of the kill(pid, 0)
+ * permission probes.
+ */
+#define SYS_getpid		20
+/*
+ * FreeBSD syscall number for getppid(2), 39, answered from the parent process pointer in
+ * sys/kern/kern_prot.c. The forked child uses it to send signal 31 to its parent,
+ * exercising the parent/child permission path in the kernel's kill(). Note the identical
+ * redefinition at line 25; that is harmless because both spellings expand to 39.
+ */
+#define SYS_getppid		39
+/*
+ * FreeBSD syscall number for getuid(2), 24, which returns the real uid from the process
+ * credentials in sys/kern/kern_prot.c. user_main() asserts the result is 0, confirming
+ * that this flat image runs as root. SYS_geteuid (25) is defined next to it but is not
+ * used anywhere in this file.
+ */
+#define SYS_getuid		24
+/*
+ * Declared for completeness but no wrapper in this file uses it; the credential test
+ * only checks getuid().
+ */
+#define SYS_geteuid		25
+/*
+ * Second definition of SYS_getppid with the identical value 39, so the redefinition is
+ * benign. getppid is used by the fork child to send a signal to its parent as part of
+ * the kill probe.
+ */
+#define SYS_getppid		39
+/*
+ * FreeBSD syscall number for execve(2), 59, handled by the exec path in
+ * sys/kern/kern_exec.c, which tears down the current vm_map and loads the named
+ * executable's image. On success the call never returns to userland, so the comparison
+ * against 0 in user_main() only observes failures such as -2 (ENOENT) or -8 (ENOEXEC).
+ */
+#define SYS_execve		59
+/*
+ * FreeBSD syscall number for kill(2), 37, handled by kill() in sys/kern/kern_sig.c,
+ * which performs a permission check and then delivers the signal to a process or process
+ * group. user_main() uses signal 0 as a pure existence/permission probe, including the
+ * negative-pgid form -cpid to address the child's group, and expects -3 (ESRCH) for the
+ * nonexistent PID 999.
+ */
+#define SYS_kill		37
+/*
+ * FreeBSD syscall number for sigaction(2), 416, handled by sigaction() in
+ * sys/kern/kern_sig.c, which copies a struct sigaction in from user memory and installs
+ * or queries the per-process action. The layout used here is struct u_sigaction below,
+ * which has to match what the kernel's 32-bit ABI expects for handler, flags and the
+ * signal mask.
+ */
+#define SYS_sigaction		416
+/*
+ * FreeBSD syscall number for fstatat(2), 552, handled by fstatat() in
+ * sys/kern/vfs_syscalls.c, which resolves path relative to dirfd and copies a stat
+ * structure out to user memory. The dirfd value -2 is AT_FDCWD in this ABI, so
+ * user_main() can stat /hello.txt by absolute path without opening the directory first.
+ */
+#define SYS_fstatat		552
+/*
+ * FreeBSD syscall number for lseek(2), 478, handled by lseek() in
+ * sys/kern/vfs_syscalls.c, which adjusts the file offset of an open descriptor and
+ * returns the new offset; whence 0 is SEEK_SET. user_main() uses it to jump to byte 6 of
+ * /hello.txt and to rewind /trunc.txt after ftruncate().
+ */
+#define SYS_lseek		478
+/*
+ * FreeBSD syscall number for fstat(2), 551, handled by fstat() in
+ * sys/kern/vfs_syscalls.c, which fills a user-supplied stat structure for an open
+ * descriptor. Here the 256-byte dbuf doubles as the stat buffer, so this call also
+ * proves that the kernel's copyout of a stat structure into user memory works.
+ */
+#define SYS_fstat		551
+/*
+ * FreeBSD syscall number for unlink(2), 10, handled by unlink() in
+ * sys/kern/vfs_syscalls.c, which removes a directory entry and drops the last vnode
+ * reference when no other opener holds the file. user_main() creates /etc/temp, closes
+ * it and unlinks it to exercise directory mutation on the ramfs.
+ */
+#define SYS_unlink		10
+/*
+ * FreeBSD syscall number for mkdir(2), 136, handled by mkdir() in
+ * sys/kern/vfs_syscalls.c, which creates a directory vnode in the parent directory and
+ * returns -17 (EEXIST) if the name is taken. user_main() accepts either 0 or -17 because
+ * /etc may already have been created by the SSH key seed.
+ */
+#define SYS_mkdir		136
+/*
+ * FreeBSD syscall number for getdirentries(2), 554, handled by getdirentries() in
+ * sys/kern/vfs_syscalls.c, which packs a sequence of struct dirent records into a user
+ * buffer and returns the total number of bytes written. user_main() walks that buffer
+ * using each record's d_reclen as the stride and prints d_namlen bytes of d_name.
+ */
+#define SYS_getdirentries	554
+/*
+ * FreeBSD syscall number for rename(2), 128, handled by rename() in
+ * sys/kern/vfs_syscalls.c, which moves a directory entry between (possibly different)
+ * parent directories. user_main() renames /trunc.txt to /trunc2.txt and then requires
+ * that opening the old name fail with -2 (ENOENT), proving the entry really moved.
+ */
+#define SYS_rename		128
+/*
+ * FreeBSD syscall number for truncate(2), 479, handled by truncate() in
+ * sys/kern/vfs_syscalls.c, which resizes the file named by path. In the 32-bit ABI off_t
+ * is 64 bits and is split across two argument registers, which is why sys_truncate()
+ * below passes a zero pad in the second slot and the length in the third.
+ */
+#define SYS_truncate		479
+/*
+ * FreeBSD syscall number for ftruncate(2), 480, handled by ftruncate() in
+ * sys/kern/vfs_syscalls.c, which resizes an already open descriptor and requires write
+ * permission on it. Like truncate() it takes a 64-bit off_t split across two registers,
+ * so sys_ftruncate() passes fd, a zero pad, then the length.
+ */
+#define SYS_ftruncate		480
+/*
+ * FreeBSD syscall number for statfs(2), 555, handled by statfs() in
+ * sys/kern/vfs_syscalls.c, which copies a struct statfs describing the mounted
+ * filesystem into user memory. user_main() checks f_bsize, f_fstypename, f_mntonname and
+ * f_namemax against the values the ramfs reports.
+ */
+#define SYS_statfs		555
+/*
+ * FreeBSD syscall number for fstatfs(2), 556, handled by fstatfs() in
+ * sys/kern/vfs_syscalls.c, the descriptor-based form of statfs() that takes the mount
+ * from an open vnode instead of a pathname. user_main() calls it on /trunc2.txt into the
+ * same buffer used for statfs("/"), so both entry points are validated against one
+ * struct u_statfs.
+ */
+#define SYS_fstatfs		556
+/*
+ * FreeBSD syscall number for getpgrp(2), 81, handled by getpgrp() in
+ * sys/kern/kern_prot.c, which returns the process group ID of the calling process.
+ * user_main() asserts it equals the PID, the invariant for a process that has not yet
+ * joined or created a group.
+ */
+#define SYS_getpgrp		81
+/*
+ * FreeBSD syscall number for setpgid(2), 82, handled by setpgid() in
+ * sys/kern/kern_prot.c, which joins the process to an existing group or creates a new
+ * one led by it, subject to the rules that the caller and target share a session and
+ * that a group with a leader cannot be joined. Passing pid 0 and pgid 0 means 'join the
+ * caller's own group', which is why user_main() expects 0 here and why this call must
+ * run before the setsid() test in the same block.
+ */
+#define SYS_setpgid		82
+/*
+ * FreeBSD syscall number 147 for setsid(2). The kernel entry takes no arguments and
+ * returns the new session ID (which equals the caller PID) on success, or -1 with EPERM
+ * if the calling process is already a process group leader. user_main() exercises it
+ * twice: once expecting -1 in the parent (which is already a group leader) and once in
+ * the forked child, where it must succeed and return the child PID.
+ */
+#define SYS_setsid		147
+/*
+ * FreeBSD syscall number 207 for getpgid(2). Passing pid 0 asks for the process group ID
+ * of the calling process; a positive pid queries that process's group. The test at line
+ * 588 uses getpgid(0) and expects the caller's own PID, which is the process group ID
+ * for a session leader.
+ */
+#define SYS_getpgid		207
+/*
+ * FreeBSD syscall number 310 for getsid(2). With pid 0 it returns the session ID of the
+ * calling process, or -1 with ESRCH if the process has no session. The test at line 588
+ * expects getsid(0) to equal the caller's PID because the process is its own session
+ * leader.
+ */
+#define SYS_getsid		310
+
+/*
+ * open(2) flag bits as decoded by the kernel's vnode open path. O_RDONLY is zero because
+ * the access mode occupies the low two bits of the flags word; O_CREAT, O_TRUNC and
+ * O_DIRECTORY are the bits this test exercises. These values must agree with the
+ * kernel's own definitions or the flags would mean something else entirely.
+ */
+#define O_RDONLY	0x0000
+/*
+ * O_WRONLY, the write-only access mode for open(2). Access modes are mutually exclusive
+ * low bits: O_RDONLY is 0, O_WRONLY is 1 and O_RDWR is 2, so O_RDONLY needs no flag bits
+ * at all. Used by the /dev/null write test at line 524 and the /dev/console write test
+ * at line 534.
+ */
+#define O_WRONLY	0x0001
+/*
+ * O_RDWR, the read-write access mode for open(2). Required by the ftruncate test at line
+ * 394, since ftruncate(2) on a descriptor opened read-only would be rejected by the
+ * vnode layer even though the ramfs file is writable.
+ */
+#define O_RDWR		0x0002
+/*
+ * O_CREAT, which asks open(2) to create the named file when it does not exist, taking
+ * the mode argument as the requested permission bits (the tests pass 0644). Without this
+ * bit the mode argument is ignored and a missing path yields ENOENT (-2). Used for
+ * /created.txt, /trunc.txt, /etc/motd and /etc/temp.
+ */
+#define O_CREAT		0x0200
+/*
+ * O_TRUNC, which truncates an existing regular file to zero length on open. Combined
+ * with O_CREAT | O_WRONLY it gives the classic create-or-reset idiom used for
+ * /created.txt, /trunc.txt and /etc/motd, so each run of the self-test starts from an
+ * empty file and the length checks are deterministic.
+ */
+#define O_TRUNC		0x0400
+/*
+ * O_DIRECTORY, which makes open(2) fail with ENOTDIR if the path does not resolve to a
+ * directory. The test at line 464 uses it when opening / so the descriptor is guaranteed
+ * to be a directory vnode suitable for getdirentries(2).
+ */
+#define O_DIRECTORY	0x00020000
+
+/*
+ * Mirror of the kernel's struct dirent from sys/sys/dirent.h, specialised to the 64-bit
+ * ino_t and off_t the FreeBSD vnode layer produces. d_fileno is the vnode's file
+ * identifier, d_off is the directory cookie, d_reclen is the stride to the next record,
+ * d_type describes the entry kind and d_namlen gives the valid length of d_name. The two
+ * pad fields keep the header at a natural size (24 bytes before the 256-byte name) so
+ * the record layout matches what the kernel copies out; the directory walker below
+ * advances by d_reclen, so a layout mismatch would desynchronise the loop instead of
+ * trapping.
+ */
+struct dirent {
+	u64 d_fileno;
+	i64 d_off;
+	unsigned short d_reclen;
+	unsigned char d_type;
+	unsigned char d_pad0;
+	unsigned short d_namlen;
+	unsigned short d_pad1;
+	char d_name[256];
+};
+
+/*
+ * Typed wrapper over user_syscall for write(2). Every sys_* helper in this file follows
+ * the same shape: cast pointers to long, pass four arguments, return the raw kernel
+ * result untouched. No buffering, no partial-write retry and no errno translation
+ * happens here, so a short write is reported to the caller exactly as the kernel
+ * reported it.
+ */
+static long
+sys_write(int fd, const void *buf, usize n)
+{
+	return (user_syscall(SYS_write, fd, (long)buf, (long)n, 0));
+}
+
+static long
+/*
+ * Wrapper for read(2). Returns the number of bytes transferred or a negative errno;
+ * callers must handle short reads themselves, which the /etc/motd and /dev/zero tests do
+ * by comparing the returned count against the requested size.
+ */
+sys_read(int fd, void *buf, usize n)
+{
+	return (user_syscall(SYS_read, fd, (long)buf, (long)n, 0));
+}
+
+static long
+/*
+ * Wrapper for open(2). The mode argument is only meaningful together with O_CREAT, where
+ * it supplies the permission bits for a newly created vnode; the other tests pass 0.
+ * Returns a file descriptor or a negative errno such as -2 (ENOENT) or -14 (EFAULT).
+ */
+sys_open(const char *path, int flags, int mode)
+{
+	return (user_syscall(SYS_open, (long)path, flags, mode, 0));
+}
+
+static long
+/*
+ * Wrapper for close(2). The test mostly ignores the result, except in the /etc/temp case
+ * where a non-zero close is treated as a failure of the descriptor path.
+ */
+sys_close(int fd)
+{
+	return (user_syscall(SYS_close, fd, 0, 0, 0));
+}
+
+static long
+/*
+ * Wrapper for getdirentries(2), the directory read primitive used against the ramfs
+ * root. The fourth argument is the address at which the kernel stores the directory
+ * base/cookie needed to resume a scan; passing 0 is fine here because the test consumes
+ * the returned bytes in a single pass and never continues the enumeration.
+ */
+sys_getdirentries(int fd, void *buf, usize n, long *basep)
+{
+	return (user_syscall(SYS_getdirentries, fd, (long)buf, (long)n,
+	    (long)basep));
+}
+
+static long
+/*
+ * Wrapper for mkdir(2) with mode 0, since the ramfs ignores permission bits for this
+ * test. The caller tolerates -17 (EEXIST) because /etc may already have been created by
+ * the SSH key seed.
+ */
+sys_mkdir(const char *path)
+{
+	return (user_syscall(SYS_mkdir, (long)path, 0, 0, 0));
+}
+
+static long
+/*
+ * Wrapper for unlink(2), used to prove that removing a name from a directory vnode
+ * updates the ramfs directory contents.
+ */
+sys_unlink(const char *path)
+{
+	return (user_syscall(SYS_unlink, (long)path, 0, 0, 0));
+}
+
+static long
+/*
+ * Wrapper for fstatat(2). dirfd selects the directory against which a relative path is
+ * resolved; the test passes -2, the AT_FDCWD value from sys/stat.h, so the absolute path
+ * is resolved from the process root. The stat buffer is filled by the kernel via
+ * copyout.
+ */
+sys_fstatat(long dirfd, const char *path, void *buf)
+{
+	return (user_syscall(SYS_fstatat, dirfd, (long)path, (long)buf, 0));
+}
+
+static long
+/*
+ * Wrapper for kill(2). pid follows the kill(2) convention: a positive value targets that
+ * process, a negative value targets the process group whose id is the absolute value,
+ * and signal 0 performs the existence and permission check without delivering anything.
+ * Success is 0; a pid with no matching process yields -3 (ESRCH).
+ */
+sys_kill(long pid, int sig)
+{
+	return (user_syscall(SYS_kill, pid, sig, 0, 0));
+}
+
+/*
+ * Mirror of the kernel's struct sigaction from sys/sys/signal.h: a handler pointer, a
+ * flags word and a four-word signal mask. With flags 0 the kernel invokes the handler
+ * with the signal number as its only argument (no siginfo_t, no SA_SIGINFO trampoline),
+ * and an all-zero mask means no additional signals are blocked while the handler runs.
+ */
+struct u_sigaction {
+	void (*handler)(int);
+	int flags;
+	u32 mask[4];
+};
+
+static long
+/*
+ * Wrapper for sigaction(2). Passing a non-null act installs the handler and oact 0 asks
+ * the kernel not to return the previous disposition, which is all this test needs.
+ */
+sys_sigaction(int sig, struct u_sigaction *act, struct u_sigaction *oact)
+{
+	return (user_syscall(SYS_sigaction, sig, (long)act, (long)oact, 0));
+}
+
+static long
+/*
+ * Wrapper for lseek(2). whence 0 is SEEK_SET, so off is an absolute byte offset from the
+ * start of the vnode; the return value is the new offset, which the test compares
+ * against the value it asked for.
+ */
+sys_lseek(long fd, long off, int whence)
+{
+	return (user_syscall(SYS_lseek, fd, off, whence, 0));
+}
+
+static long
+/*
+ * Wrapper for rename(2). Used to prove that a directory entry can be moved between names
+ * on the same ramfs, after which the old name must report -2 (ENOENT).
+ */
+sys_rename(const char *from, const char *to)
+{
+	return (user_syscall(SYS_rename, (long)from, (long)to, 0, 0));
+}
+
+static long
+/*
+ * Wrapper for truncate(2). The inline note records the important ABI detail: off_t is 64
+ * bits, so under the FreeBSD 32-bit syscall convention the path occupies the first
+ * argument slot, the second slot is padding, and the length is split across the third
+ * and fourth slots. Getting this wrong would pass a truncated or shifted length to the
+ * kernel.
+ */
+sys_truncate(const char *path, long len)
+{
+	/* FreeBSD 32-bit ABI: path in r0, pad in r1, off_t in r2:r3. */
+	return (user_syscall(SYS_truncate, (long)path, 0, len, 0));
+}
+
+static long
+/*
+ * Wrapper for ftruncate(2), with the same 64-bit length split as truncate. The test uses
+ * it on a descriptor opened O_RDWR to extend a file and check that the newly exposed
+ * bytes read back as zero.
+ */
+sys_ftruncate(long fd, long len)
+{
+	return (user_syscall(SYS_ftruncate, fd, 0, len, 0));
+}
+
+static long
+/*
+ * Wrapper for statfs(2) on a path. The result is copied out into a caller-supplied
+ * struct u_statfs, which is why the test supplies a dedicated buffer rather than a stack
+ * object.
+ */
+sys_statfs(const char *path, void *buf)
+{
+	return (user_syscall(SYS_statfs, (long)path, (long)buf, 0, 0));
+}
+
+static long
+/*
+ * Wrapper for fstatfs(2), the descriptor-based form of the same query; the test calls
+ * both on the same buffer to confirm the two entry points agree.
+ */
+sys_fstatfs(long fd, void *buf)
+{
+	return (user_syscall(SYS_fstatfs, fd, (long)buf, 0, 0));
+}
+
+static long
+/*
+ * Process group and session wrappers. getpgrp returns the caller's process group id,
+ * setpgid and setsid change it, and getpgid/getsid query an arbitrary pid (0 meaning the
+ * caller). These exercise the kernel's session and process-group bookkeeping rather than
+ * the VFS.
+ */
+sys_getpgrp(void)
+{
+	return (user_syscall(SYS_getpgrp, 0, 0, 0, 0));
+}
+
+/*
+ * Thin wrapper over setpgid(2) (SYS_setpgid, 82), served by setpgid() in
+ * sys/kern/kern_prot.c. Both arguments travel as plain longs because the 32-bit ABI
+ * takes them in the first two argument registers, and the (0, 0) pair selects the
+ * caller's own process and group. user_main() calls it with (0, 0) and requires a 0
+ * return, which only holds while the process is still in its initial group, so this call
+ * has to precede the setsid() probe in the same block.
+ */
+static long
+sys_setpgid(long pid, long pgid)
+{
+	return (user_syscall(SYS_setpgid, pid, pgid, 0, 0));
+}
+
+/*
+ * Wrapper for setsid(2) (SYS_setsid, 147), served by setsid() in sys/kern/kern_prot.c:
+ * it creates a new session and a new process group, makes the caller the leader of both,
+ * and returns the new session ID. It fails with -1 (EPERM) when the caller is already a
+ * process group leader, which is exactly the -1 the parent expects here, while the
+ * forked child inherits a group led by the parent and therefore succeeds, returning its
+ * own PID.
+ */
+static long
+sys_setsid(void)
+{
+	return (user_syscall(SYS_setsid, 0, 0, 0, 0));
+}
+
+/*
+ * Wrapper for getpgid(2) (SYS_getpgid, 207) in sys/kern/kern_prot.c, which returns the
+ * process group ID of the process named by pid, or of the caller when pid is 0.
+ * user_main() passes 0 both in the parent and in the forked child to read back the group
+ * ID that setpgid() and setsid() just established.
+ */
+static long
+sys_getpgid(long pid)
+{
+	return (user_syscall(SYS_getpgid, pid, 0, 0, 0));
+}
+
+/*
+ * Wrapper for getsid(2) (SYS_getsid, 310) in sys/kern/kern_prot.c, returning the session
+ * ID of the process named by pid, or of the caller when pid is 0. Together with
+ * sys_getpgrp() and sys_getpgid() it lets the child confirm that setsid() really
+ * detached it from the parent's session rather than only changing its group.
+ */
+static long
+sys_getsid(long pid)
+{
+	return (user_syscall(SYS_getsid, pid, 0, 0, 0));
+}
+
+/*
+ * Mirror of struct statfs from sys/sys/stat.h. The two leading u32 fields (f_version,
+ * f_type) occupy exactly the eight bytes that precede the first u64, so no implicit
+ * padding is inserted and every later field keeps its natural alignment. The explicit
+ * f_spare0 and f_spare[9] fields reproduce the kernel's reserved space so that
+ * f_namemax, f_owner, f_fsid and the three name arrays land at the offsets the kernel
+ * copies out to. The two 1024-byte mount-name arrays make this structure large, which is
+ * the reason the test parks one instance at a fixed address instead of on the stack.
+ */
+struct u_statfs {
+	u32 f_version;
+	u32 f_type;
+	u64 f_flags;
+	u64 f_bsize;
+	u64 f_iosize;
+	u64 f_blocks;
+	u64 f_bfree;
+	i64 f_bavail;
+	u64 f_files;
+	i64 f_ffree;
+	u64 f_syncwrites;
+	u64 f_asyncwrites;
+	u64 f_syncreads;
+	u64 f_asyncreads;
+	u32 f_nvnodelistsize;
+	u32 f_spare0;
+	u64 f_spare[9];
+	u32 f_namemax;
+	u32 f_owner;
+	u32 f_fsid[2];
+	char f_charspare[80];
+	char f_fstypename[16];
+	char f_mntfromname[1024];
+	char f_mntonname[1024];
+};
+/*
+ * Fixed scratch address in the same RAM region as the image, above the 0x20060000 load
+ * address. The kernel copies statfs results into user address space, so this must be a
+ * mapped, writable user address; using a constant keeps the buffer independent of
+ * wherever user_main's frame happens to sit. Contrast with the deliberate EFAULT probe
+ * later, which passes an address that is intentionally not mapped.
+ */
+#define USER_STATFS_BUF 0x2007a000u
+
+static long
+/*
+ * Wrapper for fstat(2). The test reuses the 256-byte dbuf as the stat target, so the
+ * kernel's stat structure for this filesystem must fit inside it.
+ */
+sys_fstat(long fd, void *buf)
+{
+	return (user_syscall(SYS_fstat, fd, (long)buf, 0, 0));
+}
+
+/*
+ * vfork syscall number, defined next to its wrapper rather than in the main block
+ * because the whole test is conditional on RP_TEST_VFORK.
+ */
+#define SYS_vfork		66
+
+static long
+/*
+ * Wrapper for fork(2). Returns 0 in the child, the child pid in the parent, or a
+ * negative errno on failure.
+ */
+sys_fork(void)
+{
+	return (user_syscall(SYS_fork, 0, 0, 0, 0));
+}
+
+static long
+/*
+ * Wrapper for vfork(2). Unlike fork, the parent is blocked until the child execs or
+ * exits, and the child shares the parent's address space, so the child must not touch
+ * anything but the exit path.
+ */
+sys_vfork(void)
+{
+	return (user_syscall(SYS_vfork, 0, 0, 0, 0));
+}
+
+static long
+/*
+ * Wrapper for wait4(2). options is passed straight through (0 here, so no WNOHANG or
+ * WUNTRACED); status receives the raw wait status in which the child's exit code
+ * occupies bits 8-15, which is why the tests compare against (7 << 8) and (9 << 8).
+ */
+sys_wait4(long pid, int *status, int options)
+{
+	return (user_syscall(SYS_wait4, pid, (long)status, options, 0));
+}
+
+static long
+/*
+ * Wrapper for execve(2). argv and envp are user pointers to NULL-terminated arrays of
+ * user pointers; the kernel copies the strings and pointers in while building the new
+ * image. On success the process image is replaced and this call never returns.
+ */
+sys_execve(const char *path, char *const *argv, char *const *envp)
+{
+	return (user_syscall(SYS_execve, (long)path, (long)argv, (long)envp, 0));
+}
+
+static long
+/*
+ * Wrapper for getpid(2), used both as an identity check and as the target of the signal
+ * probes.
+ */
+sys_getpid(void)
+{
+	return (user_syscall(SYS_getpid, 0, 0, 0, 0));
+}
+
+static long
+/*
+ * Wrapper for getppid(2). The fork child uses it to address its parent with a signal
+ * that the parent has already installed a handler for.
+ */
+sys_getppid(void)
+{
+	return (user_syscall(SYS_getppid, 0, 0, 0, 0));
+}
+
+static long
+/*
+ * Wrapper for getuid(2). The test asserts it returns 0, which is what permits creating
+ * files at the ramfs root and opening the /dev nodes.
+ */
+sys_getuid(void)
+{
+	return (user_syscall(SYS_getuid, 0, 0, 0, 0));
+}
+
+static long
+/*
+ * Wrapper for exit(2). It never returns; the infinite loop after each call site is a
+ * safety net in case the kernel's exit path ever did return to user mode.
+ */
+sys_exit(int code)
+{
+	return (user_syscall(SYS_exit, code, 0, 0, 0));
+}
+
+/*
+ * Hand-rolled string length, standing in for strlen. Needed because there is no libc:
+ * every puts() call has to compute the byte count for write(2) itself.
+ */
+static usize
+slen(const char *s)
+{
+	usize n = 0;
+
+	while (s[n] != '\0')
+		n++;
+	return (n);
+}
+
+/*
+ * Minimal console output: write the string to file descriptor 1, the same descriptor the
+ * kernel's console vnode is attached to. There is no formatting, no newline handling and
+ * no error reporting, so a failed write is silently dropped.
+ */
+static void
+puts(const char *s)
+{
+	sys_write(1, s, slen(s));
+}
+
+/*
+ * Write an exact byte count to fd 1, guarding against a zero or negative length so a
+ * failed read is not echoed as a huge unsigned write.
+ */
+static void
+putbuf(const char *buf, long n)
+{
+	if (n > 0)
+		sys_write(1, buf, (usize)n);
+}
+
+/*
+ * Signal handler installed for signals 30 and 31 (SIGUSR1 and SIGUSR2 in the FreeBSD
+ * numbering). It reaches the console through puts(), which ends in write(2) on a string
+ * literal in read-only memory, so no locking or allocation is involved. The unused sig
+ * parameter is explicitly discarded to keep the compiler quiet about the ABI-shaped
+ * signature the kernel expects.
+ */
+static void
+signal_handler(int sig)
+{
+	(void)sig;
+	puts("userland: signal handler invoked\n");
+}
+
+/*
+ * The whole test sequence. Each stage returns a distinct small integer on failure so the
+ * harness can tell which check broke from the exit status alone; the stages run in order
+ * from simple file I/O through directory enumeration, character devices, address
+ * validation, signals, process creation and finally execve. Because every helper is a
+ * single pass-through, the assertions here are also the de facto documentation of what
+ * the kernel is expected to return.
+ */
+static int
+user_main(void)
+{
+	/*
+	 * rbuf (128 bytes) is the general read buffer, dbuf (256 bytes) doubles as the
+	 * fstat/fstatat target and later as the getdirentries buffer, and fd/n/i carry the
+	 * descriptor, byte count and loop index. All of these live on the userland stack, so
+	 * the kernel's copyin/copyout paths must be able to reach them; the statfs test
+	 * deliberately uses a fixed buffer instead because struct u_statfs is far too large
+	 * for this frame.
+	 */
+	char rbuf[128];
+	char dbuf[256];
+	long fd, n, i;
+
+	/*
+	 * First observable output of the image. If this line never appears, the failure is
+	 * in loading or in the write(2) path rather than anywhere in the test logic.
+	 */
+	puts("userland: hello from FreeBSD-ABI Thumb userland\n");
+
+	/*
+	 * Open the pre-seeded /hello.txt read-only. A negative descriptor here means the
+	 * ramfs does not contain the file or the open path is broken, and the test stops
+	 * with status 1 rather than continuing.
+	 */
+	fd = sys_open("/hello.txt", O_RDONLY, 0);
+	if (fd < 0) {
+		puts("userland: open /hello.txt failed\n");
+		return (1);
+	}
+	/*
+	 * Read up to 128 bytes and echo them. The guard on the next line short-circuits when
+	 * n is zero or negative, which prevents rbuf[n - 1] from indexing far below the
+	 * buffer when the read failed.
+	 */
+	n = sys_read(fd, rbuf, sizeof(rbuf));
+	puts("userland: /hello.txt says: ");
+	putbuf(rbuf, n);
+	if (n <= 0 || rbuf[n - 1] != '\n')
+		puts("\n");
+	/*
+	 * Offset and metadata checks on the same descriptor. lseek to offset 6 must report 6
+	 * back, the following five-byte read must return exactly five bytes with 'f' at
+	 * offset 6 and a space at offset 10, and both fstat and fstatat (with AT_FDCWD, -2)
+	 * must succeed into dbuf. Any mismatch exits with status 25, distinguishing it from
+	 * the plain open/read failures above.
+	 */
+	{
+		char sbuf[5];
+		if (sys_lseek(fd, 6, 0) != 6 ||
+		    sys_read(fd, sbuf, sizeof(sbuf)) != 5 ||
+		    sbuf[0] != 'f' || sbuf[4] != ' ' ||
+		    sys_fstat(fd, dbuf) != 0 ||
+		    sys_fstatat(-2, "/hello.txt", dbuf) != 0) {
+			puts("userland: lseek/fstat failed\n");
+			return (25);
+		}
+		puts("userland: lseek/fstat/fstatat vnode ok\n");
+	}
+	sys_close(fd);
+
+	/*
+	 * Create and write a new file. O_CREAT | O_WRONLY | O_TRUNC with mode 0644 exercises
+	 * the create path in the ramfs; the write is a fixed 29-byte literal and the count
+	 * is checked after close so that a short write is still detected.
+	 */
+	fd = sys_open("/created.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	if (fd < 0) {
+		puts("userland: create /created.txt failed\n");
+		return (2);
+	}
+	puts("userland: writing /created.txt via write(2)\n");
+	n = sys_write(fd, "written by userland syscall\n", 29);
+	sys_close(fd);
+	if (n != 29) {
+		puts("userland: write short\n");
+		return (3);
+	}
+
+	/*
+	 * Read the file back to confirm the data reached the vnode rather than only being
+	 * accepted by write. Note that the descriptor from the previous open is not checked
+	 * here, so a failure would show up as a bad read count instead of an explicit open
+	 * error.
+	 */
+	fd = sys_open("/created.txt", O_RDONLY, 0);
+	n = sys_read(fd, rbuf, sizeof(rbuf));
+	sys_close(fd);
+	puts("userland: read back /created.txt: ");
+	putbuf(rbuf, n);
+
+	/*
+	 * Create /etc, tolerating -17 (EEXIST) because the SSH key seed may already have
+	 * created it. Any other negative result is a real failure and exits with status 10.
+	 */
+	{
+		long mr = sys_mkdir("/etc");
+		if (mr != 0 && mr != -17) {	/* EEXIST from SSH key seed */
+			puts("userland: mkdir /etc failed\n");
+			return (10);
+		}
+	}
+	{
+		long rfd;
+		char vbuf[16];
+		/*
+		 * Cast a fixed RAM address to the statfs structure. The kernel copies the result
+		 * out to this user address, so it must be mapped and writable; keeping it out of
+		 * the stack frame avoids consuming a large part of the limited userland stack
+		 * with two 1024-byte name arrays.
+		 */
+		struct u_statfs *sb = (struct u_statfs *)USER_STATFS_BUF;
+
+		/*
+		 * Truncate sequence, part one: create /trunc.txt, write ten bytes, then truncate
+		 * to four and read back exactly four bytes beginning with '0' and ending with
+		 * '3'. Each step has its own exit status (30, 31, 32) so a partial failure is
+		 * identifiable.
+		 */
+		fd = sys_open("/trunc.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+		if (fd < 0 || sys_write(fd, "0123456789", 10) != 10) {
+			puts("userland: create /trunc.txt failed\n");
+			return (30);
+		}
+		sys_close(fd);
+		if (sys_truncate("/trunc.txt", 4) != 0) {
+			puts("userland: truncate failed\n");
+			return (31);
+		}
+		fd = sys_open("/trunc.txt", O_RDONLY, 0);
+		n = fd >= 0 ? sys_read(fd, vbuf, sizeof(vbuf)) : -1;
+		if (fd >= 0)
+			sys_close(fd);
+		if (n != 4 || vbuf[0] != '0' || vbuf[3] != '3') {
+			puts("userland: truncate readback failed\n");
+			return (32);
+		}
+		/*
+		 * Truncate sequence, part two: reopen read-write, ftruncate up to six bytes and
+		 * rewind. The readback then requires the first four bytes to be unchanged and
+		 * bytes four and five to read as zero, which is what proves the extension
+		 * exposed new zero-filled space rather than stale data.
+		 */
+		fd = sys_open("/trunc.txt", O_RDWR, 0);
+		if (fd < 0 || sys_ftruncate(fd, 6) != 0 ||
+		    sys_lseek(fd, 0, 0) != 0) {
+			puts("userland: ftruncate failed\n");
+			return (33);
+		}
+		n = sys_read(fd, vbuf, 6);
+		sys_close(fd);
+		if (n != 6 || vbuf[0] != '0' || vbuf[3] != '3' ||
+		    vbuf[4] != 0 || vbuf[5] != 0) {
+			puts("userland: ftruncate readback failed\n");
+			return (34);
+		}
+		/*
+		 * Rename /trunc.txt to /trunc2.txt and immediately require that the old name now
+		 * fails with -2 (ENOENT). Checking the negative case is as important as the
+		 * successful rename, since it proves the directory entry was actually moved.
+		 */
+		if (sys_rename("/trunc.txt", "/trunc2.txt") != 0 ||
+		    sys_open("/trunc.txt", O_RDONLY, 0) != -2) {
+			puts("userland: rename failed\n");
+			return (35);
+		}
+		/*
+		 * Query the filesystem twice, once by path with statfs and once by descriptor
+		 * with fstatfs, into the same fixed buffer. The field assertions pin the ramfs
+		 * characteristics the kernel reports: 512-byte blocks, a filesystem type name
+		 * starting with 'r', a mount point of '/', and a 255-byte name limit.
+		 */
+		fd = sys_open("/trunc2.txt", O_RDONLY, 0);
+		n = fd >= 0 ? sys_read(fd, vbuf, sizeof(vbuf)) : -1;
+		if (fd < 0 || sys_statfs("/", sb) != 0 ||
+		    sys_fstatfs(fd, sb) != 0) {
+			puts("userland: statfs failed\n");
+			return (36);
+		}
+		if (fd >= 0)
+			sys_close(fd);
+		if (n != 6 || sb->f_bsize != 512 || sb->f_fstypename[0] != 'r' ||
+		    sb->f_mntonname[0] != '/' || sb->f_namemax != 255) {
+			puts("userland: rename/statfs vnode check failed\n");
+			return (37);
+		}
+		rfd = sys_open("/trunc2.txt", O_RDONLY, 0);
+		if (rfd >= 0)
+			sys_close(rfd);
+		puts("userland: rename/truncate/statfs ok\n");
+	}
+	/*
+	 * Large-transfer test: build a 768-byte pattern, write it in one call, read it back
+	 * in one call and verify both the total count and the first and last bytes. This
+	 * exercises multi-block ramfs writes and reads that a 128-byte buffer would never
+	 * reach. The block then creates and unlinks /etc/temp to prove directory removal
+	 * works.
+	 */
+	{
+		char big[768];
+		long i, wn;
+		for (i = 0; i < (long)sizeof(big); i++)
+			big[i] = (char)('A' + (i % 26));
+		fd = sys_open("/etc/motd", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+		if (fd < 0) {
+			puts("userland: create /etc/motd failed\n");
+			return (11);
+		}
+		wn = sys_write(fd, big, sizeof(big));
+		sys_close(fd);
+		if (wn != (long)sizeof(big)) {
+			puts("userland: large write failed\n");
+			return (12);
+		}
+		fd = sys_open("/etc/motd", O_RDONLY, 0);
+		wn = sys_read(fd, big, sizeof(big));
+		sys_close(fd);
+		if (wn != (long)sizeof(big) || big[0] != 'A' ||
+		    big[767] != (char)('A' + (767 % 26))) {
+			puts("userland: large readback mismatch\n");
+			return (13);
+		}
+		puts("userland: /etc/motd 768-byte ramfs file ok\n");
+		fd = sys_open("/etc/temp", O_CREAT | O_WRONLY, 0644);
+		if (fd < 0 || sys_close(fd) != 0 ||
+		    sys_unlink("/etc/temp") != 0) {
+			puts("userland: unlink /etc/temp failed\n");
+			return (14);
+		}
+	}
+
+	/*
+	 * Open the ramfs root with O_RDONLY | O_DIRECTORY. O_DIRECTORY makes the kernel
+	 * reject the open if the name is not a directory, so a success here also validates
+	 * that flag.
+	 */
+	fd = sys_open("/", O_RDONLY | O_DIRECTORY, 0);
+	if (fd < 0) {
+		puts("userland: open / failed\n");
+		return (4);
+	}
+	/*
+	 * Enumerate the root directory into dbuf. The returned count is the number of valid
+	 * bytes in the buffer, not the number of entries; the walker below converts it into
+	 * names.
+	 */
+	n = sys_getdirentries(fd, dbuf, sizeof(dbuf), 0);
+	sys_close(fd);
+	/*
+	 * A label with no goto or fallthrough targeting it, left over from an earlier layout
+	 * of this function. It has no effect on the generated code.
+	 */
+	printf_entries:
+	puts("userland: getdirentries(/) = ");
+	/*
+	 * Manual integer-to-decimal conversion. With no printf available the count has to be
+	 * rendered digit by digit into a small buffer: an optional sign, a special case for
+	 * zero, then repeated division by ten collecting digits into tmp and copying them
+	 * back in reverse order. Note that num is 16 bytes while the inner tmp is 12, which
+	 * is ample for a signed long in decimal.
+	 */
+	{
+		char num[16];
+		int p = 0, v = (int)n;
+		if (v < 0) {
+			num[p++] = '-';
+			v = -v;
+		}
+		if (v == 0)
+			num[p++] = '0';
+		while (v > 0) {
+			char tmp[12];
+			int t = 0;
+			while (v > 0) {
+				tmp[t++] = (char)('0' + (v % 10));
+				v /= 10;
+			}
+			while (t > 0)
+				num[p++] = tmp[--t];
+		}
+		num[p] = '\0';
+		puts(num);
+		puts(" bytes, entries:");
+	}
+	/*
+	 * Walk the directory bytes. Each record's d_reclen is the stride to the next entry,
+	 * and a zero d_reclen is treated as end-of-buffer so a zero-filled or malformed tail
+	 * cannot spin forever. d_namlen bounds the name printed, so no NUL scan is required.
+	 */
+	for (i = 0; i < n; ) {
+		struct dirent *dp = (struct dirent *)(dbuf + i);
+		if (dp->d_reclen == 0)
+			break;
+		puts(" ");
+		putbuf(dp->d_name, (long)dp->d_namlen);
+		i += dp->d_reclen;
+	}
+	puts("\n");
+	/*
+	 * The negative case is checked after the walk because the loop body simply never
+	 * executes when n is negative; the failure is reported as exit status 5.
+	 */
+	if (n < 0)
+		return (5);
+	/*
+	 * Character-device vnode tests. /dev/zero must return the full buffer of zeros,
+	 * /dev/null must accept and discard a write, and /dev/console must accept a write of
+	 * exactly 32 bytes. Each has its own exit status (17 through 22) so a missing or
+	 * mis-typed device node is identifiable.
+	 */
+	{
+		char zbuf[16];
+		long i2, rr;
+		fd = sys_open("/dev/zero", O_RDONLY, 0);
+		if (fd < 0) {
+			puts("userland: open /dev/zero failed\n");
+			return (17);
+		}
+		/*
+		 * Read sixteen bytes from /dev/zero and then scan for the first non-zero byte.
+		 * The loop leaves i2 at sizeof(zbuf) only if every byte was zero, which is the
+		 * condition checked below together with the read count.
+		 */
+		rr = sys_read(fd, zbuf, sizeof(zbuf));
+		sys_close(fd);
+		for (i2 = 0; i2 < (long)sizeof(zbuf); i2++)
+			if (zbuf[i2] != 0)
+				break;
+		if (rr != (long)sizeof(zbuf) || i2 != (long)sizeof(zbuf)) {
+			puts("userland: /dev/zero read failed\n");
+			return (18);
+		}
+		fd = sys_open("/dev/null", O_WRONLY, 0);
+		if (fd < 0) {
+			puts("userland: open /dev/null failed\n");
+			return (19);
+		}
+		if (sys_write(fd, "discard", 7) != 7) {
+			puts("userland: /dev/null write failed\n");
+			return (20);
+		}
+		sys_close(fd);
+		fd = sys_open("/dev/console", O_WRONLY, 0);
+		if (fd < 0) {
+			puts("userland: open /dev/console failed\n");
+			return (21);
+		}
+		if (sys_write(fd, "userland: /dev/console write ok\n", 32) != 32) {
+			puts("userland: /dev/console write failed\n");
+			return (22);
+		}
+		sys_close(fd);
+		puts("userland: /dev/zero, /dev/null and /dev/console vnodes ok\n");
+	}
+	/*
+	 * Address-validation probe: 0x20000000 is deliberately not a mapped user address in
+	 * this image, so the kernel's copyin of the path string must fail and open(2) must
+	 * return -14 (EFAULT). This is the only check that exercises user-address validation
+	 * on the syscall entry path rather than the VFS itself.
+	 */
+	if (sys_open((const char *)0x20000000, O_RDONLY, 0) != -14) {
+		puts("userland: copyin EFAULT check failed\n");
+		return (26);
+	}
+	{
+		/*
+		 * Install signal_handler for signals 30 and 31 with an empty mask, then send
+		 * signal 30 to the process itself. Reaching the next puts() proves the kernel
+		 * delivered the signal, switched to the handler and returned through the signal
+		 * return path without killing the process.
+		 */
+		struct u_sigaction act;
+		act.handler = signal_handler;
+		act.flags = 0;
+		act.mask[0] = act.mask[1] = act.mask[2] = act.mask[3] = 0;
+		if (sys_sigaction(30, &act, 0) != 0 ||
+		    sys_sigaction(31, &act, 0) != 0 ||
+		    sys_kill(sys_getpid(), 30) != 0) {
+			puts("userland: sigaction/kill failed\n");
+			return (27);
+		}
+		puts("userland: sigaction/sigreturn ok\n");
+	}
+/*
+ * vfork test, compiled only when RP_TEST_VFORK is defined. The child exits with status 9
+ * immediately; the parent must block in vfork until then and then observe the exit code
+ * in the high byte of the wait status. The unused wr declaration is a leftover from the
+ * fork block below.
+ */
+#ifdef RP_TEST_VFORK
+	{
+		long pid = sys_vfork();
+		int st = 0;
+		long wr;
+		if (pid < 0) {
+			puts("userland: vfork failed\n");
+			return (28);
+		}
+		if (pid == 0) {
+			sys_exit(9);
+			for (;;)
+				;
+		}
+		/*
+		 * The pid == 0 term is defensive: the child branch above already called
+		 * sys_exit(9) and then spun forever, so control cannot normally reach here with
+		 * pid 0. The real assertions are that wait4 returned the child pid and that the
+		 * status is (9 << 8).
+		 */
+		if (pid == 0 || sys_wait4(pid, &st, 0) != pid ||
+		    st != (9 << 8)) {
+			puts("userland: vfork/wait status mismatch\n");
+			return (29);
+		}
+		puts("userland: vfork parent-blocked/exec status ok\n");
+	}
+#endif
+	/*
+	 * Process group and session queries for the current process. The expectations encode
+	 * the initial state of this image: its process group and session id both equal its
+	 * pid, setpgid(0, 0) is a no-op that succeeds, and setsid() must fail with -1
+	 * (EPERM) because the process is already a session leader.
+	 */
+	{
+		long pid = sys_getpid();
+		if (pid <= 0 || sys_getpgrp() != pid ||
+		    sys_getpgid(0) != pid || sys_getsid(0) != pid ||
+		    sys_setpgid(0, 0) != 0 || sys_setsid() != -1) {
+			puts("userland: process group calls failed\n");
+			return (38);
+		}
+		puts("userland: process group/session calls ok\n");
+	}
+	/*
+	 * fork/wait4 test. The child performs the session and signal probes that the parent
+	 * cannot: it calls setsid() and expects the new session id to equal its own pid,
+	 * verifies its process group and session queries agree, uses kill(-cpid, 0) to
+	 * address its own new process group, confirms kill(999, 0) fails with -3 (ESRCH),
+	 * and finally sends signal 31 to its parent, which survives because a handler was
+	 * installed earlier. It exits with status 7.
+	 */
+	{
+		long pid = sys_fork();
+		int st = 0;
+		long wr;
+		if (pid < 0) {
+			puts("userland: fork failed\n");
+			return (23);
+		}
+		if (pid == 0) {
+			long cpid = sys_getpid();
+			puts("userland: fork child running\n");
+			if (sys_setsid() != cpid ||
+			    sys_getpgrp() != cpid ||
+			    sys_getpgid(0) != cpid ||
+			    sys_getsid(0) != cpid ||
+			    sys_kill(-cpid, 0) != 0) {
+				puts("userland: child setsid failed\n");
+				sys_exit(8);
+			}
+			if (sys_kill(cpid, 0) != 0 ||
+			    sys_kill(999, 0) != -3 ||
+			    sys_kill(sys_getppid(), 31) != 0) {
+				puts("userland: kill probe failed\n");
+				sys_exit(8);
+			}
+			sys_exit(7);
+			for (;;)
+				;
+		}
+		/*
+		 * wait4 may return -4 (EINTR) if a signal arrives while the parent is blocked,
+		 * so the call is retried once. The final check requires the returned pid and the
+		 * status (7 << 8), i.e. the child's exit code in bits 8-15.
+		 */
+		wr = sys_wait4(pid, &st, 0);
+		if (wr == -4) {
+			puts("userland: wait4 interrupted, retrying\n");
+			wr = sys_wait4(pid, &st, 0);
+		}
+		if (wr != pid || st != (7 << 8)) {
+			puts("userland: wait4 status mismatch\n");
+			return (24);
+		}
+		puts("userland: fork/wait4 child exit status ok\n");
+	}
+	/*
+	 * A volatile-accumulated spin of three million iterations that burns wall-clock time
+	 * between the signal test and the execve test without issuing any syscall. The
+	 * volatile qualifier forces the additions to be performed, and the comparison
+	 * against -1 that can never be true keeps the result live so the loop is not
+	 * optimised away.
+	 */
+	{
+		volatile long spin = 0;
+		for (long si = 0; si < 3000000; si++)
+			spin += si;
+		if (spin == -1)
+			puts("unreachable\n");
+	}
+	puts("userland: all syscalls ok, calling execve(/bin/hello)\n");
+	/*
+	 * Final credential check before replacing the image: getpid must be positive and
+	 * getuid must be 0, since running as the superuser is what allows the earlier file
+	 * creation at the ramfs root and the /dev opens.
+	 */
+	if (sys_getpid() <= 0 || sys_getuid() != 0) {
+		puts("userland: getpid/getuid failed\n");
+		return (15);
+	}
+	/*
+	 * argv and envp are static arrays in the image, each NULL-terminated. The kernel
+	 * copies the pointer array and the strings into the new process's argument area
+	 * while building the exec image, so these must remain valid until execve returns.
+	 */
+	{
+		char *av[] = { "hello", "arg1", 0 };
+		char *ev[] = { "K=V", 0 };
+		/*
+		 * execve replaces the entire process image with /bin/hello. If it returns at all
+		 * it has failed, and the errno is reported as exit status 16; on success control
+		 * transfers to the new image's entry point and nothing below runs.
+		 */
+		if (sys_execve("/bin/hello", av, ev) != 0) {
+			puts("userland: execve /bin/hello failed\n");
+			return (16);
+		}
+	}
+	/*
+	 * Reached only if execve somehow returned without an error, which the kernel does
+	 * not do. The infinite loop keeps a confused process from falling through into
+	 * whatever follows in memory; the trailing return is unreachable.
+	 */
+	/* On success the kernel redirects the SVC return frame to /bin/hello. */
+	for (;;)
+		;
+	return (0);
+}
+
+/*
+ * Image entry point, placed in the .text.start section and marked used so the linker
+ * cannot discard it. The kernel transfers control here after loading the flat image.
+ * user_main()'s return value is discarded because there is no exit path for normal
+ * completion: user_main ends in an infinite loop after execve, so returning from here
+ * would mean the test reached a state it does not model.
+ */
+__attribute__((section(".text.start"), used))
+/*
+ * Entry point of the flat userland image. The section attribute places it in .text.start
+ * so the RP2350 kernel loader can find a fixed entry address when it maps the image at
+ * 0x20060000 and builds the initial SVC return frame, and used keeps the compiler from
+ * discarding it even though nothing in this translation unit calls it. It runs
+ * user_main() and then returns without ever issuing sys_exit(), so the only clean
+ * terminations of this image are the exit path taken by the fork child or the execve()
+ * at the end of user_main(); every other path returns a distinct code from user_main()
+ * after printing its failure message.
+ */
+void
+_start(void)
+{
+	user_main();
+}

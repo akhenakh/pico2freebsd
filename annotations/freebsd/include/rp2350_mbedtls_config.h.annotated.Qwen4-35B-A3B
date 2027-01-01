@@ -1,0 +1,288 @@
+/*
+ * Configuration header that tailors the upstream mbedTLS library to the FreeBSD/RP2350
+ * kernel SSH server. It uses the wrapper-configuration pattern: the build points
+ * MBEDTLS_CONFIG_FILE at this header (or includes it before any mbedTLS header), the
+ * upstream defaults are pulled in first at line 13, and everything below narrows or
+ * replaces them. Its two responsibilities are (1) routing all mbedTLS heap traffic
+ * through the kernel allocator via the rp_mbedtls_* shims declared below, and (2)
+ * disabling every mbedTLS feature that needs a hosted environment - filesystem, sockets,
+ * libc time, PEM/PKCS#12 parsing, PSA key storage - so that only the pure-computation
+ * crypto primitives remain. Nothing here is compiled: the entire effect is the set of
+ * MBEDTLS_* macros that mbedtls/*.h consults while deciding which modules to build.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * mbedTLS configuration for the FreeBSD/RP2350 kernel SSH server.
+ * Kernel SSH crypto profile; mbedTLS allocations go
+ * through the FreeBSD kernel allocator.
+ */
+/*
+ * Include guard for this header. mbedTLS configuration can be reached through more than
+ * one include path in a kernel build (the port's own include directory and the imported
+ * mbedTLS tree), and mbedtls/config.h may be pulled in repeatedly through different
+ * spellings of MBEDTLS_CONFIG_FILE, so the guard keeps repeated inclusion harmless and
+ * prevents redefinition warnings for the macros below.
+ */
+#ifndef PICO2BSD_RP2350_MBEDTLS_CONFIG_H
+/*
+ * Include guard for this configuration header. The name PICO2BSD_RP2350_MBEDTLS_CONFIG_H
+ * is deliberately namespaced to the FreeBSD/RP2350 port so it cannot collide with the
+ * guard used by mbedtls/mbedtls_config.h, which is included below and which this header
+ * then overrides; without a distinct guard, a second inclusion would re-run the #define
+ * and #undef directives and produce macro redefinition warnings. The guard also encodes
+ * the contract that the whole block is applied exactly once per translation unit: the
+ * #undef lines that disable PSA crypto, TLS 1.3, MBEDTLS_NET_C, MBEDTLS_TIMING_C and the
+ * PEM/PKCS5/PKCS12 helpers are harmless if repeated, but the #define lines that install
+ * rp_mbedtls_calloc(), rp_mbedtls_free() and rp_mbedtls_exit() as the platform allocator
+ * and exit hooks are not, so any TU that pulls in mbedTLS headers must reach them
+ * through this header rather than through mbedtls/mbedtls_config.h directly.
+ */
+#define PICO2BSD_RP2350_MBEDTLS_CONFIG_H
+/*
+ * Strips the POSIX feature-test macro before the upstream configuration is read.
+ * _POSIX_C_SOURCE is a hosted-environment switch: while it is visible, mbedTLS
+ * configuration and platform headers can expose declarations from libc headers such as
+ * unistd.h and time.h that have no meaning in a freestanding kernel build. The kernel
+ * build environment may define it globally, so it is explicitly undefined here rather
+ * than assumed absent, and the #ifdef keeps the block valid when it was never defined.
+ */
+#ifdef _POSIX_C_SOURCE
+#undef _POSIX_C_SOURCE
+#endif
+/*
+ * Pulls in the upstream mbedTLS configuration header, which is the base layer for every
+ * override below. The ordering is what makes this file work: the defaults are
+ * established first, then narrowed by the #define/#undef directives that follow. The
+ * header is resolved through the build's mbedTLS include path and is not itself part of
+ * this source tree.
+ */
+#include "mbedtls/mbedtls_config.h"
+/*
+ * Compiler-supplied stddef.h, needed only for size_t in the calloc shim prototype below.
+ * mbedTLS would normally provide it transitively, but this header can be included before
+ * any mbedTLS header, so the type is requested explicitly.
+ */
+#include <stddef.h>
+/*
+ * Kernel-side allocator shim, declared here and defined in the RP2350 kernel port.
+ * mbedTLS calls it through mbedtls_calloc(n, size) and expects zeroed memory or NULL on
+ * failure, so the implementation must obey kernel allocation rules (the libc calloc does
+ * not exist in the kernel) and must be callable from every context in which the SSH
+ * server drives the crypto. Binding it through MBEDTLS_PLATFORM_CALLOC_MACRO below is
+ * what makes MBEDTLS_PLATFORM_MEMORY actually redirect mbedTLS allocations here.
+ */
+void *rp_mbedtls_calloc(size_t, size_t);
+/*
+ * Counterpart to rp_mbedtls_calloc(). mbedTLS passes pointers returned by the calloc
+ * shim back here, and some cleanup paths pass NULL, so the implementation must tolerate
+ * a NULL argument. Lifetime rule: memory obtained through rp_mbedtls_calloc() must only
+ * be released through this function, never through a kernel free that expects a
+ * different allocator or ownership model.
+ */
+void rp_mbedtls_free(void *);
+/*
+ * Platform exit hook. mbedTLS library code calls mbedtls_exit() on fatal internal
+ * errors; with MBEDTLS_PLATFORM_EXIT_ALT and MBEDTLS_PLATFORM_STD_EXIT set below, that
+ * call lands here instead of the libc exit(), which has no meaning in the kernel. What
+ * it does - panic, thread termination, or a controlled teardown of the SSH server - is
+ * decided by the port, not by this header.
+ */
+void rp_mbedtls_exit(int);
+/*
+ * Tells mbedTLS not to look for an operating-system entropy source, so the
+ * platform-specific collection code in library/entropy.c (for example the POSIX
+ * /dev/urandom path) is compiled out. The port is then responsible for injecting
+ * randomness through the mbedtls_entropy API; without a source the RNG has no input and
+ * key generation would be unusable.
+ */
+#define MBEDTLS_NO_PLATFORM_ENTROPY
+/*
+ * Keeps the AES S-box and the Te0..Te4/Td0..Td4 lookup tables as const data in ROM
+ * instead of letting the library generate them at run time. On the RP2350 this matters
+ * twice over: SRAM is small and shared with the rest of the kernel, and a kernel build
+ * has no convenient one-time initialization point for mutable global crypto state. The
+ * trade is a larger read-only image for no initialization step and no writable table
+ * state.
+ */
+#define MBEDTLS_AES_ROM_TABLES
+/*
+ * Enables the platform abstraction layer (library/platform.c and
+ * library/platform_util.c), which provides mbedtls_calloc(), mbedtls_free(),
+ * mbedtls_malloc() and the platform exit and time helpers. Every redirection below is
+ * inert without this, because the abstraction layer is the code that reads the
+ * MBEDTLS_PLATFORM_*_MACRO names.
+ */
+#define MBEDTLS_PLATFORM_C
+/*
+ * Selects the custom-allocator variant of the platform layer: mbedtls_calloc() and
+ * mbedtls_free() become thin wrappers that call MBEDTLS_PLATFORM_CALLOC_MACRO and
+ * MBEDTLS_PLATFORM_FREE_MACRO instead of the libc calloc()/free(). This is the switch
+ * that makes the kernel shims above take effect for every internal mbedTLS allocation -
+ * cipher contexts, bignum workspace, SSL buffers.
+ */
+#define MBEDTLS_PLATFORM_MEMORY
+/*
+ * Binds the platform calloc macro to rp_mbedtls_calloc(). mbedTLS internal code uses the
+ * two-argument mbedtls_calloc(n, size) form, so the shim signature must match exactly; a
+ * mismatch surfaces as a compile error inside library/*.c rather than as a link failure.
+ */
+#define MBEDTLS_PLATFORM_CALLOC_MACRO rp_mbedtls_calloc
+/*
+ * Binds the platform free macro to rp_mbedtls_free(), completing the allocator pair.
+ * Both macros are consulted only when MBEDTLS_PLATFORM_MEMORY is defined above, so
+ * neither should be relied on independently of that switch.
+ */
+#define MBEDTLS_PLATFORM_FREE_MACRO rp_mbedtls_free
+/*
+ * Tells the platform layer that the exit function is supplied by the platform rather
+ * than taken from libc. Together with MBEDTLS_PLATFORM_STD_EXIT below, this makes
+ * mbedtls_exit() resolve to rp_mbedtls_exit() instead of exit().
+ */
+#define MBEDTLS_PLATFORM_EXIT_ALT
+/*
+ * Declares that mbedtls_ms_time() - the milliseconds-since-the-epoch counter used by the
+ * TLS layer for session and cookie timeouts - is provided by the platform instead of the
+ * library's own implementation. This pairs with the removal of MBEDTLS_HAVE_TIME_DATE
+ * below: with hosted time headers unavailable, the port must supply a clock, typically
+ * derived from the RP2350 timer or the kernel uptime counter.
+ */
+#define MBEDTLS_PLATFORM_MS_TIME_ALT
+/*
+ * Names the platform exit function actually used. The macro is expanded inside
+ * mbedtls/platform.h, so both this definition and MBEDTLS_PLATFORM_EXIT_ALT must be
+ * visible before any mbedTLS header is included, and the value must have the
+ * int-argument, void-return shape of rp_mbedtls_exit() declared above.
+ */
+#define MBEDTLS_PLATFORM_STD_EXIT rp_mbedtls_exit
+/*
+ * Disables the mbedTLS filesystem I/O layer, the mbedtls_fs_* wrappers over
+ * fopen/fread/fwrite in library/fs_io.c. A kernel offers no POSIX filesystem interface
+ * for mbedTLS to use, and the SSH server reads host keys and material through the
+ * kernel's own vnode layer, so the module is compiled out entirely.
+ */
+#undef MBEDTLS_FS_IO
+/*
+ * Turns off the PSA crypto API, mbedTLS's modern key-management interface (psa_crypto.c
+ * and its supporting modules). The SSH server uses the classic mbedtls_pk and
+ * mbedtls_cipher APIs directly, so enabling PSA would add a large amount of code, a
+ * key-slot store and an extra initialization sequence for no benefit.
+ */
+#undef MBEDTLS_PSA_CRYPTO_C
+/*
+ * Disables PSA persistent key storage, which would need a filesystem or NV-counter
+ * backend to save and restore key material. With PSA itself off this is belt-and-braces,
+ * but undefining it explicitly keeps the option from being re-enabled by a future
+ * upstream default change.
+ */
+#undef MBEDTLS_PSA_CRYPTO_STORAGE_C
+/*
+ * Disables the PSA Internal Trusted Storage implementation that is backed by files,
+ * which depends on the filesystem layer already removed above. Keeping it off prevents
+ * the ITS file backend from being pulled in and either failing to compile or silently
+ * depending on hosted I/O.
+ */
+#undef MBEDTLS_PSA_ITS_FILE_C
+/*
+ * Selects the dynamic, heap-allocated variant of the PSA key store rather than a
+ * statically sized array of key slots. Because PSA crypto is disabled above this option
+ * is irrelevant to the build, and undefining it keeps the configuration explicit and
+ * stable across mbedTLS version bumps.
+ */
+#undef MBEDTLS_PSA_KEY_STORE_DYNAMIC
+/*
+ * Disables LMS, the hash-based post-quantum signature scheme in the library/lms_*
+ * modules. It is large, needs substantial heap for its stateful signature state, and is
+ * not among the algorithms this SSH server negotiates.
+ */
+#undef MBEDTLS_LMS_C
+/*
+ * Removes TLS 1.3 from the build. MBEDTLS_SSL_PROTO_TLS1_3 is the master switch for the
+ * protocol, and the macros that follow are the compatibility-mode and
+ * per-key-exchange-mode sub-options that only exist when TLS 1.3 is enabled; undefining
+ * them as well keeps the configuration self-consistent and stops a future upstream
+ * default from re-enabling part of the TLS 1.3 state machine. The result is a TLS
+ * 1.2-only peer, which is what the kernel SSH server negotiates, and the saving is
+ * significant because the TLS 1.3 code drags in extra key exchange, session ticket and
+ * record-layer paths.
+ */
+#undef MBEDTLS_SSL_PROTO_TLS1_3
+/*
+ * Compatibility mode exists so that a TLS 1.3 implementation can also negotiate down to
+ * TLS 1.2; with TLS 1.3 removed there is nothing to be compatible with, so the option is
+ * meaningless here.
+ */
+#undef MBEDTLS_SSL_TLS1_3_COMPATIBILITY_MODE
+/*
+ * The three key-exchange-mode switches below - PSK, ephemeral (EC)DHE, and PSK with
+ * ephemeral - are the ways a TLS 1.3 peer can authenticate and derive keys. Disabling
+ * all three would leave TLS 1.3 unable to complete a handshake even if the protocol
+ * itself were enabled.
+ */
+#undef MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ENABLED
+#undef MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
+#undef MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL_ENABLED
+/*
+ * Disables mbedTLS's own networking layer: mbedtls_net_context and the socket wrappers
+ * in library/net_sockets.c. Those wrappers are built on POSIX sockets and select(),
+ * which the kernel does not offer to library code; the SSH server performs its own I/O
+ * through the kernel network stack and feeds bytes to mbedTLS via the SSL I/O callbacks
+ * installed with mbedtls_ssl_set_bio().
+ */
+#undef MBEDTLS_NET_C
+/*
+ * Disables library/timing.c, the portable timing helpers (mbedtls_timing_set_delay(),
+ * mbedtls_timing_get_delay(), the hardclock and the self-test benchmarking). The TLS
+ * record layer uses these for retransmit and handshake timeouts when the module is
+ * present, so this is a behavioural choice rather than dead-code removal: the port
+ * relies on its own RP2350 clock source instead.
+ */
+#undef MBEDTLS_TIMING_C
+/*
+ * Disables the mbedTLS debug tracing module, mbedtls_debug_set_threshold() and the
+ * MBEDTLS_DEBUG macro family in library/debug.c. There is no stdout in the kernel for
+ * trace output, and the tracing code adds string formatting and buffers to the crypto
+ * paths; diagnostics come from the kernel's own printf and DDB infrastructure instead.
+ */
+#undef MBEDTLS_DEBUG_C
+/*
+ * Removes hosted time and date support: mbedtls_time(), certificate notBefore/notAfter
+ * validation against the system clock, and the ASN.1 time parsing that depends on it.
+ * Without an RTC-backed wall clock, certificate expiry checks would be meaningless, so
+ * the code is compiled out rather than left to fail. This is also why
+ * MBEDTLS_PLATFORM_MS_TIME_ALT is set above - the monotonic millisecond counter the TLS
+ * layer needs comes from the platform instead.
+ */
+#undef MBEDTLS_HAVE_TIME_DATE
+/*
+ * Disables PEM decoding, mbedtls_pem_read_buffer() and its helpers. PEM handling exists
+ * to read base64-wrapped, header-delimited key and certificate files, which needs the
+ * filesystem and string machinery already removed; the SSH server consumes raw binary
+ * key material supplied by the kernel.
+ */
+#undef MBEDTLS_PEM_PARSE_C
+/*
+ * Disables PEM encoding, the write side of the same module. Nothing in this build
+ * produces PEM output, and the encoder pulls in base64 and buffer helpers that would
+ * otherwise be unused.
+ */
+#undef MBEDTLS_PEM_WRITE_C
+/*
+ * Disables PKCS#5 password-based key derivation (PBKDF2 and the PKCS#5 padding helpers).
+ * It is only needed to decrypt password-protected private keys, which this build never
+ * handles.
+ */
+#undef MBEDTLS_PKCS5_C
+/*
+ * Disables PKCS#12 parsing, which depends on PKCS#5 and on ASN.1 and string handling for
+ * .p12/.pfx containers. Like the PEM options above, it exists for file-based key import
+ * and has no role in a kernel SSH server that is given keys directly.
+ */
+#undef MBEDTLS_PKCS12_C
+/*
+ * Closes the include guard. Everything above is preprocessor state: apart from the three
+ * rp_mbedtls_* prototypes, nothing here survives compilation, and the header's whole
+ * effect is the set of MBEDTLS_* macros that mbedtls/*.h reads while selecting which
+ * modules to build.
+ */
+#endif

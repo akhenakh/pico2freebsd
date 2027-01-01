@@ -1,0 +1,70 @@
+/*
+ * Compat shim that stands in for the standard stdio.h when mbedTLS is built for the
+ * RP2350 bootloader environment. It supplies only what mbedTLS actually pulls from
+ * stdio.h: the variadic printf() and snprintf() entry points, which are satisfied by the
+ * kernel's own implementations declared in sys/sys/stdio.h, plus a placeholder FILE
+ * type. There are no streams, no fopen/fprintf/fread, and no buffering or locking state,
+ * so any mbedTLS code path that depends on a real FILE object cannot work here; the
+ * header exists so that such code fails at compile or link time instead of silently
+ * misbehaving.
+ */
+/* FreeBSD/RP2350 mbedTLS compat: kernel printf/snprintf, no stdio streams. */
+/*
+ * Include guard. The RP2350 compat headers can be reached more than once through
+ * different include paths (mbedTLS sources, SDK headers and bootloader code), so the
+ * guard keeps the FILE typedef and the printf()/snprintf() prototypes from being
+ * declared repeatedly.
+ */
+#ifndef _RP2350_STDIO_H_
+/*
+ * Guard macro. The _RP2350_ prefix namespaces it away from the standard library's own
+ * _STDIO_H_, so this header can neither be accidentally suppressed by nor accidentally
+ * suppress a real stdio.h in the same translation unit.
+ */
+#define _RP2350_STDIO_H_
+/*
+ * Feature-test macro removal. If the build system or an earlier header defined
+ * _POSIX_C_SOURCE, it is undefined here so that the headers pulled in below do not
+ * expose POSIX-only declarations or select POSIX code paths that this freestanding
+ * environment cannot satisfy. The #ifdef wrapper makes the undef conditional, so it is
+ * harmless when the macro was never defined.
+ */
+#ifdef _POSIX_C_SOURCE
+#undef _POSIX_C_SOURCE
+#endif
+/*
+ * Basic type definitions; supplies size_t and the other machine-dependent integer types
+ * that the snprintf() prototype below needs.
+ */
+#include <sys/types.h>
+/*
+ * stdarg support; defines va_list and the va_start/va_arg/va_end accessors. The
+ * prototypes below are variadic, and anything that forwards or implements them must use
+ * the same va_list type the kernel uses.
+ */
+#include <sys/stdarg.h>
+/*
+ * Opaque FILE placeholder. The struct tag rp_mbedtls_file is declared but never defined,
+ * so FILE is an incomplete type usable only as a pointer. This lets mbedTLS sources that
+ * mention FILE compile against this header while making it impossible to create or
+ * dereference a stream object, and the namespaced tag avoids colliding with any other
+ * FILE definition in the same translation unit.
+ */
+typedef struct rp_mbedtls_file FILE;
+/*
+ * printf() declaration matching the kernel's own prototype in sys/sys/stdio.h. Taking a
+ * plain format string with no stream argument and returning int is what lets mbedTLS
+ * logging and debug output compile unchanged; in the kernel this writes to the
+ * console/log output rather than to a stdio stream.
+ */
+int printf(const char *, ...);
+/*
+ * snprintf() declaration with the same (char *, size_t, const char *, ...) shape and int
+ * return type as the kernel version in sys/sys/stdio.h. The size argument bounds the
+ * write, but the return value is an int as the kernel reports it rather than a size_t,
+ * so callers assuming the C standard's exact truncation semantics should check the value
+ * carefully.
+ */
+int snprintf(char *, size_t, const char *, ...);
+/* End of the include guard. */
+#endif

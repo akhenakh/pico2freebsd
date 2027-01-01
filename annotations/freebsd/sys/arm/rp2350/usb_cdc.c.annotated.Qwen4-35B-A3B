@@ -1,0 +1,1466 @@
+/*
+ * Driver for the RP2350 on-chip USB device controller, presenting a CDC ACM (Abstract
+ * Control Model) serial console to a host. Responsibilities: (1) take the controller out
+ * of peripheral reset and attach the internal PHY in rp_usb_cdc_init(); (2) service EP0
+ * enumeration entirely in software, answering the USB 2.0 standard requests plus the CDC
+ * class requests from static descriptors; (3) move console output over the EP2 bulk IN
+ * endpoint out of a software ring buffer, and push host keystrokes received on EP2 bulk
+ * OUT into the shared console input ring through rp_console_rx_push() in
+ * freebsd/sys/arm/rp2350/machdep.c. All protocol work happens inside rp_usb_cdc_poll(),
+ * which is invoked either from the USBCTRL interrupt or from polled console paths, so no
+ * Pico SDK or TinyUSB stack runs on core 0.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * RP2350 USB device controller driver providing a polled CDC ACM console.
+ * The FreeBSD core owns the controller directly: it handles EP0 enumeration
+ * (device/configuration/string descriptors and the CDC class requests) plus
+ * the bulk IN/OUT data endpoints used for the console.  No Pico SDK or
+ * TinyUSB code runs on core 0.
+ */
+/*
+ * sys/param.h - basic kernel parameters and the standard type and macro set (integer
+ * widths, byte-order and helper macros) that the rest of the kernel headers assume is
+ * already defined.
+ */
+#include <sys/param.h>
+/*
+ * sys/systm.h - core kernel prototypes and macros; it supplies memcpy() used by the
+ * descriptor handlers below and the general kernel environment (types, string helpers)
+ * this port relies on.
+ */
+#include <sys/systm.h>
+
+/*
+ * Memory-mapped bases of the RP2350 USB block. 0x50100000 is the USB data RAM (DPRAM)
+ * holding the endpoint control words, the buffer control words and the endpoint payload
+ * buffers; 0x50110000 is the USB controller register block; 0x40020000 is the RESETS
+ * peripheral that gates the USB controller clock. Two views of DPRAM are provided on
+ * purpose: a byte view for copying payload and a 32-bit view for the control words,
+ * which must be touched with aligned 32-bit accesses.
+ */
+#define	RP2350_USB_DPRAM	((volatile uint8_t *)0x50100000)
+/*
+ * Word-aligned view of the same 4 KiB USB dual-port RAM that RP2350_USB_DPRAM exposes
+ * byte-wise. The endpoint control words and the per-endpoint buffer control words are
+ * 32-bit registers, so usb_configure_endpoints(), usb_bufctrl_write() and
+ * usb_bufctrl_read() index this pointer with the DPRAM offset divided by four, while the
+ * payload bytes themselves are still moved through the byte view by usb_dpram_put() and
+ * usb_dpram_get().
+ */
+#define	RP2350_USB_DPRAM32	((volatile uint32_t *)0x50100000)
+/*
+ * Base of the USB device controller register block at 0x50110000. Every access in this
+ * file divides a byte offset such as USB_SIE_STATUS or USB_BUFF_STATUS by four before
+ * indexing this volatile uint32_t pointer, matching the controller's 32-bit register
+ * interface; the offsets used are the ones defined immediately below.
+ */
+#define	RP2350_USB		((volatile uint32_t *)0x50110000)
+/*
+ * Base of the RP2350 RESETS peripheral block, used by rp_usb_cdc_init() to take the USB
+ * controller out of reset before touching any of its registers. The driver writes bit 28
+ * (the usbctrl reset bit) to the assert register at offset 0x2000, then to the release
+ * register at offset 0x3000, and polls offset 0x08 until that bit reads back set, which
+ * is the reset-done indication for the bit.
+ */
+#define	RP2350_RESETS		((volatile uint32_t *)0x40020000)
+
+/*
+ * Controller register offsets in bytes relative to RP2350_USB. Every access below
+ * divides the offset by 4 to index the uint32_t view of the register block.
+ */
+/* USB controller register offsets. */
+/*
+ * Offset 0x000 of the controller register block: the device address field together with
+ * the endpoint enable bits. usb_ep0_in_complete() writes the pending address here only
+ * after the status stage of SET_ADDRESS has completed, which is when the USB
+ * specification requires the new address to take effect; until then the device keeps
+ * answering at address 0.
+ */
+#define	USB_ADDR_ENDP		0x000
+/*
+ * Main control register. rp_usb_cdc_init() writes USB_MAIN_CTRL_CONTROLLER_EN here to
+ * power up the device controller before any endpoint, SIE or interrupt register is
+ * programmed.
+ */
+#define	USB_MAIN_CTRL		0x040
+/*
+ * Serial Interface Engine control register. rp_usb_cdc_init() first writes
+ * USB_SIE_CTRL_EP0_INT_1BUF and only afterwards ORs in USB_SIE_CTRL_PULLUP_EN, so the
+ * attachment pull-up is enabled once the rest of the controller is already configured.
+ */
+#define	USB_SIE_CTRL		0x04c
+/*
+ * SIE status register, cleared by writing 1 to the bits being acknowledged.
+ * rp_usb_cdc_poll() reads it at the start and again after the buffer-status handling,
+ * clearing USB_SIE_STATUS_BUS_RESET, USB_SIE_STATUS_SETUP_REC and USB_SIE_STATUS_ACK_REC
+ * as each event is dealt with.
+ */
+#define	USB_SIE_STATUS		0x050
+/*
+ * USB_BUFF_STATUS is a write-1-to-clear register reporting which endpoint buffer
+ * transfers have completed; the bit for a given endpoint and direction is computed by
+ * USB_BUF_STATUS() below.
+ */
+#define	USB_BUFF_STATUS		0x058
+/*
+ * USB_INTR mirrors the raw interrupt condition of the block. This driver never reads it:
+ * it polls USB_SIE_STATUS and USB_BUFF_STATUS directly, so the interrupt path only has
+ * to wake the CPU.
+ */
+#define	USB_INTR		0x08c
+/*
+ * USB_INTE selects which internal events may raise the single USBCTRL interrupt line;
+ * see USB_INTE_MASK for the value programmed here.
+ */
+#define	USB_INTE		0x090
+/*
+ * PHY multiplexer register. rp_usb_cdc_init() writes USB_MUXING_TO_PHY |
+ * USB_MUXING_SOFTCON so the controller drives the on-chip PHY and the connect state is
+ * controlled in software rather than by a dedicated pin.
+ */
+#define	USB_MUXING		0x074
+/*
+ * PHY power and VBUS control register. rp_usb_cdc_init() enables VBUS detection and
+ * forces the detector to report VBUS present, which is what a board powered from the
+ * host or from its own supply needs in order for the controller to consider the bus
+ * attached.
+ */
+#define	USB_PWR			0x078
+
+/*
+ * Interrupt enable mask written to USB_INTE. Bit 4 is the EP2 IN buffer-status interrupt
+ * (the same bit numbering as USB_BUF_STATUS(2,1)); the remaining bits enable the
+ * serial-interface events that also surface in USB_SIE_STATUS. The mask only shapes what
+ * can raise the interrupt - the polled path in rp_usb_cdc_poll() reads the status
+ * registers directly and does not depend on it.
+ */
+#define	USB_INTE_MASK		((1u << 4) | (1u << 12) | (1u << 16))
+
+/*
+ * Controller and serial-interface-engine control bits. CONTROLLER_EN brings the USB
+ * block out of its internal reset; EP0_INT_1BUF selects the single-buffer EP0 mode this
+ * driver assumes for both directions of the control pipe; PULLUP_EN attaches the 1.5k
+ * pull-up on D+ that tells a full-speed host the device has connected. ACK_REC,
+ * BUS_RESET and SETUP_REC are the sticky SIE status events, MUXING_TO_PHY selects the
+ * on-chip PHY instead of an external one, SOFTCON forces the soft connect, and the VBUS
+ * bits configure VBUS sensing.
+ */
+#define	USB_MAIN_CTRL_CONTROLLER_EN	(1u << 0)
+/*
+ * Bit 29 of USB_SIE_CTRL: endpoint 0 uses a single buffer for the setup, data and status
+ * stages instead of a separate buffer per stage. This driver depends on that behaviour,
+ * because usb_handle_setup() reprograms the EP0 buffer control words itself for each
+ * stage rather than letting the controller manage a buffer pool.
+ */
+#define	USB_SIE_CTRL_EP0_INT_1BUF	(1u << 29)
+/*
+ * Bit 16 of USB_SIE_CTRL: connects the internal pull-up on D+ that announces a
+ * full-speed device to the host. It is set last in rp_usb_cdc_init() so enumeration
+ * starts only after the controller, the interrupt mask and the endpoint state are ready.
+ */
+#define	USB_SIE_CTRL_PULLUP_EN		(1u << 16)
+/*
+ * Bit 30 of USB_SIE_STATUS, set when the controller has exchanged an ACK handshake.
+ * rp_usb_cdc_poll() clears it without inspecting it, purely so a stale ACK does not
+ * remain latched in the status register.
+ */
+#define	USB_SIE_STATUS_ACK_REC		(1u << 30)
+/*
+ * Bit 19 of USB_SIE_STATUS, set when the host has issued the full-speed bus reset.
+ * rp_usb_cdc_poll() clears it and calls usb_cdc_reset_state(), which drops
+ * usb_configured, clears DTR, abandons any in-flight TX buffer and restarts the EP0 data
+ * toggle, matching the requirement that enumeration begin again from address 0.
+ */
+#define	USB_SIE_STATUS_BUS_RESET	(1u << 19)
+/*
+ * Bit 17 of USB_SIE_STATUS, set when a SETUP packet has been received and latched into
+ * the DPRAM setup buffer at USB_DPRAM_SETUP. rp_usb_cdc_poll() clears it and calls
+ * usb_handle_setup(), which reads the eight request bytes with usb_dpram_get().
+ */
+#define	USB_SIE_STATUS_SETUP_REC	(1u << 17)
+/*
+ * Bit 0 of USB_MUXING: routes the controller's transceiver signals to the on-chip PHY
+ * instead of an external pad, which is the only sensible setting for an RP2350 board.
+ */
+#define	USB_MUXING_TO_PHY		(1u << 0)
+/*
+ * Bit 3 of USB_MUXING: places connect/disconnect control under software, i.e. the
+ * USB_SIE_CTRL_PULLUP_EN bit, rather than under a dedicated hardware pin.
+ */
+#define	USB_MUXING_SOFTCON		(1u << 3)
+/* Bit 2 of USB_PWR: enables the VBUS detection comparator in the PHY. */
+#define	USB_PWR_VBUS_DETECT		(1u << 2)
+/*
+ * Bit 3 of USB_PWR: overrides the VBUS detector so it always reports VBUS present.
+ * Combined with USB_PWR_VBUS_DETECT in rp_usb_cdc_init() this lets the device come up
+ * even when no VBUS divider is wired to the board.
+ */
+#define	USB_PWR_VBUS_DETECT_OVER	(1u << 3)
+
+/*
+ * DPRAM endpoint control word bits. ENABLE turns the endpoint on, INT_PER_BUFFER
+ * requests a buffer-status interrupt for every completed buffer, and the TYPE field at
+ * bits 28-26 selects the transfer type (BULK for the console data endpoints, INTERRUPT
+ * for the CDC notification endpoint). The low 16 bits hold the DPRAM address of the
+ * endpoint's payload buffer.
+ */
+/* DPRAM endpoint control bits. */
+/*
+ * Bit 31 of an endpoint control word in DPRAM: enables the endpoint.
+ * usb_configure_endpoints() sets it for EP1 IN, EP2 IN and EP2 OUT when the host issues
+ * SET_CONFIGURATION.
+ */
+#define	EP_CTRL_ENABLE			(1u << 31)
+/*
+ * Bit 29 of an endpoint control word: raise a buffer-status event for every completed
+ * buffer rather than only at end of transfer. Every endpoint this driver enables sets
+ * it, and rp_usb_cdc_poll() is what consumes the resulting USB_BUFF_STATUS bits.
+ */
+#define	EP_CTRL_INT_PER_BUFFER		(1u << 29)
+/*
+ * Bit position of the endpoint type field inside the DPRAM endpoint control word. The
+ * type constants below are shifted left by this amount before usb_configure_endpoints()
+ * ORs them into the control word.
+ */
+#define	EP_CTRL_TYPE_SHIFT		26
+/*
+ * Endpoint type field value 2, bulk transfer. Used for both directions of EP2, the CDC
+ * data endpoint that carries the console bytes.
+ */
+#define	EP_CTRL_TYPE_BULK		2
+/*
+ * Endpoint type field value 3, interrupt transfer. Used for EP1 IN, the CDC notification
+ * endpoint described by usb_config_desc; the driver enables it and clears its buffer but
+ * never sends anything on it.
+ */
+#define	EP_CTRL_TYPE_INTERRUPT		3
+
+/*
+ * DPRAM buffer control word bits, in the low 16 bits of the 32-bit pair. FULL marks a
+ * buffer that carries data to the host, LAST marks the final buffer of a transfer, DATA1
+ * selects the DATA1 PID (its absence means DATA0), SEL must be set on every write, AVAIL
+ * hands the buffer to the controller, STALL stalls the endpoint, and LEN_MASK is the
+ * byte count for an IN buffer or the receive capacity for an OUT buffer.
+ */
+/* DPRAM buffer control bits (low 16-bit buffer 0 half). */
+/*
+ * Bit 15 of a DPRAM buffer control word: the buffer holds data for the controller to
+ * transmit. usb_ep0_send_chunk(), usb_ep0_send_status_in() and usb_cdc_tx_next() set it
+ * on every IN buffer, while the OUT buffers armed by usb_handle_setup() and
+ * usb_cdc_rx_complete() instead carry the receive capacity in the LEN field.
+ */
+#define	USB_BUF_CTRL_FULL		(1u << 15)
+/*
+ * Bit 14 of a buffer control word: marks the final buffer of the current transfer. On an
+ * IN endpoint it tells the controller that this is the last packet, so a short or
+ * zero-length packet ends the transfer; on an OUT endpoint it is written together with
+ * the receive capacity so the controller knows how much of the packet to accept.
+ */
+#define	USB_BUF_CTRL_LAST		(1u << 14)
+/*
+ * Bit 13 of a buffer control word: selects the DATA1 PID for this buffer, the
+ * alternative being DATA0. The driver tracks usb_ep0_in_pid, usb_ep2_in_pid and
+ * usb_ep2_out_pid and XORs each after a buffer is armed so the data toggle protocol
+ * stays in step with the host.
+ */
+#define	USB_BUF_CTRL_DATA1		(1u << 13)
+/*
+ * Bit 12 of a buffer control word. usb_bufctrl_write() ORs it into every value
+ * unconditionally before publishing a buffer, so all buffers armed by this driver carry
+ * it.
+ */
+#define	USB_BUF_CTRL_SEL		(1u << 12)
+/*
+ * Bit 10 of a buffer control word: hands the buffer to the controller.
+ * usb_bufctrl_write() implements the datasheet sequence quoted in its comment, clearing
+ * AVAIL, waiting, and then writing the value with AVAIL set, so the controller re-reads
+ * the buffer contents instead of continuing to use the previous ones.
+ */
+#define	USB_BUF_CTRL_AVAIL		(1u << 10)
+/*
+ * Bit 11 of a buffer control word: stalls the endpoint. It is defined here but never
+ * used; unsupported requests are answered with a zero-length data stage
+ * (usb_ctrl_data_len set to 0) rather than a STALL handshake, so EP0 never enters the
+ * stalled state.
+ */
+#define	USB_BUF_CTRL_STALL		(1u << 11)
+/*
+ * Bit mask for the 10-bit byte-count field (bits 9:0) of the low half of a DPRAM buffer
+ * control word. When arming a buffer the driver ORs the transfer length into these bits
+ * (usb_ep0_send_chunk(), usb_cdc_tx_next(), usb_handle_setup()); when a buffer
+ * completes, the controller leaves the number of bytes actually moved in the same field,
+ * so usb_ep0_out_complete() and usb_cdc_rx_complete() mask the value returned by
+ * usb_bufctrl_read() with this constant to learn the packet size. The field is 10 bits
+ * wide, so it can express up to 1023 bytes, far more than the 64-byte full-speed bulk
+ * maximum this driver uses.
+ */
+#define	USB_BUF_CTRL_LEN_MASK		0x3ffu
+
+/*
+ * Maps an endpoint and direction to its bit in USB_BUFF_STATUS: the IN direction uses
+ * the even bit and OUT the odd bit, so EP0 IN is bit 0, EP0 OUT bit 1, EP1 IN bit 2, EP2
+ * IN bit 4 and EP2 OUT bit 5. Used both to test and to clear (write-1-to-clear) buffer
+ * completion status.
+ */
+#define	USB_BUF_STATUS(ep, in)		(1u << ((ep) * 2 + ((in) ? 0 : 1)))
+
+/*
+ * DPRAM layout. The 8-byte setup packet lives at 0x000, endpoint control words start at
+ * 0x008 with 8 bytes per endpoint (IN word first, then OUT), buffer control words start
+ * at 0x080 with 8 bytes per endpoint, and the payload buffers follow: EP0 at 0x100, EP1
+ * IN at 0x180, EP2 IN at 0x1c0 and EP2 OUT at 0x200. Note the asymmetry:
+ * USB_DPRAM_EP_CTRL() is 1-based while USB_DPRAM_EP_BUF_CTRL() is 0-based, matching the
+ * hardware layout.
+ */
+#define	USB_DPRAM_SETUP			0x000
+/*
+ * DPRAM offset of the endpoint control word for endpoint ep (ep >= 1). The control-word
+ * region starts at 0x008 and is 8 bytes per endpoint, 4 bytes per direction: EP1 IN is
+ * 0x008, EP1 OUT 0x00c, EP2 IN 0x010, EP2 OUT 0x014. usb_configure_endpoints() writes
+ * USB_DPRAM_EP_CTRL(1) for the interrupt endpoint, USB_DPRAM_EP_CTRL(2) for EP2 IN and
+ * USB_DPRAM_EP_CTRL(2) + 4 for EP2 OUT, ORing EP_CTRL_ENABLE, EP_CTRL_INT_PER_BUFFER,
+ * the type field shifted by EP_CTRL_TYPE_SHIFT and the DPRAM buffer address. EP0 is
+ * deliberately absent: its control word sits at 0x000, which is also where the
+ * controller stores the received SETUP packet (USB_DPRAM_SETUP), and this driver never
+ * reprograms it.
+ */
+#define	USB_DPRAM_EP_CTRL(ep)		(0x008 + ((ep) - 1) * 8)
+/*
+ * DPRAM offset of the buffer control word for endpoint ep in the given direction: the
+ * 8-byte block for each endpoint starts at 0x080, with the IN word at +0 and the OUT
+ * word at +4 (EP0 IN 0x080, EP0 OUT 0x084, EP1 IN 0x088, EP1 OUT 0x08c, EP2 IN 0x090,
+ * EP2 OUT 0x094). Both usb_bufctrl_write() and usb_bufctrl_read() index through this
+ * macro, dividing by 4 to address RP2350_USB_DPRAM32 as 32-bit words. Only the low 16
+ * bits of the word are meaningful, which is why usb_bufctrl_read() masks the result with
+ * 0xffff before returning it.
+ */
+#define	USB_DPRAM_EP_BUF_CTRL(ep, in)	(0x080 + (ep) * 8 + ((in) ? 0 : 4))
+/*
+ * Start of the EP0 data buffer window in DPRAM. The 0x100..0x17f span gives 128 bytes,
+ * exactly the size of usb_ctrl_data[], so a whole control response can be staged there.
+ * usb_ep0_send_chunk() copies the next chunk into this offset with usb_dpram_put()
+ * before arming the EP0 IN buffer control word, and usb_handle_out_data() reads the
+ * host's OUT data stage back out of it with usb_dpram_get(). The window must not overlap
+ * the EP1 IN buffer at USB_EP1_IN_ADDR.
+ */
+#define	USB_DPRAM_EP0_BUF		0x100
+
+/*
+ * DPRAM start address of the EP1 IN buffer, programmed into the EP1 IN control word by
+ * usb_configure_endpoints(). This is the CDC notification endpoint (USB_CDC_NOTIFY_EP),
+ * an interrupt IN endpoint that this driver never transmits on; rp_usb_cdc_poll() only
+ * acknowledges its USB_BUFF_STATUS bit, so the buffer is armed empty and left idle.
+ */
+#define	USB_EP1_IN_ADDR			0x180
+/*
+ * DPRAM start address of the EP2 IN bulk buffer, programmed into the EP2 IN control word
+ * by usb_configure_endpoints(). usb_cdc_tx_next() copies up to 64 bytes from usb_tx_ring
+ * into this window with byte stores to RP2350_USB_DPRAM before arming the EP2 IN buffer
+ * control word, so the window must hold at least USB_CDC_DATA_MAXPACKET bytes.
+ */
+#define	USB_EP2_IN_ADDR			0x1c0
+/*
+ * DPRAM start address of the EP2 OUT bulk buffer, programmed into the EP2 OUT control
+ * word by usb_configure_endpoints(). usb_cdc_rx_complete() reads the received bytes from
+ * this offset with usb_dpram_get() and feeds them to rp_console_rx_push() in
+ * freebsd/sys/arm/rp2350/machdep.c, then re-arms the buffer at the same address.
+ */
+#define	USB_EP2_OUT_ADDR		0x200
+
+/*
+ * Endpoint numbers used by the CDC function: EP1 IN is the interrupt notification
+ * endpoint of the control interface, and EP2 is the bulk data endpoint of the data
+ * interface, used in both directions.
+ */
+#define	USB_CDC_NOTIFY_EP		1
+/*
+ * Endpoint number of the CDC data bulk endpoint, matching bEndpointAddress 0x02 (OUT)
+ * and 0x82 (IN) in usb_config_desc[]. It is passed as the ep argument to
+ * usb_bufctrl_read()/usb_bufctrl_write() and expanded by USB_BUF_STATUS(ep, in) into the
+ * corresponding bit of USB_BUFF_STATUS. Note that the macro takes the endpoint number,
+ * not the full endpoint address, so direction is always a separate argument.
+ */
+#define	USB_CDC_DATA_EP			2
+
+/*
+ * USB_TX_RING is the size in bytes of the transmit ring that buffers console output
+ * until the host opens the port; USB_CDC_DATA_MAXPACKET is the 64-byte full-speed bulk
+ * max packet size declared in the configuration descriptor and used as the chunk size
+ * everywhere below.
+ */
+#define	USB_TX_RING			8192
+/*
+ * Full-speed bulk maximum packet size, 64 bytes, matching the bMaxPacketSize fields
+ * (0x40, 0x00) of both EP2 endpoint descriptors in usb_config_desc[] and bMaxPacketSize0
+ * in usb_device_desc[]. It caps the OUT data-stage buffer armed by usb_handle_setup(),
+ * the re-arm length in usb_cdc_rx_complete() and the chunk size in usb_cdc_tx_next().
+ * usb_ep0_send_chunk() uses the same 64-byte limit but hardcodes the literal instead of
+ * referring to this macro.
+ */
+#define	USB_CDC_DATA_MAXPACKET		64
+
+/*
+ * Driver lifecycle flags. usb_inited is set at the end of rp_usb_cdc_init() and gates
+ * every other entry point; usb_configured reflects whether the host has issued
+ * SET_CONFIGURATION with a non-zero value; usb_attach_reported and usb_attach_message
+ * implement the one-shot banner shown the first time the device is configured.
+ */
+static int usb_inited;
+static int usb_configured;
+static int usb_attach_reported;
+static int usb_attach_message;
+
+/*
+ * Transmit path state. usb_tx_ring is the byte ring, usb_tx_head is the next byte to
+ * send and usb_tx_tail the next byte to be produced; usb_tx_active records that a chunk
+ * is already armed in DPRAM and not yet acknowledged by the host, which serialises the
+ * endpoint. usb_dtr mirrors SET_CONTROL_LINE_STATE, and usb_ep2_in_pid / usb_ep2_out_pid
+ * hold the DATA0/DATA1 toggle state required by the bulk protocol.
+ */
+static uint8_t usb_tx_ring[USB_TX_RING];
+static uint32_t usb_tx_head;
+static uint32_t usb_tx_tail;
+static int usb_tx_active;
+static int usb_dtr;
+static uint8_t usb_ep2_in_pid;
+static uint8_t usb_ep2_out_pid;
+
+/*
+ * Statistics counters exported by rp_usb_cdc_stats() to the shell command in
+ * freebsd/sys/arm/rp2350/shell.c. usb_rx_dropped is declared but never incremented
+ * anywhere in this file, so that counter always reads zero.
+ */
+static uint32_t usb_tx_bytes;
+static uint32_t usb_tx_dropped;
+static uint32_t usb_rx_bytes;
+static uint32_t usb_rx_dropped;
+
+/*
+ * State of the EP0 control-transfer state machine. IDLE means no transfer in flight;
+ * IN_DATA is streaming response data to the host; IN_STATUS is the status stage of a
+ * device-to-host transfer; OUT_DATA is collecting host data; OUT_STATUS is waiting for
+ * the host's zero-length OUT status packet. The state is advanced only from the
+ * buffer-completion handlers in rp_usb_cdc_poll().
+ */
+/* EP0 control transfer state. */
+/*
+ * Phases of the EP0 control-transfer state machine, held in the single global
+ * usb_ctrl_state. usb_handle_setup() enters USB_CTRL_IN_DATA for a device-to-host
+ * request or USB_CTRL_OUT_DATA when the host is sending data; usb_ep0_send_status_in()
+ * moves to USB_CTRL_IN_STATUS after arming the status zero-length packet;
+ * usb_ep0_in_complete() either sends the next 64-byte chunk while in USB_CTRL_IN_DATA or
+ * moves to USB_CTRL_OUT_STATUS to wait for the host's status packet;
+ * usb_ep0_out_complete() consumes USB_CTRL_OUT_DATA via usb_handle_out_data() and closes
+ * out USB_CTRL_OUT_STATUS. USB_CTRL_IDLE is the quiescent state restored by
+ * usb_cdc_reset_state() and by every completion path. No locking is needed because all
+ * transitions happen inside rp_usb_cdc_poll() with interrupts masked.
+ */
+enum usb_ctrl_state {
+	USB_CTRL_IDLE = 0,
+	USB_CTRL_IN_DATA,
+	USB_CTRL_IN_STATUS,
+	USB_CTRL_OUT_DATA,
+	USB_CTRL_OUT_STATUS,
+};
+
+/*
+ * EP0 control transfer state. usb_ctrl_data is a 128-byte staging buffer, deliberately
+ * larger than the 64-byte max packet so a whole descriptor can be assembled before
+ * chunking; usb_ctrl_data_len and usb_ctrl_data_pos track how much has been produced and
+ * consumed. The saved setup fields (type, request, value, index, wLength) let the
+ * OUT-data handler recognise SET_LINE_CODING later, and usb_ep0_in_pid carries the
+ * DATA0/DATA1 toggle for the control pipe.
+ */
+static enum usb_ctrl_state usb_ctrl_state;
+static uint8_t usb_ctrl_data[128];
+static uint16_t usb_ctrl_data_len;
+static uint16_t usb_ctrl_data_pos;
+static uint16_t usb_ctrl_req_len;
+static uint8_t usb_ctrl_req_type;
+static uint8_t usb_ctrl_request;
+static uint16_t usb_ctrl_value;
+static uint16_t usb_ctrl_index;
+static uint8_t usb_ep0_in_pid;
+/*
+ * usb_pending_addr and usb_have_pending_addr defer SET_ADDRESS until the status stage
+ * has completed, and usb_just_configured marks that the current status stage belongs to
+ * a SET_CONFIGURATION so the attach banner can be raised afterwards.
+ */
+static uint8_t usb_pending_addr;
+static int usb_have_pending_addr;
+static int usb_just_configured;
+
+/*
+ * CDC line coding structure returned by GET_LINE_CODING and overwritten by
+ * SET_LINE_CODING: dwDTERate is little-endian 0x0001c200 = 115200 baud, followed by one
+ * stop bit, no parity and eight data bits. The values are advisory for this console -
+ * the RP2350 side has no real UART behind the CDC port - but hosts expect a sane reply.
+ */
+/* Line coding (CDC SET/GET_LINE_CODING). */
+static uint8_t usb_line_coding[7] = {
+	0x00, 0xc2, 0x01, 0x00,	/* 115200 baud */
+	0x00,			/* 1 stop bit */
+	0x00,			/* no parity */
+	0x08,			/* 8 data bits */
+};
+
+/*
+ * rp_console_rx_push() is defined in freebsd/sys/arm/rp2350/machdep.c and feeds the
+ * shared console input ring; rp_usb_cdc_poll() is the driver's public entry point,
+ * called both from the interrupt handler and from the polled console paths.
+ */
+extern void rp_console_rx_push(uint8_t c);
+void rp_usb_cdc_poll(void);
+
+/*
+ * USB device descriptor served for GET_DESCRIPTOR(DEVICE). Class 0x02 / subclass 0x02 /
+ * protocol 0x00 identifies a CDC ACM device, bMaxPacketSize0 is 64, the VID/PID pair is
+ * 0x1209:0x0242, bcdDevice is 1.00, string indices 1-3 point into usb_strings[], and
+ * there is exactly one configuration.
+ */
+static const uint8_t usb_device_desc[18] = {
+	18, 0x01,		/* bLength, DEVICE */
+	0x00, 0x02,		/* bcdUSB 2.00 */
+	0x02, 0x02, 0x00,	/* CDC / ACM / no protocol */
+	64,			/* bMaxPacketSize0 */
+	0x09, 0x12,		/* idVendor 0x1209 */
+	0x42, 0x02,		/* idProduct 0x0242 */
+	0x00, 0x01,		/* bcdDevice 1.00 */
+	1, 2, 3,		/* manufacturer, product, serial strings */
+	1,			/* bNumConfigurations */
+};
+
+/*
+ * Configuration descriptor, 67 bytes total, describing two interfaces. The configuration
+ * is bus powered (bmAttributes 0x80) and draws 50 units of 2 mA. Interface 0 is the CDC
+ * control interface (class 0x02, subclass 0x02 ACM, protocol 0x01) carrying the header
+ * (CDC 1.10), call management, ACM capability and union functional descriptors, plus the
+ * EP1 IN interrupt endpoint (8 bytes, 16 ms interval). Interface 1 is the CDC data
+ * interface (class 0x0a) with the EP2 OUT and EP2 IN bulk endpoints of 64 bytes. The
+ * byte layout must match what usb_configure_endpoints() programs into DPRAM.
+ */
+static const uint8_t usb_config_desc[67] = {
+	/* Configuration descriptor. */
+	9, 0x02, 67, 0, 2, 1, 0, 0x80, 50,
+	/* CDC communication interface. */
+	9, 0x04, 0, 0, 1, 0x02, 0x02, 0x01, 0,
+	/* Header functional descriptor (CDC 1.10). */
+	5, 0x24, 0x00, 0x10, 0x01,
+	/* Call management functional descriptor. */
+	5, 0x24, 0x01, 0x00, 1,
+	/* ACM functional descriptor: supports Set/Get_Line_Coding and
+	 * Set_Control_Line_State. */
+	4, 0x24, 0x02, 0x02,
+	/* Union functional descriptor: control 0 -> data 1. */
+	5, 0x24, 0x06, 0, 1,
+	/* Notification endpoint: EP1 IN interrupt, 8 bytes, 16 ms. */
+	7, 0x05, 0x81, 0x03, 0x08, 0x00, 0x10,
+	/* CDC data interface. */
+	9, 0x04, 1, 0, 2, 0x0a, 0x00, 0x00, 0,
+	/* Data OUT endpoint: EP2 OUT bulk, 64 bytes. */
+	7, 0x05, 0x02, 0x02, 0x40, 0x00, 0x00,
+	/* Data IN endpoint: EP2 IN bulk, 64 bytes. */
+	7, 0x05, 0x82, 0x02, 0x40, 0x00, 0x00,
+};
+
+/*
+ * String descriptor table indexed by the indices in usb_device_desc[]: entry 0 is unused
+ * because index 0 is the language ID and is synthesised in usb_handle_standard_in(),
+ * entry 1 is the manufacturer, entry 2 the product and entry 3 the serial number.
+ */
+static const char *usb_strings[] = {
+	"",
+	"Pico2BSD",
+	"FreeBSD/RP2350 CDC ACM",
+	"PICO2BSD",
+};
+
+/*
+ * Byte-wise copy into USB DPRAM. The destination is declared volatile because DPRAM is
+ * device memory: the controller reads these bytes asynchronously, so the compiler must
+ * not elide or reorder the stores. Called from usb_ep0_send_chunk() to stage
+ * control-transfer payload before the buffer is armed.
+ */
+static void
+usb_dpram_put(uint32_t off, const uint8_t *src, uint32_t n)
+{
+	volatile uint8_t *dp = RP2350_USB_DPRAM;
+
+	for (uint32_t i = 0; i < n; i++)
+		dp[off + i] = src[i];
+}
+
+/*
+ * Byte-wise copy out of USB DPRAM, the inverse of usb_dpram_put(). Used to fetch the
+ * setup packet, EP0 OUT payload and EP2 OUT console input; the volatile reads ensure
+ * each byte is actually fetched from the controller rather than cached.
+ */
+static void
+usb_dpram_get(uint32_t off, uint8_t *dst, uint32_t n)
+{
+	volatile uint8_t *dp = RP2350_USB_DPRAM;
+
+	for (uint32_t i = 0; i < n; i++)
+		dst[i] = dp[off + i];
+}
+
+/*
+ * Programs one DPRAM buffer control word. SEL is always OR-ed in because the hardware
+ * ignores a write without it. The function is the single place that implements the
+ * datasheet's buffer arming sequence, so every caller (EP0 data and status stages, EP2
+ * IN and OUT re-arming) gets the same ordering guarantees. Callers must already have
+ * written the payload bytes for an IN buffer.
+ */
+static void
+usb_bufctrl_write(int ep, int in, uint32_t val)
+{
+	volatile uint32_t *p;
+	uint32_t off = USB_DPRAM_EP_BUF_CTRL(ep, in);
+
+	p = &RP2350_USB_DPRAM32[off / 4];
+	/*
+	 * SEL selects this buffer control word and is mandatory on every write; without it
+	 * the controller treats the access as something else.
+	 */
+	val |= USB_BUF_CTRL_SEL;
+	/*
+	 * Data synchronization barrier before touching DPRAM so that earlier device accesses
+	 * (payload copies, previous control writes) are complete and observed in order by
+	 * the controller.
+	 */
+	__asm volatile("dsb" ::: "memory");
+	/*
+	 * Per RP2350 datasheet section 4.1.2.5.1, a buffer that is being re-armed must first
+	 * be marked unavailable, held for a short delay, and only then published with AVAIL
+	 * set. The 32-iteration nop loop provides that delay; skipping it can leave the
+	 * controller holding a stale view of the buffer and silently dropping the transfer.
+	 */
+	if ((val & USB_BUF_CTRL_AVAIL) != 0) {
+		/* RP2350 datasheet 4.1.2.5.1: clear AVAIL, wait 12 cycles,
+		 * then publish the armed buffer. */
+		*p = val & ~USB_BUF_CTRL_AVAIL;
+		for (volatile int i = 0; i < 32; i++)
+			__asm volatile("nop");
+	}
+	*p = val;
+	__asm volatile("dsb" ::: "memory");
+}
+
+/*
+ * Reads a buffer control word and masks off the high half, which belongs to the opposite
+ * direction's control word in the same 32-bit pair. Callers use the low bits for the
+ * received byte count (USB_BUF_CTRL_LEN_MASK) and the DATA1/PID state.
+ */
+static uint32_t
+usb_bufctrl_read(int ep, int in)
+{
+	uint32_t off = USB_DPRAM_EP_BUF_CTRL(ep, in);
+
+	return (RP2350_USB_DPRAM32[off / 4] & 0xffffu);
+}
+
+/*
+ * Completes a control transfer by arming a zero-length DATA1 IN buffer on EP0 and moving
+ * to USB_CTRL_IN_STATUS. This is the status stage for both no-data OUT requests and the
+ * OUT data stage; the deferred SET_ADDRESS and the attach banner are applied when that
+ * buffer completes.
+ */
+static void
+usb_ep0_send_status_in(void)
+{
+	usb_bufctrl_write(0, 1, USB_BUF_CTRL_FULL | USB_BUF_CTRL_LAST |
+	    USB_BUF_CTRL_DATA1 | USB_BUF_CTRL_AVAIL);
+	usb_ctrl_state = USB_CTRL_IN_STATUS;
+}
+
+/*
+ * Sends the next chunk of a device-to-host control response. Up to 64 bytes are copied
+ * from the staging buffer into the EP0 DPRAM buffer, then the control word is built with
+ * FULL and AVAIL, DATA1 if the PID toggle calls for it, and LAST when this is the final
+ * chunk. The PID is toggled after arming so the next chunk uses the opposite PID, as the
+ * bulk/control protocol requires. With a zero-length response this arms a single
+ * zero-length packet carrying LAST, which usb_ep0_in_complete() then turns into the
+ * status stage.
+ */
+static void
+usb_ep0_send_chunk(void)
+{
+	uint16_t rem = usb_ctrl_data_len - usb_ctrl_data_pos;
+	uint16_t chunk = rem > 64 ? 64 : rem;
+	uint32_t ctrl;
+
+	usb_dpram_put(USB_DPRAM_EP0_BUF, usb_ctrl_data + usb_ctrl_data_pos,
+	    chunk);
+	ctrl = (uint32_t)chunk | USB_BUF_CTRL_FULL | USB_BUF_CTRL_AVAIL;
+	if (usb_ep0_in_pid != 0)
+		ctrl |= USB_BUF_CTRL_DATA1;
+	if (usb_ctrl_data_pos + chunk >= usb_ctrl_data_len)
+		ctrl |= USB_BUF_CTRL_LAST;
+	usb_bufctrl_write(0, 1, ctrl);
+	usb_ctrl_data_pos += chunk;
+	usb_ep0_in_pid ^= 1;
+}
+
+/*
+ * Builds a USB string descriptor in UTF-16LE from an ASCII string: bLength is 2 +
+ * 2*strlen, bDescriptorType is 0x03, and each character is followed by a zero high byte.
+ * The string is truncated at 126 characters and at the caller's capacity, and a capacity
+ * below 2 yields a zero-length descriptor rather than an overrun.
+ */
+static uint16_t
+usb_string_desc(const char *s, uint8_t *out, uint16_t cap)
+{
+	uint16_t n = 0;
+	uint16_t slen = 0;
+
+	while (s[slen] != '\0' && slen < 126)
+		slen++;
+	if (cap < 2)
+		return (0);
+	out[0] = (uint8_t)(2 + slen * 2);
+	out[1] = 0x03;
+	n = 2;
+	for (uint16_t i = 0; i < slen && n + 2 <= cap; i++) {
+		out[n++] = (uint8_t)s[i];
+		out[n++] = 0;
+	}
+	return (n);
+}
+
+/*
+ * Programs the DPRAM endpoint control words for the CDC function after
+ * SET_CONFIGURATION: EP1 IN as an interrupt endpoint, EP2 IN and EP2 OUT as bulk
+ * endpoints, each with per-buffer interrupts and its payload address. All three buffer
+ * control words are then cleared, the PID toggles and usb_tx_active are reset,
+ * usb_configured is raised, and finally EP2 OUT is armed with a 64-byte receive capacity
+ * so the first host packet can be accepted. Note that the OUT control word carries
+ * capacity plus LAST, not a byte count.
+ */
+static void
+usb_configure_endpoints(void)
+{
+	volatile uint32_t *dpw = RP2350_USB_DPRAM32;
+
+	/* EP1 IN interrupt (CDC notification). */
+	dpw[USB_DPRAM_EP_CTRL(1) / 4] = EP_CTRL_ENABLE |
+	    EP_CTRL_INT_PER_BUFFER |
+	    (EP_CTRL_TYPE_INTERRUPT << EP_CTRL_TYPE_SHIFT) |
+	    USB_EP1_IN_ADDR;
+	/* EP2 IN bulk. */
+	dpw[USB_DPRAM_EP_CTRL(2) / 4] = EP_CTRL_ENABLE |
+	    EP_CTRL_INT_PER_BUFFER |
+	    (EP_CTRL_TYPE_BULK << EP_CTRL_TYPE_SHIFT) |
+	    USB_EP2_IN_ADDR;
+	/* EP2 OUT bulk. */
+	dpw[(USB_DPRAM_EP_CTRL(2) + 4) / 4] = EP_CTRL_ENABLE |
+	    EP_CTRL_INT_PER_BUFFER |
+	    (EP_CTRL_TYPE_BULK << EP_CTRL_TYPE_SHIFT) |
+	    USB_EP2_OUT_ADDR;
+	usb_bufctrl_write(USB_CDC_NOTIFY_EP, 1, 0);
+	usb_bufctrl_write(USB_CDC_DATA_EP, 1, 0);
+	usb_bufctrl_write(USB_CDC_DATA_EP, 0, 0);
+	usb_ep2_in_pid = 0;
+	usb_ep2_out_pid = 0;
+	usb_tx_active = 0;
+	usb_configured = 1;
+	/* Arm the bulk OUT endpoint for the first host packet (DATA0).  The
+	 * device OUT buffer control carries the receive capacity and LAST. */
+	usb_bufctrl_write(USB_CDC_DATA_EP, 0,
+	    USB_CDC_DATA_MAXPACKET | USB_BUF_CTRL_LAST |
+	    USB_BUF_CTRL_AVAIL | (usb_ep2_out_pid ? USB_BUF_CTRL_DATA1 : 0));
+}
+
+/*
+ * Fills usb_ctrl_data with the response to a device-to-host request and sets
+ * usb_ctrl_data_len. Only the requests this console needs are implemented; anything else
+ * yields a zero-length response, which the caller turns into a zero-length data packet.
+ * The final clamp enforces the USB rule that a device never returns more data than the
+ * host's wLength.
+ */
+static void
+usb_handle_standard_in(uint8_t req, uint16_t val, uint16_t idx,
+    uint16_t len)
+{
+	(void)idx;
+
+	switch (req) {
+	/*
+	 * GET_DESCRIPTOR: the descriptor type is the high byte of wValue and the index the
+	 * low byte, which is how the host asks for the device descriptor, the configuration
+	 * descriptor or one of the string descriptors.
+	 */
+	case 6: {	/* GET_DESCRIPTOR */
+		uint8_t type = (uint8_t)(val >> 8);
+		uint8_t index = (uint8_t)(val & 0xff);
+
+		switch (type) {
+		case 1:	/* DEVICE */
+			usb_ctrl_data_len = sizeof(usb_device_desc);
+			memcpy(usb_ctrl_data, usb_device_desc,
+			    sizeof(usb_device_desc));
+			break;
+		case 2:	/* CONFIGURATION */
+			usb_ctrl_data_len = sizeof(usb_config_desc);
+			memcpy(usb_ctrl_data, usb_config_desc,
+			    sizeof(usb_config_desc));
+			break;
+		/*
+		 * String descriptors: index 0 returns the supported language ID table (0x0409,
+		 * English), other indices are converted from usb_strings[] by usb_string_desc(),
+		 * and an out-of-range index produces a zero-length descriptor.
+		 */
+		case 3:	/* STRING */
+			if (index == 0) {
+				usb_ctrl_data[0] = 4;
+				usb_ctrl_data[1] = 0x03;
+				usb_ctrl_data[2] = 0x09;
+				usb_ctrl_data[3] = 0x04;
+				usb_ctrl_data_len = 4;
+			} else if (index <
+			    sizeof(usb_strings) / sizeof(usb_strings[0])) {
+				usb_ctrl_data_len = usb_string_desc(
+				    usb_strings[index], usb_ctrl_data,
+				    sizeof(usb_ctrl_data));
+			} else {
+				usb_ctrl_data_len = 0;
+			}
+			break;
+		default:
+			usb_ctrl_data_len = 0;
+			break;
+		}
+		break;
+	}
+	case 0:		/* GET_STATUS */
+		usb_ctrl_data[0] = 0;
+		usb_ctrl_data[1] = 0;
+		usb_ctrl_data_len = 2;
+		break;
+	case 8:		/* GET_CONFIGURATION */
+		usb_ctrl_data[0] = usb_configured ? 1 : 0;
+		usb_ctrl_data_len = 1;
+		break;
+	case 10:	/* GET_INTERFACE */
+		usb_ctrl_data[0] = 0;
+		usb_ctrl_data_len = 1;
+		break;
+	/*
+	 * CDC class GET_LINE_CODING (request 0x21 on interface 0) returns the seven-byte
+	 * line coding structure; the host uses it to learn the console's nominal serial
+	 * parameters.
+	 */
+	case 0x21:	/* CDC GET_LINE_CODING */
+		memcpy(usb_ctrl_data, usb_line_coding, sizeof(usb_line_coding));
+		usb_ctrl_data_len = sizeof(usb_line_coding);
+		break;
+	default:
+		usb_ctrl_data_len = 0;
+		break;
+	}
+	/*
+	 * Clamp the response to the host's wLength. A descriptor larger than the requested
+	 * length is truncated here rather than in the individual cases, so every path is
+	 * covered by one rule.
+	 */
+	if (usb_ctrl_data_len > len)
+		usb_ctrl_data_len = len;
+}
+
+/*
+ * Handles a SETUP packet captured by the controller in DPRAM. It decodes the eight-byte
+ * setup header, saves the request fields for later stages, resets the EP0 state machine
+ * and both EP0 buffer control words, then dispatches on the direction bit:
+ * device-to-host requests are answered by usb_handle_standard_in() plus
+ * usb_ep0_send_chunk(), host-to-device requests with data arm EP0 OUT, and no-data
+ * requests apply their side effects and finish with the IN status stage.
+ */
+static void
+usb_handle_setup(void)
+{
+	uint8_t setup[8];
+	uint8_t req_type, req;
+	uint16_t val, idx, len;
+
+	/*
+	 * The setup packet is read from the fixed DPRAM location USB_DPRAM_SETUP; all
+	 * multi-byte fields are little-endian per the USB specification.
+	 */
+	usb_dpram_get(USB_DPRAM_SETUP, setup, sizeof(setup));
+	req_type = setup[0];
+	req = setup[1];
+	val = (uint16_t)(setup[2] | ((uint16_t)setup[3] << 8));
+	idx = (uint16_t)(setup[4] | ((uint16_t)setup[5] << 8));
+	len = (uint16_t)(setup[6] | ((uint16_t)setup[7] << 8));
+
+	usb_ctrl_req_type = req_type;
+	usb_ctrl_request = req;
+	usb_ctrl_value = val;
+	usb_ctrl_index = idx;
+	usb_ctrl_req_len = len;
+	usb_ctrl_state = USB_CTRL_IDLE;
+	usb_ctrl_data_len = 0;
+	usb_ctrl_data_pos = 0;
+	usb_have_pending_addr = 0;
+	usb_just_configured = 0;
+	/*
+	 * A control transfer's data and status stages always begin with DATA1, so the EP0
+	 * PID toggle is initialised to 1 for every new SETUP.
+	 */
+	usb_ep0_in_pid = 1;	/* data/status stage starts with DATA1 */
+
+	/* Reset EP0 buffer state for the new transfer. */
+	usb_bufctrl_write(0, 1, 0);
+	usb_bufctrl_write(0, 0, 0);
+
+	/*
+	 * Bit 7 of bmRequestType is the transfer direction. Only the standard (0x80) and the
+	 * CDC class GET_LINE_CODING (0xa1 with request 0x21) forms are recognised; anything
+	 * else returns a zero-length response.
+	 */
+	if ((req_type & 0x80) != 0) {
+		/* Device-to-host transfer. */
+		if (req_type == 0x80)
+			usb_handle_standard_in(req, val, idx, len);
+		else if (req_type == 0xa1 && req == 0x21)
+			usb_handle_standard_in(0x21, val, idx, len);
+		else
+			usb_ctrl_data_len = 0;
+		usb_ctrl_state = USB_CTRL_IN_DATA;
+		/*
+		 * This branch is intentionally empty: a zero-length response needs no special
+		 * case because usb_ep0_send_chunk() always arms one buffer, and with a zero
+		 * length that buffer is a zero-length packet carrying LAST, which
+		 * usb_ep0_in_complete() converts into the status stage.
+		 */
+		if (usb_ctrl_data_len == 0 && len > 0) {
+			/* Short response: zero-length packet terminates. */
+		}
+		usb_ep0_send_chunk();
+		return;
+	}
+
+	/* Host-to-device transfer. */
+	/*
+	 * Host-to-device data stage: arm EP0 OUT with a receive capacity of min(wLength, 64)
+	 * and DATA1, then wait for the buffer completion handled by usb_ep0_out_complete().
+	 */
+	if (len > 0) {
+		uint32_t cap = len > USB_CDC_DATA_MAXPACKET ?
+		    USB_CDC_DATA_MAXPACKET : len;
+
+		usb_ctrl_state = USB_CTRL_OUT_DATA;
+		usb_bufctrl_write(0, 0,
+		    cap | USB_BUF_CTRL_LAST | USB_BUF_CTRL_AVAIL |
+		    USB_BUF_CTRL_DATA1);
+		return;
+	}
+
+	/* No-data OUT request; apply side effects and complete with IN ZLP. */
+	/*
+	 * No-data OUT requests. SET_ADDRESS is only recorded, never applied here, because
+	 * the address must not change until the status stage has completed;
+	 * SET_CONFIGURATION either programs the endpoints or, for value 0, simply clears
+	 * usb_configured so the device stops accepting bulk traffic.
+	 */
+	if (req_type == 0x00) {
+		switch (req) {
+		case 5:		/* SET_ADDRESS */
+			usb_pending_addr = (uint8_t)(val & 0x7f);
+			usb_have_pending_addr = 1;
+			break;
+		case 9:		/* SET_CONFIGURATION */
+			if (val != 0) {
+				usb_configure_endpoints();
+				usb_just_configured = 1;
+			} else {
+				usb_configured = 0;
+			}
+			break;
+		default:
+			break;
+		}
+	/*
+	 * SET_CONTROL_LINE_STATE carries DTR in bit 0. Transmission is gated on this flag,
+	 * so boot output accumulates in the TX ring until a host actually opens the port and
+	 * can later be replayed in full.
+	 */
+	} else if (req_type == 0x21 && req == 0x22) {
+		/* SET_CONTROL_LINE_STATE: DTR is asserted when a host opens
+		 * the tty; until then keep buffering boot output in the TX
+		 * ring so an early subscriber can replay the full boot log. */
+		usb_dtr = (val & 1) != 0;
+	} else if (req_type == 0x01 && req == 11) {
+		/* SET_INTERFACE: accept alternate setting 0. */
+	}
+	usb_ep0_send_status_in();
+}
+
+/*
+ * Consumes the EP0 OUT data stage. The payload is copied out of DPRAM and, if the saved
+ * request was CDC SET_LINE_CODING (request 0x20, bmRequestType 0x21) with at least seven
+ * bytes, the line coding structure is replaced. The status stage is then armed
+ * unconditionally, so the host always sees a completed transfer.
+ */
+static void
+usb_handle_out_data(uint16_t len)
+{
+	uint8_t data[64];
+
+	if (len > sizeof(data))
+		len = sizeof(data);
+	usb_dpram_get(USB_DPRAM_EP0_BUF, data, len);
+	if (usb_ctrl_request == 0x20 &&
+	    usb_ctrl_req_type == 0x21 && len >= 7) {
+		memcpy(usb_line_coding, data, sizeof(usb_line_coding));
+	}
+	usb_ep0_send_status_in();
+}
+
+/*
+ * EP0 IN buffer completion. In the data stage it either sends the next chunk, finishes
+ * immediately when the host asked for zero bytes, or moves to the OUT status stage and
+ * arms a zero-length OUT buffer. In the status stage it applies the deferred SET_ADDRESS
+ * and raises the one-shot attach banner, then returns to IDLE.
+ */
+static void
+usb_ep0_in_complete(void)
+{
+	switch (usb_ctrl_state) {
+	case USB_CTRL_IN_DATA:
+		if (usb_ctrl_data_pos < usb_ctrl_data_len) {
+			usb_ep0_send_chunk();
+		} else if (usb_ctrl_req_len == 0) {
+			usb_ctrl_state = USB_CTRL_IDLE;
+		} else {
+			/* Wait for the host's OUT zero-length status stage. */
+			usb_ctrl_state = USB_CTRL_OUT_STATUS;
+			usb_bufctrl_write(0, 0,
+			    USB_BUF_CTRL_LAST | USB_BUF_CTRL_AVAIL |
+			    USB_BUF_CTRL_DATA1);
+		}
+		break;
+	case USB_CTRL_IN_STATUS:
+		/*
+		 * The pending address is written to the USB_ADDR_ENDP register only now, after
+		 * the status packet has been sent, which is what the USB specification requires:
+		 * the host must see the status stage complete at the old address before the
+		 * device starts answering at the new one.
+		 */
+		if (usb_have_pending_addr) {
+			RP2350_USB[USB_ADDR_ENDP / 4] = usb_pending_addr;
+			usb_have_pending_addr = 0;
+		}
+		/*
+		 * First configuration of the boot: raise usb_attach_message once so the console
+		 * layer in freebsd/sys/arm/rp2350/machdep.c can print its banner exactly one
+		 * time, no matter how many later SET_CONFIGURATION requests arrive.
+		 */
+		if (usb_just_configured) {
+			usb_just_configured = 0;
+			if (!usb_attach_reported) {
+				usb_attach_reported = 1;
+				usb_attach_message = 1;
+			}
+		}
+		usb_ctrl_state = USB_CTRL_IDLE;
+		break;
+	default:
+		usb_ctrl_state = USB_CTRL_IDLE;
+		break;
+	}
+}
+
+/*
+ * EP0 OUT buffer completion. The received byte count is read back from the buffer
+ * control word (the hardware leaves the count there) and dispatched: OUT_DATA runs
+ * usb_handle_out_data(), while OUT_STATUS and any unexpected state simply return the
+ * state machine to IDLE.
+ */
+static void
+usb_ep0_out_complete(void)
+{
+	uint16_t len;
+
+	len = (uint16_t)(usb_bufctrl_read(0, 0) & USB_BUF_CTRL_LEN_MASK);
+	switch (usb_ctrl_state) {
+	case USB_CTRL_OUT_DATA:
+		usb_handle_out_data(len);
+		break;
+	case USB_CTRL_OUT_STATUS:
+		usb_ctrl_state = USB_CTRL_IDLE;
+		break;
+	default:
+		usb_ctrl_state = USB_CTRL_IDLE;
+		break;
+	}
+}
+
+/*
+ * Handles a completed EP2 bulk OUT packet: the payload is copied out of DPRAM at
+ * USB_EP2_OUT_ADDR and every byte is pushed into the shared console input ring via
+ * rp_console_rx_push(), then the OUT PID is toggled and the endpoint re-armed for the
+ * next packet. Re-arming is unconditional, so a host that stops sending simply leaves an
+ * armed buffer behind.
+ */
+static void
+usb_cdc_rx_complete(void)
+{
+	uint8_t data[64];
+	uint16_t len;
+	uint32_t ctrl;
+
+	ctrl = usb_bufctrl_read(USB_CDC_DATA_EP, 0);
+	len = (uint16_t)(ctrl & USB_BUF_CTRL_LEN_MASK);
+	if (len > sizeof(data))
+		len = sizeof(data);
+	usb_dpram_get(USB_EP2_OUT_ADDR, data, len);
+	for (uint16_t i = 0; i < len; i++) {
+		rp_console_rx_push(data[i]);
+		usb_rx_bytes++;
+	}
+	usb_ep2_out_pid ^= 1;
+	usb_bufctrl_write(USB_CDC_DATA_EP, 0,
+	    USB_CDC_DATA_MAXPACKET | USB_BUF_CTRL_LAST |
+	    USB_BUF_CTRL_AVAIL | (usb_ep2_out_pid ? USB_BUF_CTRL_DATA1 : 0));
+}
+
+/*
+ * Starts the next bulk IN transfer if the device is configured, the host has asserted
+ * DTR, and no chunk is already in flight. Up to 64 bytes are copied from the ring into
+ * the EP2 IN DPRAM buffer, the head advances, and the buffer is armed with FULL, LAST
+ * and the current PID; LAST on every chunk means each packet is a complete transfer,
+ * which keeps the console simple at the cost of many short packets.
+ */
+static void
+usb_cdc_tx_next(void)
+{
+	uint32_t count, off, chunk;
+	uint32_t ctrl;
+
+	/*
+	 * The three gates: without a configuration there is no endpoint to write to, without
+	 * DTR the host has not opened the port, and usb_tx_active prevents a second chunk
+	 * from being armed over an unacknowledged one.
+	 */
+	if (!usb_configured || !usb_dtr || usb_tx_active)
+		return;
+	count = (usb_tx_tail + USB_TX_RING - usb_tx_head) % USB_TX_RING;
+	if (count == 0)
+		return;
+	chunk = count > 64 ? 64 : count;
+	for (uint32_t i = 0; i < chunk; i++) {
+		off = (usb_tx_head + i) % USB_TX_RING;
+		RP2350_USB_DPRAM[USB_EP2_IN_ADDR + i] = usb_tx_ring[off];
+	}
+	usb_tx_head = (usb_tx_head + chunk) % USB_TX_RING;
+	usb_tx_bytes += chunk;
+	ctrl = chunk | USB_BUF_CTRL_FULL | USB_BUF_CTRL_LAST |
+	    USB_BUF_CTRL_AVAIL;
+	if (usb_ep2_in_pid != 0)
+		ctrl |= USB_BUF_CTRL_DATA1;
+	usb_bufctrl_write(USB_CDC_DATA_EP, 1, ctrl);
+	usb_ep2_in_pid ^= 1;
+	usb_tx_active = 1;
+}
+
+/*
+ * Bus reset handling. All protocol state is discarded - configuration, DTR, the
+ * outstanding TX chunk, the control state machine, the deferred address and every PID
+ * toggle - but the TX ring contents and the statistics counters survive, so buffered
+ * boot text is still available after the host re-enumerates.
+ */
+static void
+usb_cdc_reset_state(void)
+{
+	usb_configured = 0;
+	usb_dtr = 0;
+	usb_tx_active = 0;
+	usb_ctrl_state = USB_CTRL_IDLE;
+	usb_have_pending_addr = 0;
+	usb_just_configured = 0;
+	usb_ep0_in_pid = 1;
+	usb_ep2_in_pid = 0;
+	usb_ep2_out_pid = 0;
+}
+
+/*
+ * The driver's single processing loop, and the only place hardware status registers are
+ * read. It is called from the USBCTRL interrupt handler, from rp2350_putc() and
+ * rp_console_poll() in freebsd/sys/arm/rp2350/machdep.c, and from rp_fault_report() in
+ * freebsd/sys/arm/rp2350/vfs.c, so it must be safe to run from both interrupt and thread
+ * context. The whole body runs with interrupts masked, then services bus reset, buffer
+ * completions, SIE events and finally the transmit path.
+ */
+void
+rp_usb_cdc_poll(void)
+{
+	uint32_t primask, sie, bs;
+
+	if (!usb_inited)
+		return;
+	/*
+	 * Saves PRIMASK and disables interrupts for the duration of the poll. The driver
+	 * state (control state machine, ring indices, PID toggles) is shared between the
+	 * interrupt handler and the polled callers, so a poll must not be interleaved with
+	 * an interrupt-driven poll of the same state; the memory clobber stops the compiler
+	 * from hoisting register reads across the barrier.
+	 */
+	__asm volatile("mrs %0, primask\n\tcpsid i" : "=r" (primask)
+	    : : "memory");
+
+	sie = RP2350_USB[USB_SIE_STATUS / 4];
+	/*
+	 * USB_SIE_STATUS bits are sticky: the bit is cleared by writing 1 back. A bus reset
+	 * invalidates every assumption the driver has made, so usb_cdc_reset_state() runs
+	 * immediately after the acknowledgement.
+	 */
+	if ((sie & USB_SIE_STATUS_BUS_RESET) != 0) {
+		RP2350_USB[USB_SIE_STATUS / 4] = USB_SIE_STATUS_BUS_RESET;
+		usb_cdc_reset_state();
+	}
+
+	/*
+	 * Ordering matters here: buffer completions are drained before a pending SETUP is
+	 * handled, because the host may issue the next SETUP in the same cycle in which it
+	 * consumes the previous transfer's status packet. Handling SETUP first would lose
+	 * the completion of the transfer that SETUP is replacing.
+	 */
+	/* Buffer completions are processed before a pending SETUP request:
+	 * the host can issue the next SETUP in the same cycle that it consumes
+	 * the previous transfer's status packet. */
+	bs = RP2350_USB[USB_BUFF_STATUS / 4];
+	/*
+	 * Each status bit is cleared by writing 1 back to USB_BUFF_STATUS, one bit at a
+	 * time, so that a completion arriving while the handler runs is not accidentally
+	 * discarded.
+	 */
+	if ((bs & USB_BUF_STATUS(0, 1)) != 0) {
+		RP2350_USB[USB_BUFF_STATUS / 4] = USB_BUF_STATUS(0, 1);
+		usb_ep0_in_complete();
+	}
+	if ((bs & USB_BUF_STATUS(0, 0)) != 0) {
+		RP2350_USB[USB_BUFF_STATUS / 4] = USB_BUF_STATUS(0, 0);
+		usb_ep0_out_complete();
+	}
+	/*
+	 * EP2 IN completion means the host has acknowledged the armed chunk, so
+	 * usb_tx_active is cleared and usb_cdc_tx_next() can arm the following one at the
+	 * end of this poll.
+	 */
+	if ((bs & USB_BUF_STATUS(USB_CDC_DATA_EP, 1)) != 0) {
+		RP2350_USB[USB_BUFF_STATUS / 4] =
+		    USB_BUF_STATUS(USB_CDC_DATA_EP, 1);
+		usb_tx_active = 0;
+	}
+	/*
+	 * EP2 OUT completion delivers host input; usb_cdc_rx_complete() is only run when the
+	 * device is configured, since the endpoint is otherwise unprogrammed.
+	 */
+	if ((bs & USB_BUF_STATUS(USB_CDC_DATA_EP, 0)) != 0) {
+		RP2350_USB[USB_BUFF_STATUS / 4] =
+		    USB_BUF_STATUS(USB_CDC_DATA_EP, 0);
+		if (usb_configured)
+			usb_cdc_rx_complete();
+	}
+	/*
+	 * The CDC notification endpoint is declared in the configuration descriptor but
+	 * never used: its completion is only acknowledged so a stale status bit cannot mask
+	 * later events.
+	 */
+	if ((bs & USB_BUF_STATUS(USB_CDC_NOTIFY_EP, 1)) != 0)
+		RP2350_USB[USB_BUFF_STATUS / 4] =
+		    USB_BUF_STATUS(USB_CDC_NOTIFY_EP, 1);
+
+	/*
+	 * USB_SIE_STATUS is re-read after the buffer handling because a SETUP packet may
+	 * have arrived while the completions were being processed; acting on the earlier
+	 * snapshot would miss it.
+	 */
+	sie = RP2350_USB[USB_SIE_STATUS / 4];
+	if ((sie & USB_SIE_STATUS_SETUP_REC) != 0) {
+		RP2350_USB[USB_SIE_STATUS / 4] = USB_SIE_STATUS_SETUP_REC;
+		usb_handle_setup();
+	}
+	if ((sie & USB_SIE_STATUS_ACK_REC) != 0)
+		RP2350_USB[USB_SIE_STATUS / 4] = USB_SIE_STATUS_ACK_REC;
+
+	/*
+	 * With any freed TX slot and a cleared usb_tx_active, try to start the next bulk IN
+	 * chunk before leaving the critical section.
+	 */
+	usb_cdc_tx_next();
+	/*
+	 * Restore PRIMASK to its previous value, re-enabling interrupts if the poll was
+	 * entered from an enabled context.
+	 */
+	__asm volatile("msr primask, %0" : : "r" (primask) : "memory");
+}
+
+/*
+ * Console output producer, called from rp2350_putc() in
+ * freebsd/sys/arm/rp2350/machdep.c. It only touches the software ring - no hardware is
+ * touched here - which is what makes it safe to call from any context, including early
+ * boot before rp_usb_cdc_init() has run.
+ */
+void
+rp_usb_cdc_putc(int c)
+{
+	uint32_t next;
+
+	next = (usb_tx_tail + 1) % USB_TX_RING;
+	/*
+	 * Ring-full policy: rather than blocking or dropping the new character, the head is
+	 * advanced to discard the oldest byte and usb_tx_dropped is incremented. This keeps
+	 * the most recent console text, which is what matters when no host has opened the
+	 * port yet and the ring has wrapped during boot.
+	 */
+	if (next == usb_tx_head) {
+		/* Keep the most recent console text when no host has opened
+		 * the CDC port yet. */
+		usb_tx_head = (usb_tx_head + 1) % USB_TX_RING;
+		usb_tx_dropped++;
+	}
+	usb_tx_ring[usb_tx_tail] = (uint8_t)c;
+	usb_tx_tail = next;
+}
+
+/*
+ * Reports whether the host has selected a configuration; used by rp2350_putc() and
+ * rp_fault_report() to decide whether CDC output is worth producing.
+ */
+int
+rp_usb_cdc_configured(void)
+{
+	return (usb_configured);
+}
+
+/*
+ * One-shot consumer for the attach banner flag: returns the pending value and clears it,
+ * so rp_console_poll() in freebsd/sys/arm/rp2350/machdep.c prints the message exactly
+ * once per enumeration.
+ */
+int
+rp_usb_cdc_take_attach_message(void)
+{
+	int pending = usb_attach_message;
+
+	usb_attach_message = 0;
+	return (pending);
+}
+
+/*
+ * Brings the USB controller up from a cold or warm state. It performs the peripheral
+ * reset sequence, wipes DPRAM, selects the internal PHY and VBUS sensing, enables the
+ * controller and its interrupt sources, and only then connects the pull-up so the host
+ * sees attachment after everything is programmed. Sets usb_inited, which gates every
+ * other entry point.
+ */
+void
+rp_usb_cdc_init(void)
+{
+	volatile uint32_t *usb = RP2350_USB;
+	volatile uint32_t *dpw = RP2350_USB_DPRAM32;
+
+	/* Assert then release the USB controller reset and wait for done. */
+	/*
+	 * Reset sequence for the USB controller: bit 28 selects the controller in the RESETS
+	 * block, the write to offset 0x2000 asserts its reset, a short fixed delay follows,
+	 * the write to offset 0x3000 releases it, and offset 0x008 is then polled for that
+	 * bit to become set, giving up after 100000 iterations. The dsb afterwards orders
+	 * these device writes before the DPRAM clear that follows, so the controller cannot
+	 * observe a half-initialised data RAM.
+	 */
+	RP2350_RESETS[0x2000 / 4] = (1u << 28);
+	for (volatile int i = 0; i < 100; i++)
+		__asm volatile("nop");
+	RP2350_RESETS[0x3000 / 4] = (1u << 28);
+	for (volatile int i = 0; i < 100000; i++) {
+		if ((RP2350_RESETS[0x08 / 4] & (1u << 28)) != 0)
+			break;
+	}
+	__asm volatile("dsb" ::: "memory");
+
+	/*
+	 * Zeroing the first 4096 bytes of DPRAM clears every endpoint control word, buffer
+	 * control word and payload buffer, so no state survives a warm restart of the kernel
+	 * or of the controller.
+	 */
+	/* Clear the whole endpoint DPRAM, including setup packet and buffers. */
+	for (uint32_t i = 0; i < 4096 / 4; i++)
+		dpw[i] = 0;
+
+	/*
+	 * MUXING_TO_PHY routes the controller to the on-chip full-speed PHY (there is no
+	 * external PHY on this board) and SOFTCON forces the soft connect; the VBUS bits
+	 * configure the sensing pins so the controller believes VBUS is present.
+	 */
+	/* Route the controller to the on-chip PHY and force VBUS detect. */
+	usb[USB_MUXING / 4] = USB_MUXING_TO_PHY | USB_MUXING_SOFTCON;
+	usb[USB_PWR / 4] = USB_PWR_VBUS_DETECT | USB_PWR_VBUS_DETECT_OVER;
+
+	/*
+	 * Enable the controller, select the single-buffer EP0 mode and program the interrupt
+	 * enables, then set PULLUP_EN last: until the pull-up is asserted the host sees
+	 * nothing, so ordering the connection after all programming avoids the controller
+	 * answering enumeration before it is ready. The dsb and isb flush the device writes
+	 * and the instruction pipeline before returning.
+	 */
+	usb[USB_MAIN_CTRL / 4] = USB_MAIN_CTRL_CONTROLLER_EN;
+	usb[USB_SIE_CTRL / 4] = USB_SIE_CTRL_EP0_INT_1BUF;
+	usb[USB_INTE / 4] = USB_INTE_MASK;
+	usb[USB_SIE_CTRL / 4] |= USB_SIE_CTRL_PULLUP_EN;
+	__asm volatile("dsb\n\tisb" ::: "memory");
+
+	usb_inited = 1;
+}
+
+/*
+ * Routes the USBCTRL peripheral interrupt to the Cortex-M33 NVIC by setting bit 14 of
+ * the interrupt set-enable register at 0xe000e100 (IRQ 14 is the USB controller). Called
+ * from rp2350_sched_early_init() in freebsd/sys/arm/rp2350/sched.c; the dsb and isb
+ * ensure the enable is in effect before any interrupt can be taken. Without this call
+ * the driver still works through the polled paths.
+ */
+void
+rp_usb_cdc_enable_irq(void)
+{
+	if (!usb_inited)
+		return;
+	*(volatile uint32_t *)0xe000e100 = (1u << 14);
+	__asm volatile("dsb\n\tisb" ::: "memory");
+}
+
+/*
+ * The interrupt handler is nothing more than a call into the polled path, so exactly one
+ * implementation of the protocol exists. This is only safe because rp_usb_cdc_poll()
+ * masks interrupts around its whole body, which makes the shared driver state atomic
+ * with respect to re-entry.
+ */
+void
+rp_usb_cdc_irq(void)
+{
+	rp_usb_cdc_poll();
+}
+
+/*
+ * Copies the driver counters out for the shell command in
+ * freebsd/sys/arm/rp2350/shell.c. Every pointer is optional, so a caller can request
+ * only the values it displays; the counters are read without disabling interrupts, which
+ * is acceptable for diagnostics since a torn 32-bit read on this core cannot occur for
+ * aligned words.
+ */
+void
+rp_usb_cdc_stats(uint32_t *tx, uint32_t *tx_drop, uint32_t *rx,
+    int *configured)
+{
+	if (tx != NULL)
+		*tx = usb_tx_bytes;
+	if (tx_drop != NULL)
+		*tx_drop = usb_tx_dropped;
+	if (rx != NULL)
+		*rx = usb_rx_bytes;
+	if (configured != NULL)
+		*configured = usb_configured;
+}

@@ -1,0 +1,937 @@
+/*
+ * Machine back end for the FreeBSD atomic API on the RP2350 (Cortex-M33, ARMv8-M). It
+ * supplies the atomic_* primitives that a port is expected to provide, using two
+ * different strategies: operations up to 32 bits are compiled to the ARM exclusive
+ * load/store pair (LDREX/STREX and the byte/halfword forms) through clang's __atomic
+ * builtins, while 64-bit operations are protected by masking interrupts via PRIMASK. The
+ * second strategy is only sound because the kernel is effectively single-core for these
+ * words - core 1 runs the network stack and does not share the 64-bit objects
+ * manipulated here. Keep the consequence in mind: interrupt masking makes the sequence
+ * atomic against interrupt handlers on this core, but it does not order accesses against
+ * DMA or another bus master, and it is not a substitute for a real lock.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Cortex-M33 (ARMv8-M) atomic operations for FreeBSD.
+ * 32-bit and smaller operations use LDREX/STREX through clang's C11
+ * atomics; 64-bit operations run with interrupts masked, which is
+ * sufficient for the single-core kernel (core 1 runs the network stack
+ * and does not share these words).
+ */
+/*
+ * Include guard using the conventional machine/atomic.h name, so that this header pulled
+ * in through machine/atomic.h cannot be processed twice in one translation unit.
+ */
+#ifndef _MACHINE_ATOMIC_H_
+#define _MACHINE_ATOMIC_H_
+
+/*
+ * Machine-independent atomic support header, the common glue the per-architecture atomic
+ * headers are included alongside. The include index did not resolve this path in the
+ * source tree, so nothing below depends on a specific symbol from it beyond the generic
+ * atomic API these implementations are matched against.
+ */
+#include <sys/atomic_common.h>
+
+/*
+ * ARM barrier macros, each a volatile inline asm with a "memory" clobber so the compiler
+ * cannot move memory accesses across them. isb() is an instruction synchronization
+ * barrier that flushes the pipeline; dsb() drains the pipeline and waits for all
+ * outstanding accesses to complete; dmb() is a data memory barrier that only orders
+ * memory accesses relative to each other. The "memory" clobber is essential: without it
+ * clang is free to sink or hoist loads and stores around the barrier and the ordering
+ * guarantee disappears.
+ */
+#define isb()  __asm __volatile("isb" : : : "memory")
+/*
+ * Data Synchronization Barrier. Unlike dmb(), which only orders memory accesses relative
+ * to each other, dsb() stalls the pipeline until every explicit memory access, cache
+ * maintenance operation and system instruction issued before it has fully completed, so
+ * any instruction fetched after the barrier observes the finished state. The "memory"
+ * clobber tells clang that the barrier may change memory in ways it cannot model,
+ * preventing the compiler from hoisting or sinking loads and stores across it. Kernel
+ * code uses it where completion, not just ordering, matters, such as after cache/TLB
+ * maintenance or before re-enabling a device that will DMA.
+ */
+#define dsb()  __asm __volatile("dsb" : : : "memory")
+/*
+ * Data Memory Barrier: the fundamental ordering primitive for this port. It guarantees
+ * that all explicit memory accesses issued before the barrier are observed as before it
+ * by other observers, without waiting for them to complete. Every acquire/release atomic
+ * below is built from this instruction, and mb(), wmb() and rmb() are all defined in
+ * terms of it, so a single conservative barrier covers all three roles.
+ */
+#define dmb()  __asm __volatile("dmb" : : : "memory")
+/*
+ * mb(), wmb() and rmb() are the generic kernel barrier names used throughout the kernel
+ * and drivers; all three map to a full dmb() here. A full barrier is the conservative
+ * choice on this in-order uniprocessor and satisfies what driver code expects wmb() to
+ * guarantee before ringing a device doorbell.
+ */
+#define mb()   dmb()
+/*
+ * Write memory barrier. On ARMv8-M the architecture offers a store-only variant (dmb
+ * ishst), but this port uses the full dmb so that writes are ordered against both reads
+ * and writes. That is conservative and always correct, at the cost of slightly less
+ * freedom for the core to reorder read traffic; it is what generic kernel code calling
+ * wmb() after publishing a descriptor or a device register write relies on.
+ */
+#define wmb()  dmb()
+/*
+ * Read memory barrier, likewise implemented with the full dmb rather than the load-only
+ * variant. Callers use rmb() when they must ensure that a subsequent load is not
+ * satisfied from a stale buffer or speculated ahead of an earlier access, for example
+ * when polling a hardware status register after reading a shared data structure.
+ */
+#define rmb()  dmb()
+
+/*
+ * Masks all configurable exceptions and returns the previous mask state. mrs reads
+ * PRIMASK and cpsid i sets it in one volatile asm block, so the compiler cannot reorder
+ * the read of PRIMASK relative to the mask; the "memory" clobber additionally stops
+ * memory accesses being moved across the transition. Masking PRIMASK blocks SVC, PendSV,
+ * SysTick and the peripheral interrupts but not NMI or hard fault. Returning the old
+ * value is what makes the pair nestable: a caller that already had interrupts masked
+ * gets 1 back and restores exactly that state.
+ */
+static __inline uint32_t
+rp2350_irq_disable(void)
+{
+	uint32_t old;
+	__asm __volatile("mrs %0, primask\n\tcpsid i" : "=r" (old) : : "memory");
+	return (old);
+}
+
+/*
+ * Restores the saved PRIMASK value with MSR. Writing back the caller's saved value
+ * rather than clearing PRIMASK to zero is what allows nested mask/unmask pairs to work
+ * correctly; the "memory" clobber prevents the compiler sinking stores from the critical
+ * section past the unmask.
+ */
+static __inline void
+rp2350_irq_restore(uint32_t old)
+{
+	__asm __volatile("msr primask, %0" : : "r" (old) : "memory");
+}
+
+/*
+ * Convenience pair used by every 64-bit primitive below. ATOMIC_IRQ_LOCK() expands to a
+ * declaration plus initializer, so it must appear at statement position and it
+ * introduces the named local __rp_irq that ATOMIC_IRQ_UNLOCK() consumes; the two have to
+ * be balanced within the same block. There is no interrupt-priority bookkeeping and no
+ * protection against taking the mask twice and restoring out of order, so this is a
+ * critical-section tool for the short load-modify-store sequences here, not a general
+ * locking primitive.
+ */
+#define ATOMIC_IRQ_LOCK()	uint32_t __rp_irq = rp2350_irq_disable()
+/*
+ * Closes the interrupt-masked region opened by ATOMIC_IRQ_LOCK() by writing the saved
+ * PRIMASK value back with msr. Because the lock macro declares its own uint32_t
+ * __rp_irq, each expansion must live in its own block scope; nesting two expansions in
+ * the same scope would be a redeclaration. Restoring the saved value is also what makes
+ * the construct safe when the caller had already masked interrupts: PRIMASK returns to 1
+ * and interrupts stay off, so this is a state restore rather than an unconditional
+ * enable.
+ */
+#define ATOMIC_IRQ_UNLOCK()	rp2350_irq_restore(__rp_irq)
+
+/*
+ * 32-bit primitives, the native word size of this port. Each is a clang __atomic builtin
+ * at __ATOMIC_RELAXED ordering, which clang lowers to the LDREX/STREX exclusive pair
+ * with a retry loop: atomic with respect to interrupt handlers on this core and to the
+ * other core, but imposing no ordering on neighbouring accesses. Callers that need
+ * ordering use the acquire/release forms further down or an explicit dmb(). Only the
+ * acquire and release load/store forms are spelled out here; the plain load/store pair
+ * is not defined in this file.
+ */
+/* 32-bit */
+static __inline void
+/*
+ * Adds v to *p and discards the previous value, matching the void-returning atomic_add_*
+ * contract. __ATOMIC_RELAXED means only this single read-modify-write is atomic;
+ * surrounding accesses may still be reordered relative to it.
+ */
+atomic_add_32(volatile uint32_t *p, uint32_t v)
+{
+	__atomic_fetch_add(p, v, __ATOMIC_RELAXED);
+}
+static __inline void
+/*
+ * Subtraction counterpart to atomic_add_32(): __atomic_fetch_sub() emits a single
+ * LDREX/STREX retry loop over the 32-bit word, so the update cannot be interleaved with
+ * another updater on this core. The __ATOMIC_RELAXED ordering means no barrier is
+ * emitted around the operation; code that needs ordering must use
+ * atomic_subtract_acq_32() or atomic_subtract_rel_32(), generated by
+ * ATOMIC_ACQ_REL(subtract, 32) below, or an explicit dmb(). Generic kernel and driver
+ * code reaches this through the atomic_subtract_long/int/ptr aliases defined further
+ * down this header.
+ */
+atomic_subtract_32(volatile uint32_t *p, uint32_t v)
+{
+	__atomic_fetch_sub(p, v, __ATOMIC_RELAXED);
+}
+/*
+ * Bit set and clear helpers. atomic_set_32() ORs in the bits of v, atomic_clear_32()
+ * ANDs in the complement, so both are read-modify-write operations that take the
+ * exclusive pair. atomic_clear_32() computes ~v in uint32_t, so only the low 32 bits are
+ * meaningful.
+ */
+static __inline void
+atomic_set_32(volatile uint32_t *p, uint32_t v)
+{
+	__atomic_fetch_or(p, v, __ATOMIC_RELAXED);
+}
+static __inline void
+/*
+ * Clears the bit mask v in *p using __atomic_fetch_and(p, ~v, __ATOMIC_RELAXED). The
+ * complement is computed at uint32_t width, so only the addressed word is touched and
+ * any 32-bit mask may be passed. Relaxed ordering supplies atomicity without ordering;
+ * the acq/rel forms generated below add a dmb() on the appropriate side of the
+ * operation.
+ */
+atomic_clear_32(volatile uint32_t *p, uint32_t v)
+{
+	__atomic_fetch_and(p, ~v, __ATOMIC_RELAXED);
+}
+/*
+ * Returns the value of *p before the addition, which is the fetchadd contract used for
+ * counters and for handing out indices or slot numbers.
+ */
+static __inline uint32_t
+atomic_fetchadd_32(volatile uint32_t *p, uint32_t v)
+{
+	return (__atomic_fetch_add(p, v, __ATOMIC_RELAXED));
+}
+/*
+ * Exchange with zero: returns the previous contents and leaves *p clear. This is the
+ * standard way to drain an event or error accumulator without losing events that arrive
+ * while the value is being read.
+ */
+static __inline uint32_t
+atomic_readandclear_32(volatile uint32_t *p)
+{
+	return (__atomic_exchange_n(p, 0, __ATOMIC_RELAXED));
+}
+/*
+ * Unconditional exchange returning the previous value; the building block for ownership
+ * transfer and for resetting a word to a known state in one step.
+ */
+static __inline uint32_t
+atomic_swap_32(volatile uint32_t *p, uint32_t v)
+{
+	return (__atomic_exchange_n(p, v, __ATOMIC_RELAXED));
+}
+/*
+ * Compare-and-set. The expected value is copied into a local exp because
+ * __atomic_compare_exchange_n() takes the expected operand by address and writes the
+ * current contents of *p back into it on failure. The third argument 0 selects a weak
+ * compare, which is acceptable here because callers retry in a loop. Returns non-zero on
+ * success and zero on failure, the convention the generic atomic_cmpset_*() API
+ * documents.
+ */
+static __inline int
+atomic_cmpset_32(volatile uint32_t *p, uint32_t old, uint32_t new)
+{
+	uint32_t exp = old;
+	return (__atomic_compare_exchange_n(p, &exp, new, 0,
+	    __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+/*
+ * The fcmpset form takes the expected value by pointer, so the caller's variable is
+ * updated with the actual contents of *p when the compare fails. That is the difference
+ * from atomic_cmpset_32() and the reason lock-free retry loops prefer it: the retry
+ * needs the observed value, not just a failure indication.
+ */
+static __inline int
+atomic_fcmpset_32(volatile uint32_t *p, uint32_t *old, uint32_t new)
+{
+	return (__atomic_compare_exchange_n(p, old, new, 0,
+	    __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+/*
+ * Acquire load. __ATOMIC_ACQUIRE prevents later accesses from being reordered before
+ * this load, which is what a consumer of a published pointer or flag needs after
+ * checking a ready bit. On this core the ordering comes from the compiler's barrier
+ * emission rather than an explicit dmb().
+ */
+static __inline uint32_t
+atomic_load_acq_32(volatile uint32_t *p)
+{
+	return (__atomic_load_n(p, __ATOMIC_ACQUIRE));
+}
+/*
+ * Release store. Earlier accesses cannot be reordered after the store, so a producer can
+ * fill in a structure and then publish it with this store; a matching acquire load on
+ * the consumer side pairs with it.
+ */
+static __inline void
+atomic_store_rel_32(volatile uint32_t *p, uint32_t v)
+{
+	__atomic_store_n(p, v, __ATOMIC_RELEASE);
+}
+/*
+ * Sets the named bit and returns its previous value, so the return value tells the
+ * caller whether it was the one that set the bit - the classic test-and-set idiom. The
+ * bit argument is a shift count rather than a mask, and 1u << bit is undefined behaviour
+ * for bit >= 32.
+ */
+static __inline int
+atomic_testandset_32(volatile uint32_t *p, uint32_t bit)
+{
+	uint32_t old = __atomic_fetch_or(p, 1u << bit, __ATOMIC_RELAXED);
+	return ((old >> bit) & 1);
+}
+/*
+ * Clears the named bit and returns its previous value, using the same shift-count
+ * convention as atomic_testandset_32().
+ */
+static __inline int
+atomic_testandclear_32(volatile uint32_t *p, uint32_t bit)
+{
+	uint32_t old = __atomic_fetch_and(p, ~(1u << bit), __ATOMIC_RELAXED);
+	return ((old >> bit) & 1);
+}
+
+/*
+ * 16-bit primitives, built the same way from the __atomic builtins at relaxed ordering;
+ * clang emits the size-appropriate exclusive load/store pair for halfword operands. Note
+ * the explicit (uint16_t)~v cast in atomic_clear_16(): without it integer promotion
+ * would set the upper bits of the AND mask.
+ */
+/* 16-bit */
+static __inline void
+/*
+ * 16-bit add. clang lowers __atomic_fetch_add() on a uint16_t to an exclusive load/store
+ * pair from the LDREX/STREX family sized for the halfword, so the pointer must be 2-byte
+ * aligned and only that halfword is modified. Ordering is __ATOMIC_RELAXED: the update
+ * is atomic but is not ordered against neighbouring loads and stores.
+ */
+atomic_add_16(volatile uint16_t *p, uint16_t v) { __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
+static __inline void
+/*
+ * 16-bit subtract, the mirror of atomic_add_16(): same exclusive halfword sequence and
+ * the same relaxed ordering. Reached from generic code that keeps 16-bit counters in
+ * packed structures, and from the atomic_subtract_acq_16()/atomic_subtract_rel_16()
+ * wrappers produced by ATOMIC_ACQ_REL(subtract, 16).
+ */
+atomic_subtract_16(volatile uint16_t *p, uint16_t v) { __atomic_fetch_sub(p, v, __ATOMIC_RELAXED); }
+static __inline void
+/*
+ * Sets the bits selected by v in a 16-bit word with __atomic_fetch_or(). Because the
+ * builtin operates on the uint16_t operand, the mask is applied at halfword width and no
+ * adjacent data in the containing 32-bit word is disturbed. No barrier is emitted.
+ */
+atomic_set_16(volatile uint16_t *p, uint16_t v) { __atomic_fetch_or(p, v, __ATOMIC_RELAXED); }
+static __inline void
+/*
+ * Clears the bits selected by v. The explicit (uint16_t)~v cast matters: without it v
+ * would be promoted to int by the usual arithmetic conversions and the complement would
+ * set the upper 16 bits, which clang would then have to narrow back to a halfword mask
+ * before the exclusive AND.
+ */
+atomic_clear_16(volatile uint16_t *p, uint16_t v) { __atomic_fetch_and(p, (uint16_t)~v, __ATOMIC_RELAXED); }
+/*
+ * 16-bit compare-exchange pair. atomic_cmpset_16() copies the expected value into a
+ * local exp for the same reason as its 32-bit counterpart - the builtin writes the
+ * observed value back on failure and the caller has no variable to receive it.
+ * atomic_fcmpset_16() passes the caller's pointer straight through, so the failure path
+ * updates *old with the value that defeated the compare.
+ */
+static __inline int
+atomic_cmpset_16(volatile uint16_t *p, uint16_t old, uint16_t new)
+{
+	uint16_t exp = old;
+	return (__atomic_compare_exchange_n(p, &exp, new, 0,
+	    __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+static __inline int
+/*
+ * Compare-and-set that reports the observed value through *old when the comparison
+ * fails, which is the contract generic FreeBSD retry loops expect from
+ * atomic_fcmpset_*(). __atomic_compare_exchange_n() is called with weak=0, so clang may
+ * retry spurious exclusive failures internally and the function returns only after a
+ * genuine comparison; both the success and failure paths use __ATOMIC_RELAXED ordering.
+ */
+atomic_fcmpset_16(volatile uint16_t *p, uint16_t *old, uint16_t new)
+{
+	return (__atomic_compare_exchange_n(p, old, new, 0,
+	    __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+
+/*
+ * 8-bit primitives, again relaxed __atomic builtins lowered to the byte-sized exclusive
+ * pair. atomic_clear_8() casts ~v to uint8_t so the mask is truncated correctly instead
+ * of being promoted to int.
+ */
+/* 8-bit */
+static __inline void
+/*
+ * 8-bit add for packed flag and counter words. clang emits an exclusive load/store pair
+ * from the LDREX/STREX family sized for the byte operand, so the pointer must be 1-byte
+ * aligned and only that byte is modified. Ordering is __ATOMIC_RELAXED; as with the
+ * other widths, generic code should keep a single access width per shared word rather
+ * than mixing 8-bit and 32-bit atomics on the same 32-bit word.
+ */
+atomic_add_8(volatile uint8_t *p, uint8_t v) { __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
+static __inline void
+/*
+ * 8-bit subtract, mirror of atomic_add_8(): same exclusive byte sequence and relaxed
+ * ordering. Note that ATOMIC_ACQ_REL() is only instantiated for the 16-, 32- and 64-bit
+ * widths below, so there are no atomic_subtract_acq_8()/atomic_subtract_rel_8() helpers;
+ * a caller needing ordering must add its own dmb().
+ */
+atomic_subtract_8(volatile uint8_t *p, uint8_t v) { __atomic_fetch_sub(p, v, __ATOMIC_RELAXED); }
+static __inline void
+/*
+ * Sets the bits selected by v in a byte with __atomic_fetch_or(). The mask is truncated
+ * to the uint8_t operand type by the builtin, so neighbouring bytes sharing the same
+ * 32-bit word are untouched.
+ */
+atomic_set_8(volatile uint8_t *p, uint8_t v) { __atomic_fetch_or(p, v, __ATOMIC_RELAXED); }
+static __inline void
+/*
+ * Clears the bits selected by v; the (uint8_t)~v cast keeps the complement at byte width
+ * instead of letting v promote to int and produce a 32-bit mask that would have to be
+ * narrowed again.
+ */
+atomic_clear_8(volatile uint8_t *p, uint8_t v) { __atomic_fetch_and(p, (uint8_t)~v, __ATOMIC_RELAXED); }
+static __inline int
+/*
+ * 8-bit compare-and-set. The expected value is copied into a local exp because
+ * __atomic_compare_exchange_n() takes a pointer to the expected value and overwrites it
+ * with the observed value on failure. weak=0 lets clang retry spurious exclusive
+ * failures internally, so a non-zero return means *p really did hold old and has been
+ * replaced by new.
+ */
+atomic_cmpset_8(volatile uint8_t *p, uint8_t old, uint8_t new)
+{
+	uint8_t exp = old;
+	return (__atomic_compare_exchange_n(p, &exp, new, 0,
+	    __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+static __inline int
+/*
+ * Compare-and-set that writes the observed value back through *old on failure, matching
+ * the atomic_fcmpset_*() contract used by lock-free retry loops elsewhere in the kernel.
+ * Same weak=0, relaxed-ordering implementation as atomic_cmpset_8(), differing only in
+ * that the expected value arrives by pointer rather than by value.
+ */
+atomic_fcmpset_8(volatile uint8_t *p, uint8_t *old, uint8_t new)
+{
+	return (__atomic_compare_exchange_n(p, old, new, 0,
+	    __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+
+/*
+ * 64-bit primitives. Rather than a hardware 64-bit exclusive operation, each one
+ * performs a plain load, modify and store on the volatile word with interrupts masked by
+ * rp2350_irq_disable(). That makes the sequence atomic against interrupt handlers on
+ * this core, which is the only concurrency that matters for these words in the current
+ * single-core kernel, but it gives no ordering against DMA and would not be correct if a
+ * second core shared the object. Keeping the masked window to a few instructions bounds
+ * the interrupt latency cost.
+ */
+/* 64-bit: interrupts masked. */
+/*
+ * Template for the fetch-and-OP 64-bit forms: it expands to atomic_NAME_64() performing
+ * the masked load-modify-store and returning the pre-operation value. No invocation of
+ * this macro appears in this file - the 64-bit functions below are each written out by
+ * hand - so it is available for code that wants the generated shape.
+ */
+#define ATOMIC64_DEF(NAME, OP)						\
+static __inline uint64_t						\
+atomic_##NAME##_64(volatile uint64_t *p, uint64_t v)			\
+{									\
+	ATOMIC_IRQ_LOCK();						\
+	uint64_t old = *p;						\
+	*p = (OP);							\
+	ATOMIC_IRQ_UNLOCK();						\
+	return (old);							\
+}
+/*
+ * The 64-bit family all follows one shape: mask interrupts, do the load/modify/store on
+ * the volatile word, unmask, and only then return the saved old value, so the critical
+ * section stays as short as possible and the return path runs with interrupts enabled.
+ */
+static __inline void atomic_add_64(volatile uint64_t *p, uint64_t v)
+{ ATOMIC_IRQ_LOCK(); *p += v; ATOMIC_IRQ_UNLOCK(); }
+/*
+ * 64-bit subtract performed inside an interrupt-masked region: ATOMIC_IRQ_LOCK() saves
+ * PRIMASK and masks interrupts with cpsid i, the read-modify-write of *p runs with
+ * interrupts off, and ATOMIC_IRQ_UNLOCK() restores the saved PRIMASK value. This gives
+ * atomicity against interrupt context on this core rather than a hardware exclusive
+ * pair; the header comment records the invariant that makes it sufficient, namely that
+ * core 1 runs the network stack and does not share these words.
+ */
+static __inline void atomic_subtract_64(volatile uint64_t *p, uint64_t v)
+{ ATOMIC_IRQ_LOCK(); *p -= v; ATOMIC_IRQ_UNLOCK(); }
+/*
+ * Sets bits in a 64-bit word with *p |= v inside the interrupt-masked region. The mask
+ * is applied across the whole 64-bit value, so this must not be used on a word that also
+ * carries data updated at a different width.
+ */
+static __inline void atomic_set_64(volatile uint64_t *p, uint64_t v)
+{ ATOMIC_IRQ_LOCK(); *p |= v; ATOMIC_IRQ_UNLOCK(); }
+/*
+ * Clears the bits selected by v with *p &= ~v inside the interrupt-masked region; the
+ * complement is computed at uint64_t width. As with the other 64-bit helpers here,
+ * correctness depends on the single-core sharing invariant stated at the top of this
+ * header.
+ */
+static __inline void atomic_clear_64(volatile uint64_t *p, uint64_t v)
+{ ATOMIC_IRQ_LOCK(); *p &= ~v; ATOMIC_IRQ_UNLOCK(); }
+/*
+ * Adds v and returns the previous value. The old contents are read into a local before
+ * the store so the returned value is the pre-add contents, and both the read and the
+ * write fall between ATOMIC_IRQ_LOCK() and ATOMIC_IRQ_UNLOCK(), which is what makes the
+ * pair indivisible.
+ */
+static __inline uint64_t atomic_fetchadd_64(volatile uint64_t *p, uint64_t v)
+{ ATOMIC_IRQ_LOCK(); uint64_t old = *p; *p += v; ATOMIC_IRQ_UNLOCK(); return (old); }
+/*
+ * Atomically returns the current 64-bit value and resets the word to zero, the pattern
+ * used for accumulating statistics that are periodically drained. The read and the
+ * zeroing store are both inside the interrupt-masked region, so a concurrent updater
+ * cannot slip between them.
+ */
+static __inline uint64_t atomic_readandclear_64(volatile uint64_t *p)
+{ ATOMIC_IRQ_LOCK(); uint64_t old = *p; *p = 0; ATOMIC_IRQ_UNLOCK(); return (old); }
+/*
+ * Exchanges *p with v and returns the previous contents, the usual way to take ownership
+ * of a pointer or counter without a separate load and store. The load, the store and the
+ * returned value are all produced inside one interrupt-masked region.
+ */
+static __inline uint64_t atomic_swap_64(volatile uint64_t *p, uint64_t v)
+{ ATOMIC_IRQ_LOCK(); uint64_t old = *p; *p = v; ATOMIC_IRQ_UNLOCK(); return (old); }
+/*
+ * 64-bit compare-and-set under interrupt masking. r is initialised to 0 and set to 1
+ * only inside the masked window; the compare and the store are the only parts that need
+ * protection, and the return value is produced after the unmask.
+ */
+static __inline int atomic_cmpset_64(volatile uint64_t *p, uint64_t old, uint64_t new)
+{
+	int r = 0;
+	ATOMIC_IRQ_LOCK();
+	if (*p == old) { *p = new; r = 1; }
+	ATOMIC_IRQ_UNLOCK();
+	return (r);
+}
+/*
+ * The fcmpset contract is honoured by hand: on failure *old is assigned the current
+ * contents of *p inside the masked window, so the caller sees the value that defeated
+ * the compare. That assignment must happen before ATOMIC_IRQ_UNLOCK(), otherwise the
+ * caller could read a stale or half-updated expected value on the retry.
+ */
+static __inline int atomic_fcmpset_64(volatile uint64_t *p, uint64_t *old, uint64_t new)
+{
+	int r = 0;
+	ATOMIC_IRQ_LOCK();
+	if (*p == *old) { *p = new; r = 1; } else { *old = *p; }
+	ATOMIC_IRQ_UNLOCK();
+	return (r);
+}
+/*
+ * The 64-bit load/store family. Each masks interrupts around a single volatile access so
+ * the caller observes a whole 64-bit word rather than a value torn by an interrupt
+ * handler that updates it. The acquire and release variants are byte-for-byte the same
+ * as the plain ones here because the masked window already provides the ordering on this
+ * core; they exist to satisfy the generic API's name set.
+ */
+static __inline uint64_t atomic_load_64(volatile uint64_t *p)
+{ ATOMIC_IRQ_LOCK(); uint64_t v = *p; ATOMIC_IRQ_UNLOCK(); return (v); }
+/*
+ * Plain 64-bit store wrapped in the interrupt mask. The masking is what makes the store
+ * indivisible with respect to interrupt context on this core; no barrier instruction is
+ * emitted, so this is an atomicity primitive rather than an ordering one.
+ */
+static __inline void atomic_store_64(volatile uint64_t *p, uint64_t v)
+{ ATOMIC_IRQ_LOCK(); *p = v; ATOMIC_IRQ_UNLOCK(); }
+/*
+ * Acquire load for 64-bit values. It provides atomicity by masking interrupts around the
+ * load, but no barrier is executed, so acquire ordering is not enforced in hardware;
+ * code that depends on cross-core ordering must not assume one here, and the header
+ * comment explains why that is acceptable for this single-core kernel.
+ */
+static __inline uint64_t atomic_load_acq_64(volatile uint64_t *p)
+{ ATOMIC_IRQ_LOCK(); uint64_t v = *p; ATOMIC_IRQ_UNLOCK(); return (v); }
+/*
+ * Release store for 64-bit values, implemented as an interrupt-masked plain store
+ * without a dmb(). Like atomic_load_acq_64() above it guarantees an indivisible access
+ * rather than a hardware-ordered one; the ordering guarantee comes from the sharing
+ * model described at the top of this header.
+ */
+static __inline void atomic_store_rel_64(volatile uint64_t *p, uint64_t v)
+{ ATOMIC_IRQ_LOCK(); *p = v; ATOMIC_IRQ_UNLOCK(); }
+/*
+ * 64-bit test-and-set and test-and-clear. The bit is sampled into r before it is
+ * modified, both inside the masked window, and the shift uses 1ULL so bit positions up
+ * to 63 are meaningful.
+ */
+static __inline int atomic_testandset_64(volatile uint64_t *p, uint64_t bit)
+{
+	int r;
+	ATOMIC_IRQ_LOCK();
+	r = (*p >> bit) & 1; *p |= (1ULL << bit);
+	ATOMIC_IRQ_UNLOCK();
+	return (r);
+}
+/*
+ * Reads the selected bit and clears it inside a single interrupt-masked region, so the
+ * returned value and the cleared state are consistent. Note that bit is a uint64_t here
+ * while the 32-bit variants take uint32_t, and shifting by 64 or more would be
+ * undefined, so callers must pass an index below 64.
+ */
+static __inline int atomic_testandclear_64(volatile uint64_t *p, uint64_t bit)
+{
+	int r;
+	ATOMIC_IRQ_LOCK();
+	r = (*p >> bit) & 1; *p &= ~(1ULL << bit);
+	ATOMIC_IRQ_UNLOCK();
+	return (r);
+}
+
+/*
+ * Type aliases. long, int and pointers are all 32 bits on this port, so every generic
+ * atomic_*_long, atomic_*_int and atomic_*_ptr name is a macro for the corresponding _32
+ * function, and the two _short names point at the 16-bit implementations. Because these
+ * are macros rather than wrapper functions, callers reach the real implementation
+ * directly and the compiler still sees the underlying __atomic builtin.
+ */
+/* 32-bit aliases for long/int/ptr. */
+/*
+ * Generic FreeBSD name for the 32-bit add. On this ARMv8-M port u_long is 32 bits wide,
+ * so atomic_add_long() on a counter or reference count must use the LDREX/STREX path in
+ * atomic_add_32() rather than the interrupt-masked 64-bit path; the alias keeps generic
+ * code such as refcount updates in sys/kern/ working unchanged.
+ */
+#define atomic_add_long			atomic_add_32
+/*
+ * atomic_add_int() alias for the 32-bit implementation. u_int is 32 bits here, so the
+ * __atomic_fetch_add() with __ATOMIC_RELAXED in atomic_add_32() is the correct
+ * primitive; the relaxed ordering means no barrier is emitted, which is right for pure
+ * counters where the caller supplies its own ordering with atomic_thread_fence_*() or an
+ * acquire/release variant.
+ */
+#define atomic_add_int			atomic_add_32
+/*
+ * atomic_add_ptr() alias for the 32-bit implementation. Pointer-sized counters (vaddr_t
+ * and friends) are 32 bits on ARMv8-M, so pointer arithmetic done atomically goes
+ * through the same LDREX/STREX loop as the other 32-bit operations instead of the
+ * interrupt-masked 64-bit code.
+ */
+#define atomic_add_ptr			atomic_add_32
+/*
+ * atomic_subtract_long() alias for atomic_subtract_32(). Decrements of long counters,
+ * including the reference-count teardown paths in the kernel, therefore compile to a
+ * single LDREX/STREX sequence with relaxed ordering rather than a PRIMASK critical
+ * section.
+ */
+#define atomic_subtract_long		atomic_subtract_32
+/*
+ * atomic_subtract_int() alias for atomic_subtract_32(); the int-sized counterpart used
+ * by generic code that decrements u_int counters atomically.
+ */
+#define atomic_subtract_int		atomic_subtract_32
+/*
+ * atomic_subtract_ptr() alias for atomic_subtract_32(); covers pointer-width decrements,
+ * which are 32 bits on this target.
+ */
+#define atomic_subtract_ptr		atomic_subtract_32
+/*
+ * atomic_set_long() alias for atomic_set_32(), which is a relaxed atomic OR. Setting
+ * bits in a long flag word is therefore a single LDREX/STREX pair; note that this is a
+ * set-bits operation, not an assignment, matching the FreeBSD atomic_set_*() contract.
+ */
+#define atomic_set_long			atomic_set_32
+/*
+ * atomic_set_int() alias for atomic_set_32(); the u_int form of the relaxed atomic OR
+ * used to raise flag bits in shared words.
+ */
+#define atomic_set_int			atomic_set_32
+/*
+ * atomic_set_ptr() alias for atomic_set_32(); pointer-width flag setting, 32 bits wide
+ * on ARMv8-M, so the LDREX/STREX implementation applies.
+ */
+#define atomic_set_ptr			atomic_set_32
+/*
+ * atomic_set_short() maps to the 16-bit implementation rather than the 32-bit one, so a
+ * uint16_t flag word is modified with a halfword LDREX/STREX sequence and neighbouring
+ * bytes in the same 32-bit word are left untouched.
+ */
+#define atomic_set_short		atomic_set_16
+/*
+ * atomic_clear_long() alias for atomic_clear_32(), a relaxed atomic AND with the
+ * complement of the argument. Clearing bits in a long mask word is thus a single
+ * LDREX/STREX pair with no barrier.
+ */
+#define atomic_clear_long		atomic_clear_32
+/*
+ * atomic_clear_int() alias for atomic_clear_32(); the u_int form used to drop bits from
+ * shared flag words.
+ */
+#define atomic_clear_int		atomic_clear_32
+/*
+ * atomic_clear_ptr() alias for atomic_clear_32(); pointer-width bit clearing on a 32-bit
+ * target.
+ */
+#define atomic_clear_ptr		atomic_clear_32
+/*
+ * atomic_clear_short() maps to the 16-bit implementation so that clearing bits in a
+ * uint16_t word does not disturb the adjacent half of the enclosing 32-bit word.
+ */
+#define atomic_clear_short		atomic_clear_16
+/*
+ * atomic_fetchadd_long() alias for atomic_fetchadd_32(), which returns the pre-addition
+ * value from the LDREX/STREX loop. This is the primitive behind long counters whose old
+ * value the caller needs, for example to detect a transition from zero to one.
+ */
+#define atomic_fetchadd_long		atomic_fetchadd_32
+/*
+ * atomic_fetchadd_int() alias for atomic_fetchadd_32(); the u_int form returning the
+ * previous value with relaxed ordering.
+ */
+#define atomic_fetchadd_int		atomic_fetchadd_32
+/*
+ * atomic_fetchadd_ptr() alias for atomic_fetchadd_32(); pointer-width fetch-and-add, 32
+ * bits on this port.
+ */
+#define atomic_fetchadd_ptr		atomic_fetchadd_32
+#define atomic_readandclear_long	atomic_readandclear_32
+#define atomic_readandclear_int		atomic_readandclear_32
+#define atomic_readandclear_ptr		atomic_readandclear_32
+#define atomic_swap_long		atomic_swap_32
+#define atomic_swap_int			atomic_swap_32
+#define atomic_swap_ptr			atomic_swap_32
+#define atomic_cmpset_long		atomic_cmpset_32
+#define atomic_cmpset_int		atomic_cmpset_32
+#define atomic_cmpset_ptr		atomic_cmpset_32
+#define atomic_fcmpset_long		atomic_fcmpset_32
+#define atomic_fcmpset_int		atomic_fcmpset_32
+#define atomic_fcmpset_ptr		atomic_fcmpset_32
+#define atomic_load_acq_long		atomic_load_acq_32
+#define atomic_load_acq_int		atomic_load_acq_32
+#define atomic_load_acq_ptr		atomic_load_acq_32
+#define atomic_store_rel_long		atomic_store_rel_32
+#define atomic_store_rel_int		atomic_store_rel_32
+#define atomic_store_rel_ptr		atomic_store_rel_32
+#define atomic_testandset_long		atomic_testandset_32
+#define atomic_testandset_int		atomic_testandset_32
+#define atomic_testandset_ptr		atomic_testandset_32
+#define atomic_testandclear_long	atomic_testandclear_32
+#define atomic_testandclear_int		atomic_testandclear_32
+#define atomic_testandclear_ptr		atomic_testandclear_32
+
+/*
+ * Generates the acquire and release variants of an RMW by sandwiching a full DMB around
+ * the relaxed operation: dmb() after the operation gives acquire ordering (later
+ * accesses cannot be observed before the RMW), dmb() before it gives release ordering
+ * (earlier accesses cannot sink past it). This is a conservative full barrier rather
+ * than the narrower acquire-only DMB encodings, and it works uniformly for the
+ * LDREX-based sizes and the interrupt-masked 64-bit sizes because it only orders - it
+ * does not change the atomicity of the operation itself.
+ */
+#define ATOMIC_ACQ_REL(NAME, W)						\
+static __inline void							\
+atomic_##NAME##_acq_##W(__volatile uint##W##_t *p, uint##W##_t v)	\
+{ atomic_##NAME##_##W(p, v); dmb(); }					\
+static __inline void							\
+atomic_##NAME##_rel_##W(__volatile uint##W##_t *p, uint##W##_t v)	\
+{ dmb(); atomic_##NAME##_##W(p, v); }
+/*
+ * Instantiations for add, subtract, set and clear at 16, 32 and 64 bits, producing names
+ * such as atomic_add_acq_32() and atomic_set_rel_64() that generic kernel code and
+ * device drivers use when publishing or consuming shared state.
+ */
+ATOMIC_ACQ_REL(add, 16)
+ATOMIC_ACQ_REL(add, 32)
+ATOMIC_ACQ_REL(add, 64)
+ATOMIC_ACQ_REL(subtract, 16)
+ATOMIC_ACQ_REL(subtract, 32)
+ATOMIC_ACQ_REL(subtract, 64)
+ATOMIC_ACQ_REL(set, 16)
+ATOMIC_ACQ_REL(set, 32)
+ATOMIC_ACQ_REL(set, 64)
+ATOMIC_ACQ_REL(clear, 16)
+ATOMIC_ACQ_REL(clear, 32)
+ATOMIC_ACQ_REL(clear, 64)
+
+/*
+ * Same generation for the u_long spelling of the names; on this port u_long is 32 bits,
+ * so these reach the 32-bit operation through the aliases above.
+ */
+#define ATOMIC_ACQ_REL_LONG(NAME)					\
+static __inline void atomic_##NAME##_acq_long(volatile u_long *p, u_long v) \
+{ atomic_##NAME##_long(p, v); dmb(); }					\
+static __inline void atomic_##NAME##_rel_long(volatile u_long *p, u_long v) \
+{ dmb(); atomic_##NAME##_long(p, v); }
+/* The u_long acquire/release instantiations actually emitted by the macro above. */
+ATOMIC_ACQ_REL_LONG(add)
+ATOMIC_ACQ_REL_LONG(subtract)
+ATOMIC_ACQ_REL_LONG(set)
+ATOMIC_ACQ_REL_LONG(clear)
+
+/*
+ * Same generation for the u_int spelling, again resolving to the 32-bit implementations
+ * on this port.
+ */
+#define ATOMIC_ACQ_REL_INT(NAME)					\
+static __inline void atomic_##NAME##_acq_int(volatile u_int *p, u_int v) \
+{ atomic_##NAME##_int(p, v); dmb(); }					\
+static __inline void atomic_##NAME##_rel_int(volatile u_int *p, u_int v) \
+{ dmb(); atomic_##NAME##_int(p, v); }
+/* The u_int acquire/release instantiations emitted by the macro above. */
+ATOMIC_ACQ_REL_INT(add)
+ATOMIC_ACQ_REL_INT(subtract)
+ATOMIC_ACQ_REL_INT(set)
+ATOMIC_ACQ_REL_INT(clear)
+
+/*
+ * Hand-written acquire/release compare-exchange variants for all four sizes. The pattern
+ * is uniform: for the acq form the DMB follows the compare so that memory touched after
+ * the exchange cannot be reordered before it, and for the rel form the DMB precedes the
+ * compare so that memory written earlier cannot sink past the store. They are written
+ * out rather than macro-generated because the cmpset and fcmpset signatures differ in
+ * how the expected value is passed, and because the 64-bit versions must go through the
+ * interrupt-masked implementations.
+ */
+static __inline int atomic_cmpset_acq_32(volatile uint32_t *p, uint32_t o, uint32_t n)
+{ int r = atomic_cmpset_32(p, o, n); dmb(); return (r); }
+/*
+ * Release variant of atomic_cmpset_32(): the dmb() runs before the compare-and-set so
+ * that every store issued earlier by this thread is visible before the CAS itself
+ * becomes visible. This is the form lock-free code uses when publishing a fully
+ * initialised object with a CAS.
+ */
+static __inline int atomic_cmpset_rel_32(volatile uint32_t *p, uint32_t o, uint32_t n)
+{ dmb(); return (atomic_cmpset_32(p, o, n)); }
+/*
+ * Acquire variant of atomic_cmpset_64(): the interrupt-masked compare-and-set runs first
+ * and the dmb() follows, preventing later loads and stores from being observed ahead of
+ * the successful exchange. For the 64-bit case the barrier is belt-and-braces relative
+ * to the interrupt masking, but it keeps the ordering contract explicit and matches the
+ * 32-bit implementation.
+ */
+static __inline int atomic_cmpset_acq_64(volatile uint64_t *p, uint64_t o, uint64_t n)
+{ int r = atomic_cmpset_64(p, o, n); dmb(); return (r); }
+/*
+ * Release variant of atomic_cmpset_64(): dmb() first, then the interrupt-masked
+ * compare-and-set, so all prior stores are ordered before the CAS. Same reasoning as
+ * atomic_cmpset_rel_32() with the interrupt-masked 64-bit implementation underneath.
+ */
+static __inline int atomic_cmpset_rel_64(volatile uint64_t *p, uint64_t o, uint64_t n)
+{ dmb(); return (atomic_cmpset_64(p, o, n)); }
+/*
+ * Acquire variant of atomic_cmpset_16(): the halfword CAS completes first and the dmb()
+ * afterwards, so subsequent accesses are not reordered ahead of the successful exchange.
+ * The 16-bit CAS itself is an exclusive halfword sequence, so the barrier is what
+ * supplies the ordering.
+ */
+static __inline int atomic_cmpset_acq_16(volatile uint16_t *p, uint16_t o, uint16_t n)
+{ int r = atomic_cmpset_16(p, o, n); dmb(); return (r); }
+/*
+ * Release variant of atomic_cmpset_16(): the dmb() before the halfword compare-and-set
+ * orders all earlier stores ahead of the CAS, which is what a 16-bit field published by
+ * CAS requires.
+ */
+static __inline int atomic_cmpset_rel_16(volatile uint16_t *p, uint16_t o, uint16_t n)
+{ dmb(); return (atomic_cmpset_16(p, o, n)); }
+/*
+ * Acquire variant of atomic_cmpset_8(): the byte CAS runs first and the dmb() after, so
+ * later accesses are ordered behind the successful exchange.
+ */
+static __inline int atomic_cmpset_acq_8(volatile uint8_t *p, uint8_t o, uint8_t n)
+{ int r = atomic_cmpset_8(p, o, n); dmb(); return (r); }
+/*
+ * Release variant of atomic_cmpset_8(): the dmb() before the byte compare-and-set orders
+ * earlier stores ahead of the CAS. Note that no acq/rel aliases for the 8-bit width are
+ * defined in the alias block below, so callers use these directly.
+ */
+static __inline int atomic_cmpset_rel_8(volatile uint8_t *p, uint8_t o, uint8_t n)
+{ dmb(); return (atomic_cmpset_8(p, o, n)); }
+static __inline int atomic_fcmpset_acq_32(volatile uint32_t *p, uint32_t *o, uint32_t n)
+{ int r = atomic_fcmpset_32(p, o, n); dmb(); return (r); }
+static __inline int atomic_fcmpset_rel_32(volatile uint32_t *p, uint32_t *o, uint32_t n)
+{ dmb(); return (atomic_fcmpset_32(p, o, n)); }
+static __inline int atomic_fcmpset_acq_64(volatile uint64_t *p, uint64_t *o, uint64_t n)
+{ int r = atomic_fcmpset_64(p, o, n); dmb(); return (r); }
+static __inline int atomic_fcmpset_rel_64(volatile uint64_t *p, uint64_t *o, uint64_t n)
+{ dmb(); return (atomic_fcmpset_64(p, o, n)); }
+static __inline int atomic_fcmpset_acq_16(volatile uint16_t *p, uint16_t *o, uint16_t n)
+{ int r = atomic_fcmpset_16(p, o, n); dmb(); return (r); }
+static __inline int atomic_fcmpset_rel_16(volatile uint16_t *p, uint16_t *o, uint16_t n)
+{ dmb(); return (atomic_fcmpset_16(p, o, n)); }
+static __inline int atomic_fcmpset_acq_8(volatile uint8_t *p, uint8_t *o, uint8_t n)
+{ int r = atomic_fcmpset_8(p, o, n); dmb(); return (r); }
+static __inline int atomic_fcmpset_rel_8(volatile uint8_t *p, uint8_t *o, uint8_t n)
+{ dmb(); return (atomic_fcmpset_8(p, o, n)); }
+
+/*
+ * Aliases for the long/int/ptr spellings of the acquire and release operations, all
+ * pointing at the 32-bit implementations. Note the final three lines:
+ * atomic_testandset_acq_*() alias the plain atomic_testandset_*() functions, so no
+ * additional barrier is inserted for those names on this port.
+ */
+#define atomic_cmpset_acq_long		atomic_cmpset_acq_32
+#define atomic_cmpset_rel_long		atomic_cmpset_rel_32
+#define atomic_cmpset_acq_int		atomic_cmpset_acq_32
+#define atomic_cmpset_rel_int		atomic_cmpset_rel_32
+#define atomic_cmpset_acq_ptr		atomic_cmpset_acq_32
+#define atomic_cmpset_rel_ptr		atomic_cmpset_rel_32
+#define atomic_fcmpset_acq_long		atomic_fcmpset_acq_32
+#define atomic_fcmpset_rel_long		atomic_fcmpset_rel_32
+#define atomic_fcmpset_acq_int		atomic_fcmpset_acq_32
+#define atomic_fcmpset_rel_int		atomic_fcmpset_rel_32
+#define atomic_fcmpset_acq_ptr		atomic_fcmpset_acq_32
+#define atomic_fcmpset_rel_ptr		atomic_fcmpset_rel_32
+#define atomic_add_acq_long		atomic_add_acq_32
+#define atomic_add_rel_long		atomic_add_rel_32
+#define atomic_add_acq_int		atomic_add_acq_32
+#define atomic_add_rel_int		atomic_add_rel_32
+#define atomic_add_acq_ptr		atomic_add_acq_32
+#define atomic_add_rel_ptr		atomic_add_rel_32
+#define atomic_subtract_acq_long	atomic_subtract_acq_32
+#define atomic_subtract_rel_long	atomic_subtract_rel_32
+#define atomic_subtract_acq_int		atomic_subtract_acq_32
+#define atomic_subtract_rel_int		atomic_subtract_rel_32
+#define atomic_subtract_acq_ptr		atomic_subtract_acq_32
+#define atomic_subtract_rel_ptr		atomic_subtract_rel_32
+#define atomic_set_acq_long		atomic_set_acq_32
+#define atomic_set_rel_long		atomic_set_rel_32
+#define atomic_set_acq_int		atomic_set_acq_32
+#define atomic_set_rel_int		atomic_set_rel_32
+#define atomic_set_acq_ptr		atomic_set_acq_32
+#define atomic_set_rel_ptr		atomic_set_rel_32
+#define atomic_clear_acq_long		atomic_clear_acq_32
+#define atomic_clear_rel_long		atomic_clear_rel_32
+#define atomic_clear_acq_int		atomic_clear_acq_32
+#define atomic_clear_rel_int		atomic_clear_rel_32
+#define atomic_clear_acq_ptr		atomic_clear_acq_32
+#define atomic_clear_rel_ptr		atomic_clear_rel_32
+#define atomic_testandset_acq_long	atomic_testandset_long
+#define atomic_testandset_acq_int	atomic_testandset_int
+#define atomic_testandset_acq_ptr	atomic_testandset_ptr
+
+/*
+ * The four atomic_thread_fence_*() entry points used by generic code that wants an
+ * ordering point without an associated operation. All four expand to dmb(), a full data
+ * barrier: the distinctions of the C11 memory model are collapsed to the strongest
+ * barrier, which is always safe and costs latency only where the caller genuinely needs
+ * the fence.
+ */
+#define atomic_thread_fence_acq()	dmb()
+#define atomic_thread_fence_rel()	dmb()
+#define atomic_thread_fence_acq_rel()	dmb()
+#define atomic_thread_fence_seq_cst()	dmb()
+
+/*
+ * Feature macro tested by generic kernel code to decide whether 64-bit atomics are
+ * available. It is defined here because the 64-bit primitives above exist, but readers
+ * should note what backs them: interrupt masking on a single core rather than a hardware
+ * 64-bit exclusive operation, so code that relies on this macro for cross-core atomicity
+ * of 64-bit words would be misled on this port.
+ */
+/* Some FreeBSD code checks this. */
+#define	ARM_HAVE_ATOMIC64
+
+#endif

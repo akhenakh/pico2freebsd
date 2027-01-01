@@ -1,0 +1,506 @@
+/*
+ * Machine-dependent layer for the RP2350 (Cortex-M33) port. It owns the early console
+ * (PL011 UART0 plus the USB CDC ACM console), the shared console input ring, the dmesg
+ * capture ring, the panic() implementation, the machine SYSINIT banner and the small set
+ * of stubs (priv_check, microuptime) that imported FreeBSD code expects from a machine
+ * directory. Console output is multiplexed one character at a time in rp2350_putc(), and
+ * console input is drained by rp_console_poll() from the scheduler's cooperative polling
+ * points, so there is no interrupt-driven tty layer behind this.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * FreeBSD/RP2350 (Cortex-M33) machine-dependent layer:
+ * early console, identity, panic and minimal critical sections.
+ */
+/*
+ * Basic kernel parameters and helper macros; included first as every FreeBSD source
+ * does.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel service prototypes: printf/vprintf, bzero, DELAY and the string helpers
+ * used by the console and panic paths below.
+ */
+#include <sys/systm.h>
+/*
+ * Console declarations. This port supplies the cnputc/cnputs/cnputsn entry points that
+ * the rest of the kernel uses for console output.
+ */
+#include <sys/cons.h>
+/*
+ * SYSINIT registration used at the bottom of this file for the machine-dependent init
+ * hook.
+ */
+#include <sys/kernel.h>
+/*
+ * Lock primitives (lock object and lock manager declarations) required by the imported
+ * locking code that links against this machine directory.
+ */
+#include <sys/lock.h>
+/*
+ * malloc(9) types and M_* type identifiers, needed so headers shared with the imported
+ * allocator code resolve.
+ */
+#include <sys/malloc.h>
+/* struct mtx and mutex prototypes required by the imported mutex/lock manager code. */
+#include <sys/mutex.h>
+/*
+ * Privilege-check declarations; priv_check() is stubbed at the bottom of this file to
+ * always succeed.
+ */
+#include <sys/priv.h>
+/*
+ * struct thread and struct proc definitions. rp2350_curthread below is the per-CPU
+ * current-thread pointer consumed by the scheduler in freebsd/sys/arm/rp2350/sched.c.
+ */
+#include <sys/proc.h>
+/* struct sx shared/exclusive lock declarations required by imported code. */
+#include <sys/sx.h>
+/*
+ * sysctl declarations required by imported code; this file registers no sysctls of its
+ * own.
+ */
+#include <sys/sysctl.h>
+/* TTY declarations required by the imported tty layer headers. */
+#include <sys/tty.h>
+/*
+ * struct uio and struct iovec definitions used by the imported VFS and socket code that
+ * shares this machine directory.
+ */
+#include <sys/uio.h>
+/* va_list, va_start and va_end for the variadic panic() implementation below. */
+#include <sys/stdarg.h>
+
+/*
+ * Per-CPU current-thread pointer for the single Cortex-M33 core. The scheduler assigns
+ * it in cpu_switch()/cpu_throw() and in rp2350_sched_early_init() before any SYSINIT
+ * runs, and imported FreeBSD code reaches it through the curthread macro. It is a plain
+ * global because there is exactly one CPU.
+ */
+struct thread *rp2350_curthread;
+/*
+ * Thread-local storage base for the port. No TLS support is implemented for this
+ * single-core target; the symbol exists so that imported code referencing it links.
+ */
+void *rp2350_tls;
+/*
+ * Machine architecture string reported through uname(2) and the arm tree's sysctl
+ * queries.
+ */
+const char machine[] = "arm";
+/* Release string used for the kernel banner and for uname(2). */
+const char version[] = "FreeBSD 15.2-RELEASE-p0 RP2350 (Cortex-M33)";
+/*
+ * Compiler identification string; the image is built with clang for a bare-metal
+ * Cortex-M33 target rather than a full FreeBSD EABI triple.
+ */
+const char compiler_version[] = "clang (RP2350 bare-metal target)";
+
+/*
+ * PL011 UART0 register block. Offsets used below: 0x00 UARTDR (data), 0x18 UARTFR
+ * (flags), 0x24/0x28 UARTIBRD/UARTFBRD (baud divisors), 0x2C UARTLCR_H, 0x30 UARTCR.
+ */
+#define RP2350_UART0 ((volatile uint32_t *)0x40070000)
+/*
+ * IO_BANK0 register block; offsets 0x04 and 0x0c are the GPIO0/GPIO1 IO CTRL registers
+ * used to select the UART0 function.
+ */
+#define RP2350_IO_BANK0 ((volatile uint32_t *)0x40028000)
+/*
+ * PADS_BANK0 register block; offsets 0x04 and 0x0c are the GPIO0/GPIO1 pad control
+ * registers.
+ */
+#define RP2350_PADS_BANK0 ((volatile uint32_t *)0x40038000)
+/*
+ * RESETS register block. Offset 0x3000 is RESETS_RESET_CLR (write-one-to-clear) and
+ * offset 0x08 is RESETS_RESET, used to release and observe peripheral resets.
+ */
+#define RP2350_RESETS ((volatile uint32_t *)0x40020000)
+
+/*
+ * Size of the shared console input ring in bytes. One slot is deliberately left unused
+ * so that head == tail means empty while tail + 1 == head means full.
+ */
+#define RP_CONSOLE_RX_RING 128
+/*
+ * Console input ring shared between the polled UART0 RX path, the USB CDC bulk-OUT
+ * completion handler in freebsd/sys/arm/rp2350/usb_cdc.c, and consumers such as the
+ * console shell thread in freebsd/sys/arm/rp2350/console_shell.c and the ramfs console
+ * device in freebsd/sys/arm/rp2350/vfs.c.
+ */
+static volatile uint8_t rp_console_rx[RP_CONSOLE_RX_RING];
+/*
+ * Ring indices. tail is advanced only by producers (rp_console_rx_push), head only by
+ * consumers (rp_console_getc). Both are volatile because a producer can run from the USB
+ * CDC poll path while a consumer polls in another kernel thread; the ring stays correct
+ * only because each side owns exactly one index.
+ */
+static volatile uint32_t rp_console_rx_head;
+static volatile uint32_t rp_console_rx_tail;
+
+/*
+ * Console-to-USB-CDC interface implemented in freebsd/sys/arm/rp2350/usb_cdc.c, declared
+ * here as plain externs rather than a shared header. rp_usb_cdc_poll() services the USB
+ * controller, rp_usb_cdc_putc() queues console output into its TX ring,
+ * rp_usb_cdc_configured() reports whether the host has completed SET_CONFIGURATION, and
+ * rp_usb_cdc_take_attach_message() is a one-shot flag so the attach banner is printed
+ * exactly once.
+ */
+void rp_usb_cdc_poll(void);
+void rp_usb_cdc_putc(int c);
+void rp_usb_cdc_init(void);
+int rp_usb_cdc_configured(void);
+int rp_usb_cdc_take_attach_message(void);
+
+/*
+ * Producer side of the console input ring. Called from rp_console_poll() for UART0 bytes
+ * and from usb_cdc_rx_complete() in freebsd/sys/arm/rp2350/usb_cdc.c for CDC data. A
+ * full ring drops the byte instead of blocking, because this can run with interrupts
+ * masked inside rp_usb_cdc_poll() and must never stall the producer.
+ */
+void
+rp_console_rx_push(uint8_t c)
+{
+	/* Compute the successor tail; the modulo keeps the index inside the ring. */
+	uint32_t next = (rp_console_rx_tail + 1) % RP_CONSOLE_RX_RING;
+
+	/*
+	 * Full check. next == head means no free slot, so the byte is silently discarded:
+	 * the classic one-slot-wasted ring invariant that lets empty and full be
+	 * distinguished with a single counter pair.
+	 */
+	if (next != rp_console_rx_head) {
+		rp_console_rx[rp_console_rx_tail] = c;
+		rp_console_rx_tail = next;
+	}
+}
+
+/*
+ * The single console service point: drain UART0 into the input ring, service the USB CDC
+ * controller, and emit the one-shot attach banner. It is called from rp2350_poll_time()
+ * in freebsd/sys/arm/rp2350/sched.c at every cooperative polling point (idle loop,
+ * callout processing) and from rp_console_getc(), so input latency is bounded by how
+ * often the scheduler polls rather than by an interrupt.
+ */
+void
+rp_console_poll(void)
+{
+	/* PL011 UARTFR.RXFE (bit 4) is set when the receive FIFO is empty. */
+	/*
+	 * PL011 UARTFR bit 4 (RXFE) is set when the receive FIFO is empty. While it is
+	 * clear, read UARTDR at offset 0x00, which pops exactly one byte per access.
+	 */
+	while ((RP2350_UART0[0x18 / 4] & (1u << 4)) == 0) {
+		uint8_t c = (uint8_t)(RP2350_UART0[0] & 0xff);
+		rp_console_rx_push(c);
+	}
+	/*
+	 * Service the USB controller and, if the host has just finished enumeration,
+	 * announce the console. Taking the attach message here guarantees the banner is
+	 * printed once and only once.
+	 */
+	rp_usb_cdc_poll();
+	if (rp_usb_cdc_take_attach_message())
+		cnputs("rp2350: usb: CDC ACM console attached\n");
+}
+
+/*
+ * Consumer side of the console input ring. Returns 1 with a byte stored in *out, or 0
+ * when no input is pending. Used by the console shell thread in
+ * freebsd/sys/arm/rp2350/console_shell.c and by the ramfs console read path in
+ * freebsd/sys/arm/rp2350/vfs.c, both of which poll in a loop and sleep between attempts,
+ * so this must never block.
+ */
+int
+rp_console_getc(char *out)
+{
+	rp_console_poll();
+	/*
+	 * Empty check before touching the ring; note that the rp_console_poll() above may
+	 * have just delivered bytes from either console.
+	 */
+	if (rp_console_rx_head == rp_console_rx_tail)
+		return (0);
+	*out = (char)rp_console_rx[rp_console_rx_head];
+	rp_console_rx_head = (rp_console_rx_head + 1) %
+	    RP_CONSOLE_RX_RING;
+	return (1);
+}
+
+/*
+ * Bring up both consoles before any kernel output exists. It releases the
+ * UART0/IO_BANK0/PADS_BANK0 resets, muxes GP0/GP1 to UART0, programs 115200 8N1, flushes
+ * stale RX bytes and finally initialises the USB CDC controller. No in-tree caller is
+ * indexed, so it is invoked from the early startup sequence before SYSINITs run: every
+ * printf() in the kernel depends on a working console first.
+ */
+void
+rp2350_console_init(void)
+{
+	/* Release UART0, IO_BANK0 and PADS_BANK0 resets via RESETS_RESET_CLR. */
+	/*
+	 * RESETS_RESET_CLR at offset 0x3000: write 1 to clear the reset bits for UART0 (bit
+	 * 26), IO_BANK0 (bit 6) and PADS_BANK0 (bit 9). Until these are cleared the
+	 * peripherals stay in reset and register writes are ignored.
+	 */
+	RP2350_RESETS[0x3000 / 4] = (1u << 26) | (1u << 6) | (1u << 9);
+	/* GP0 = UART0 TX, GP1 = UART0 RX, function 2. */
+	/*
+	 * IO_BANK0 IO CTRL for GPIO0 (0x04) and GPIO1 (0x0c) set to 2 selects the UART0
+	 * function for those pins.
+	 */
+	RP2350_IO_BANK0[0x04 / 4] = 2;
+	RP2350_IO_BANK0[0x0c / 4] = 2;
+	/*
+	 * PADS_BANK0 pad control for GPIO0/GPIO1; 0x56 is the pad configuration used for the
+	 * UART pins during bring-up.
+	 */
+	RP2350_PADS_BANK0[0x04 / 4] = 0x56;
+	RP2350_PADS_BANK0[0x0c / 4] = 0x56;
+	/*
+	 * Baud setup for 115200 8N1 from clk_peri = 150 MHz. UARTCR is cleared first because
+	 * the baud divisors latch only while the UART is disabled; IBRD=81 and FBRD=24 are
+	 * then written, UARTLCR_H is programmed with WLEN = 8 bits (bits 6:5) plus FIFO
+	 * enable (bit 4), and UARTCR is re-enabled with UARTEN, UARTTXE (bit 8) and UARTRXE
+	 * (bit 9).
+	 */
+	/* 115200 8N1 from clk_peri = 150 MHz: IBRD 81, FBRD 24.  Disable the
+	 * UART while configuring the baud divisor, then enable TX/RX and the
+	 * 8-bit FIFOs. */
+	RP2350_UART0[0x30 / 4] = 0;
+	RP2350_UART0[0x24 / 4] = 81;
+	RP2350_UART0[0x28 / 4] = 24;
+	RP2350_UART0[0x2c / 4] = (3u << 5) | (1u << 4);
+	RP2350_UART0[0x30 / 4] = (1u << 0) | (1u << 8) | (1u << 9);
+	/* Drop any pre-console RX FIFO contents so stale bytes cannot become
+	 * the first console shell command. */
+	/*
+	 * Drain the pre-console RX FIFO. Bytes left behind by the bootloader or an earlier
+	 * stage would otherwise be interpreted as the first console shell command.
+	 */
+	while ((RP2350_UART0[0x18 / 4] & (1u << 4)) == 0)
+		(void)RP2350_UART0[0];
+	/*
+	 * Initialise the USB device controller and assert the D+ pull-up for the CDC ACM
+	 * console. From here on rp2350_putc() prefers the USB path once the host configures
+	 * the device.
+	 */
+	rp_usb_cdc_init();
+}
+
+/*
+ * Fixed-size capture of all console output, read back by the dmesg shell command in
+ * freebsd/sys/arm/rp2350/shell.c through rp_console_dmesg(). 2 KiB is a deliberate trade
+ * between a useful boot log and the RP2350 SRAM budget.
+ */
+#define RP_DMESG_RING 2048
+/*
+ * The capture buffer itself. rp_dmesg_len is a monotonically increasing byte count
+ * rather than an index, so a reader can tell how much history has been overwritten.
+ */
+static char rp_dmesg_ring[RP_DMESG_RING];
+static size_t rp_dmesg_len;
+
+/*
+ * The single character output path for the whole kernel. It chooses between the USB CDC
+ * console and the PL011 UART and mirrors every character into the dmesg ring. cnputc,
+ * cnputs, cnputsn and the kernel printf backend all funnel through here, so it must be
+ * re-entrancy safe and must never block indefinitely.
+ */
+static void rp2350_putc(int c)
+{
+	/*
+	 * Re-entrancy guard. rp2350_putc() can be reached from inside the console poll path
+	 * (rp_console_poll prints the attach banner) and from panic(), so the depth flag
+	 * stops the dmesg capture from recursing into itself and corrupting the ring
+	 * accounting.
+	 */
+	static int dmesg_depth;
+	uint32_t spins = 0;
+
+	/*
+	 * Service the USB controller first, so a pending CDC transfer is completed and
+	 * usb_configured can change before this byte's destination is chosen.
+	 */
+	rp_usb_cdc_poll();
+	/*
+	 * Output selection. Once the host has issued SET_CONFIGURATION the byte goes to the
+	 * USB TX ring; otherwise wait briefly for UARTFR.TXFE (bit 5) and write UARTDR. The
+	 * 100000-iteration bound exists so an absent or misconfigured UART cannot stall
+	 * early boot before USB enumeration can be serviced; when the bound is exhausted the
+	 * byte is still queued for USB, so nothing is lost if enumeration completes later.
+	 */
+	if (rp_usb_cdc_configured()) {
+		rp_usb_cdc_putc(c);
+	} else {
+		/* Bounded wait: a misconfigured or absent UART must never
+		 * stall early boot before USB enumeration can be serviced. */
+		while ((RP2350_UART0[0x18 / 4] & (1u << 5)) != 0 &&
+		    spins++ < 100000) {
+			rp_usb_cdc_poll();
+		}
+		if (rp_usb_cdc_configured())
+			rp_usb_cdc_putc(c);
+		else {
+			if (spins < 100000)
+				RP2350_UART0[0] = (uint32_t)(c & 0xff);
+			rp_usb_cdc_putc(c);
+		}
+	}
+	/*
+	 * Mirror the character into the dmesg ring. rp_dmesg_len is never wrapped, so the
+	 * modulo recovers the slot while the raw count still tells the reader how much was
+	 * overwritten.
+	 */
+	if (dmesg_depth == 0) {
+		dmesg_depth = 1;
+		rp_dmesg_ring[rp_dmesg_len % RP_DMESG_RING] = (char)c;
+		rp_dmesg_len++;
+		dmesg_depth = 0;
+	}
+}
+
+/*
+ * Copy the captured console log into a caller buffer and return the number of bytes
+ * written, excluding the terminating NUL. Called by the dmesg shell command in
+ * freebsd/sys/arm/rp2350/shell.c. No lock is taken: the ring is only appended to by
+ * rp2350_putc(), so a concurrent writer can make the snapshot slightly inconsistent but
+ * cannot cause a memory-safety problem.
+ */
+int
+rp_console_dmesg(char *out, size_t cap)
+{
+	size_t n;
+
+	/*
+	 * Clamp to the history actually captured and then to the caller's buffer, reserving
+	 * one byte for the terminating NUL.
+	 */
+	if (cap == 0)
+		return (0);
+	if (rp_dmesg_len < RP_DMESG_RING)
+		n = rp_dmesg_len;
+	else
+		n = RP_DMESG_RING;
+	if (n >= cap)
+		n = cap - 1;
+	/*
+	 * Walk the ring oldest to newest. Once it has wrapped, the oldest retained byte sits
+	 * at (rp_dmesg_len - n) modulo the ring size; before the first wrap the offset is
+	 * simply i.
+	 */
+	for (size_t i = 0; i < n; i++) {
+		size_t pos = rp_dmesg_len >= RP_DMESG_RING ?
+		    (rp_dmesg_len - n + i) % RP_DMESG_RING : i;
+		out[i] = rp_dmesg_ring[pos];
+	}
+	out[n] = '\0';
+	return ((int)n);
+}
+
+/*
+ * Console output entry point used across the tree, for example by the console shell in
+ * freebsd/sys/arm/rp2350/console_shell.c and by the ramfs console device in
+ * freebsd/sys/arm/rp2350/vfs.c. It is a thin wrapper so that all output shares the
+ * USB/UART selection and dmesg capture in rp2350_putc().
+ */
+void cnputc(int c)
+{
+	rp2350_putc(c);
+}
+
+/*
+ * String variant. The cast to unsigned char matters: without it a byte with the high bit
+ * set would compare equal to the terminating NUL and truncate the output.
+ */
+void cnputs(const char *s)
+{
+	while (*s != '\0')
+		rp2350_putc((unsigned char)*s++);
+}
+
+/*
+ * Fixed-length variant for callers that need a length-bounded write rather than
+ * NUL-terminated output.
+ */
+void cnputsn(const char *s, size_t n)
+{
+	while (n-- > 0)
+		rp2350_putc((unsigned char)*s++);
+}
+
+/*
+ * Machine panic(). There is no debugger and no reboot path on this target, so after
+ * printing the message the core spins forever. The static panicking flag turns a second
+ * panic() (for example a nested failure inside the panic path) into a silent hang
+ * instead of recursive output through a console whose state is already suspect.
+ */
+void panic(const char *fmt, ...)
+{
+	static int panicking;
+	va_list ap;
+
+	/* Recursive panic guard: hang without printing anything further. */
+	if (panicking)
+		for (;;)
+			;
+	panicking = 1;
+	/*
+	 * Format the panic message through the kernel printf backend, which ultimately
+	 * reaches rp2350_putc() and therefore both consoles and the dmesg ring.
+	 */
+	printf("panic: ");
+	va_start(ap, fmt);
+	vprintf(fmt, ap);
+	va_end(ap);
+	printf("\n");
+	/*
+	 * Final hang. With no watchdog service on this target an infinite loop is the only
+	 * way to guarantee that no further kernel work happens after a panic.
+	 */
+	for (;;)
+		;
+}
+
+/*
+ * Machine SYSINIT hook. It only reports that machine-dependent initialization is
+ * complete; the real work (console, scheduler, VM, VFS) happens in the pre-SYSINIT
+ * startup path and in earlier SYSINITs.
+ */
+static void
+rp2350_machdep_init(void *dummy __unused)
+{
+	printf("rp2350: Cortex-M33 machine dependent initialization complete\n");
+	printf("rp2350: SysTick 100 Hz kernel clock enabled\n");
+}
+/*
+ * Registered at SI_SUB_LAST so it runs after every subsystem SYSINIT, which makes the
+ * banner a reliable end-of-initialization marker in the boot log.
+ */
+SYSINIT(rp2350_machdep, SI_SUB_LAST, SI_ORDER_ANY, rp2350_machdep_init, NULL);
+
+/*
+ * Privilege check stub that always grants the request. The RP2350 kernel runs a single
+ * trusted root context, and the imported FreeBSD code paths that call priv_check() must
+ * not fail; a real implementation would compare td->td_ucred against the requested
+ * privilege.
+ */
+int priv_check(struct thread *td, int priv)
+{
+	(void)td;
+	(void)priv;
+	return (0);
+}
+
+/*
+ * microuptime() stub that zeroes the timeval. The port keeps its timebase in the 1 MHz
+ * TIMER0 counter (rp2350_usec() and binuptime() in freebsd/sys/arm/rp2350/sched.c)
+ * rather than a wall-clock timeval, so callers that only need a monotonic tick count are
+ * unaffected while anything expecting a real time of day observes zero.
+ */
+void microuptime(struct timeval *tvp)
+{
+	if (tvp != NULL)
+		bzero(tvp, sizeof(*tvp));
+}

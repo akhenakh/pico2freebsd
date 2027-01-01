@@ -1,0 +1,217 @@
+/*
+ * Hardware entropy source for the RP2350 port's cryptographic code. The RP2350 TRNG
+ * block samples ring oscillators (ROSCs) and accumulates the results into a 192-bit
+ * entropy holding register (EHR); this file reads those six 32-bit words and hands them
+ * to the caller as raw bytes. The decorrelator/post-processing stages are deliberately
+ * bypassed, matching the Raspberry Pi Pico SDK's trng driver, so callers receive the raw
+ * EHR words. The only consumer today is rng_entropy() in freebsd/sys/arm/rp2350/sshd.c,
+ * which uses this to seed the mbedTLS CTR-DRBG that generates and protects the SSH host
+ * key, and falls back to arc4random() when this function reports failure.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * RP2350 hardware true random number generator (TRNG) entropy source.
+ * The TRNG collects ROSC samples into the 192-bit EHR; we bypass the
+ * decorrelators as the Pico SDK does and feed the raw words to mbedTLS.
+ */
+/*
+ * Basic kernel parameters; supplies the MIN() macro used below to clamp both the number
+ * of EHR words harvested and the number of bytes copied per word.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel header supplying the basic types and utility prototypes this file relies
+ * on, notably memcpy() for the byte copy in the harvest loop. arc4random(), used to vary
+ * the TRNG configuration, is provided by the deterministic xorshift generator in
+ * freebsd/sys/arm/rp2350/net_stubs.c.
+ */
+#include <sys/systm.h>
+
+/*
+ * Base address of the RP2350 TRNG peripheral. Every access in this file goes through
+ * rp_trng_reg(), which adds a byte offset from here and dereferences it as a volatile
+ * 32-bit word.
+ */
+#define	RP2350_TRNG_BASE	0x400f0000u
+/*
+ * Interrupt clear register. Written with all ones at the start of each harvest to
+ * acknowledge any pending TRNG interrupts, so a stale interrupt is not left pending
+ * after the block is re-armed.
+ */
+#define	TRNG_RNG_ICR		0x108u
+/*
+ * Configuration register for the ROSC sampling. Written with a pseudo-random word after
+ * each harvest so successive samples use a different oscillator configuration; see the
+ * write in rp2350_trng_bytes().
+ */
+#define	TRNG_TRNG_CONFIG	0x10cu
+/*
+ * Status register whose bit 0 is set when the entropy holding register contains a
+ * freshly collected sample. A zero here means the harvest would return stale or no
+ * entropy, so rp2350_trng_bytes() reports failure instead.
+ */
+#define	TRNG_TRNG_VALID		0x110u
+/*
+ * First word of the 192-bit entropy holding register. The remaining five words sit at
+ * +4, +8, ... +20, which is how the expression TRNG_EHR_DATA0 + 4u * i indexes them in
+ * the drain loop.
+ */
+#define	TRNG_EHR_DATA0		0x114u
+/*
+ * Enables the individual entropy sources (ring oscillators). Written with all ones so
+ * every source contributes to the next sample.
+ */
+#define	TRNG_RND_SOURCE_ENABLE	0x12cu
+/*
+ * Sample counter, cleared to zero at the start of each harvest so the block begins a
+ * fresh collection rather than continuing a previous one.
+ */
+#define	TRNG_SAMPLE_CNT1	0x130u
+/*
+ * Debug/override control for the TRNG. Written with all ones as part of the bring-up
+ * sequence; nothing in this file reads it back, so its only role here is to leave the
+ * debug overrides in a known state before sampling.
+ */
+#define	TRNG_TRNG_DEBUG_CTRL	0x138u
+/*
+ * Status register whose bit 0 is set while the block is collecting a sample.
+ * rp2350_trng_bytes() spins on this bit with a bounded count rather than sleeping.
+ */
+#define	TRNG_TRNG_BUSY		0x1b8u
+/*
+ * Six 32-bit words make up the 192-bit EHR, i.e. 24 bytes of raw entropy per harvest.
+ * Requests longer than 24 bytes loop back and take another sample.
+ */
+#define	TRNG_EHR_WORDS		6
+
+/*
+ * Converts a register offset into a volatile 32-bit pointer into the TRNG block. The
+ * volatile qualifier is essential: each access is a real bus access that must not be
+ * cached, reordered or folded away, and the busy-wait loop depends on re-reading
+ * TRNG_TRNG_BUSY on every pass. The uintptr_t cast keeps the addition in an integer type
+ * wide enough for a 32-bit address before the pointer cast.
+ */
+static inline volatile uint32_t *
+rp_trng_reg(uint32_t off)
+{
+	return ((volatile uint32_t *)(uintptr_t)(RP2350_TRNG_BASE + off));
+}
+
+/*
+ * Fills buf with len bytes of hardware entropy and returns 0, or -1 if the TRNG does not
+ * produce a valid sample. Called from rng_entropy() in freebsd/sys/arm/rp2350/sshd.c
+ * while seeding the mbedTLS CTR-DRBG for the SSH host key, on the sshd kthread created
+ * by rp_sshd_thread(). The function never sleeps: it busy-waits on the BUSY bit with a
+ * bounded spin count, so it is safe from thread context during boot before the timer
+ * infrastructure is usable. It takes no lock and does not serialize the register
+ * sequence, so concurrent callers would interleave their writes; in this port the sshd
+ * thread is the only user.
+ */
+int
+rp2350_trng_bytes(void *buf, size_t len)
+{
+	uint8_t *p = buf;
+	/*
+	 * words[] is the 24-byte staging buffer for one EHR harvest. Only the first nwords
+	 * entries are consumed when the caller asked for fewer than 24 bytes, so the buffer
+	 * never overflows regardless of the requested length.
+	 */
+	uint32_t words[TRNG_EHR_WORDS];
+	size_t i, nwords;
+
+	/*
+	 * One iteration harvests one EHR sample, yielding up to 24 bytes. Larger requests
+	 * loop back for another sample; because the timeout is declared inside the loop it
+	 * is re-armed per sample, so the bound is per-harvest rather than for the whole
+	 * call.
+	 */
+	while (len > 0) {
+		/*
+		 * Per-iteration spin budget. It is a fixed iteration count rather than a time
+		 * value, so the wait length depends on CPU frequency; it exists only to
+		 * guarantee termination if the block never leaves the busy state.
+		 */
+		int timeout = 100000;
+
+		/*
+		 * Bring-up sequence for one harvest: reset the sample counter, put the debug
+		 * overrides in a known state, enable every entropy source, and clear any pending
+		 * interrupts. All four writes are issued before the busy poll so the block is
+		 * fully armed when sampling starts.
+		 */
+		*rp_trng_reg(TRNG_SAMPLE_CNT1) = 0;
+		*rp_trng_reg(TRNG_TRNG_DEBUG_CTRL) = 0xffffffffu;
+		*rp_trng_reg(TRNG_RND_SOURCE_ENABLE) = 0xffffffffu;
+		*rp_trng_reg(TRNG_RNG_ICR) = 0xffffffffu;
+		/*
+		 * Spin until the block is no longer busy. The empty body plus the volatile read
+		 * of TRNG_TRNG_BUSY forces a real bus access each pass, and the combined
+		 * condition exits the loop both on completion and on exhaustion of the timeout.
+		 */
+		while ((*rp_trng_reg(TRNG_TRNG_BUSY) & 1u) != 0 && --timeout > 0)
+			;
+		/*
+		 * Timeout path: the block never cleared BUSY, so no valid sample can be assumed.
+		 * Returning -1 makes rng_entropy() in freebsd/sys/arm/rp2350/sshd.c fill the
+		 * buffer from arc4random() instead.
+		 */
+		if (timeout == 0)
+			return (-1);
+		/*
+		 * VALID check: if the hardware did not mark the EHR as holding fresh entropy,
+		 * report failure rather than handing stale or all-zero words to the DRBG. This
+		 * is the guard that keeps a dead or unseeded TRNG from silently weakening
+		 * host-key generation.
+		 */
+		if ((*rp_trng_reg(TRNG_TRNG_VALID) & 1u) == 0)
+			return (-1);
+		/*
+		 * Drain the EHR into words[] before touching any configuration, since re-arming
+		 * the block is what invalidates the current sample. Six 32-bit reads at
+		 * TRNG_EHR_DATA0 + 4u * i.
+		 */
+		for (i = 0; i < TRNG_EHR_WORDS; i++)
+			words[i] = *rp_trng_reg(TRNG_EHR_DATA0 + 4u * i);
+		/*
+		 * Reseed the block's configuration with a pseudo-random word from arc4random()
+		 * (the xorshift generator in freebsd/sys/arm/rp2350/net_stubs.c) so the next
+		 * sample uses a different oscillator configuration. This value is not entropy
+		 * itself; it only decorrelates successive harvests, and the real entropy comes
+		 * from the EHR words read above.
+		 */
+		*rp_trng_reg(TRNG_TRNG_CONFIG) = (uint32_t)arc4random();
+		/*
+		 * nwords limits the copy to the words actually needed: (len + 3) / 4 rounds the
+		 * remaining byte count up to whole words, and MIN() keeps it within the six-word
+		 * EHR so short requests do not read unused registers.
+		 */
+		nwords = MIN(TRNG_EHR_WORDS, (len + 3) / 4);
+		/*
+		 * Copy the harvested words out little-endian, stopping as soon as len is
+		 * satisfied so a partial final word is not written past the end of the caller's
+		 * buffer; the unused high bytes of that word are simply dropped.
+		 */
+		for (i = 0; i < nwords && len > 0; i++) {
+			uint32_t v = words[i];
+			uint8_t bytes[4];
+			size_t n = MIN(len, sizeof(bytes));
+
+			/*
+			 * Byte order is explicit little-endian: byte 0 is the least significant byte
+			 * of the register word. The intermediate bytes[] array is only a convenience
+			 * for the memcpy() that advances p.
+			 */
+			for (size_t b = 0; b < n; b++)
+				bytes[b] = (uint8_t)(v >> (8 * b));
+			memcpy(p, bytes, n);
+			p += n;
+			len -= n;
+		}
+	}
+	/*
+	 * Return 0 to signal success; rng_entropy() in freebsd/sys/arm/rp2350/sshd.c tests
+	 * for exactly this value before deciding whether to fall back to arc4random().
+	 */
+	return (0);
+}

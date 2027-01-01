@@ -1,0 +1,36 @@
+/*
+ * Compatibility shim that lets mbedTLS and RP2350 SDK sources, which include <limits.h>
+ * expecting the usual integer limit macros, resolve against the macros the FreeBSD build
+ * provides instead of a compiler- or libc-supplied variant. The directory holding this
+ * header is placed ahead of the normal system include path for those sources, so the
+ * bare name <limits.h> lands here and this file immediately forwards to the
+ * authoritative definitions. Nothing is redefined or tuned locally: the whole point is
+ * redirection, which keeps the vendored crypto and SDK code compiling without edits when
+ * it is built as part of the FreeBSD source tree.
+ */
+/* FreeBSD/RP2350 mbedTLS compat. */
+/*
+ * Include guard. Because this header is reached indirectly through the bare name
+ * <limits.h>, it can be pulled in more than once from different vendored sources and
+ * translation units in the same build; the guard makes repeated inclusion harmless and
+ * avoids redefinition diagnostics for the macros forwarded below.
+ */
+#ifndef _RP2350_LIMITS_H_
+/*
+ * Guard macro definition. The _RP2350_ prefix keeps the symbol from colliding with the
+ * _LIMITS_H_ guard used by the system limits header it includes, so the two guards
+ * cannot suppress each other.
+ */
+#define _RP2350_LIMITS_H_
+/*
+ * Forwards to the generated sys/limits.h, which is produced during the build rather than
+ * checked into the source tree, and supplies the standard limit macros (CHAR_BIT,
+ * MB_LEN_MAX, and the SHRT_MIN/SHRT_MAX, INT_MIN/INT_MAX, LONG_MIN/LONG_MAX and their
+ * unsigned counterparts) that mbedTLS uses for its own range checks, MPI sizing and
+ * configuration limits. Depending on the generated header rather than a hand-written
+ * copy means the values always match the target's actual type widths and the rest of the
+ * tree's view of them.
+ */
+#include <sys/limits.h>
+/* Closes the include guard. */
+#endif

@@ -1,0 +1,301 @@
+/*
+ * Machine-dependent VM parameters for the RP2350 no-MMU build. The port runs with the
+ * MMU disabled, so there is a single flat physical address space shared by the kernel
+ * and by user code: SRAM is identity mapped, every kernel virtual address is
+ * simultaneously a physical address, and the macros below only describe how that one
+ * space is divided and how the VM and UMA subsystems are tuned for a few hundred KiB of
+ * RAM. Contrast with the MMU-enabled ports, where KERNBASE separates the kernel's
+ * relocated virtual window from physical memory; here KERNBASE is 0 because virtual and
+ * physical are the same thing.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * RP2350 no-MMU VM parameters: SRAM is identity mapped.
+ */
+/*
+ * Standard include guard. This header is pulled in transitively through
+ * sys/vm/vm_param.h and the machine-dependent headers, so it must be idempotent across
+ * every translation unit that reaches it.
+ */
+#ifndef _MACHINE_VMPARAM_H_
+#define _MACHINE_VMPARAM_H_
+
+/*
+ * Segment size limits for user processes. MAXTSIZ, DFLDSIZ and MAXDSIZ bound the text
+ * and data segments accepted by the ELF image activator and feed the kern.maxdsiz style
+ * tunables and default rlimits; DFLSSIZ and MAXSSIZ do the same for the stack, and
+ * SGROWSIZ is the conventional stack growth increment. With no MMU there is no
+ * per-process mapping to grow or to enforce, so these values are largely bookkeeping
+ * that keeps the generic exec path working, but they still determine the default limits
+ * reported to userland.
+ */
+#define	MAXTSIZ		(16UL*1024*1024)
+/*
+ * DFLDSIZ is the default data segment size handed to a new process when the executable
+ * does not request otherwise. It is deliberately equal to MAXDSIZ here: with a flat
+ * identity-mapped space there is no benefit in starting small and growing, so exec sets
+ * the initial data size straight to the maximum and the growth path in
+ * sys/uvm/uvm_glue.c is effectively unused for data.
+ */
+#define	DFLDSIZ		(16UL*1024*1024)
+/*
+ * MAXDSIZ is the hard ceiling on the data segment, enforced by the rlimit checks in
+ * sys/kern/kern_exec.c and by sbrk()/brk handling in sys/kern/kern_mman.c. Sixteen
+ * megabytes is far larger than the RP2350 SRAM, which is intentional: the real limit is
+ * physical memory exhaustion in the UVM page allocator, and this constant only prevents
+ * a runaway request from being accepted at exec time.
+ */
+#define	MAXDSIZ		(16UL*1024*1024)
+/*
+ * DFLSSIZ is the initial stack size placed in the new vmspace by the ELF image
+ * activators in sys/kern/imgact_elf.c. It is also the value used when RLIMIT_STACK is
+ * unlimited or absent, so a program that never touches most of its stack still has this
+ * much address space reserved in the flat map.
+ */
+#define	DFLSSIZ		(256UL*1024)
+/*
+ * MAXSSIZ caps the stack, and is what RLIMIT_STACK is clamped to when a process raises
+ * its own limit via setrlimit(2). Growth beyond DFLSSIZ happens fault by fault through
+ * the stack-growth path in sys/uvm/uvm_glue.c, so MAXSSIZ is the point at which the
+ * kernel stops extending the stack and the process takes SIGSEGV.
+ */
+#define	MAXSSIZ		(1UL*1024*1024)
+/*
+ * SGROWSIZ is the increment, in bytes, by which the stack is extended each time it
+ * grows. A larger value means fewer growth faults but more wasted address space per
+ * fault; 64 KiB is a compromise that keeps the number of stack-growth traps low without
+ * over-committing a small SRAM system.
+ */
+#define	SGROWSIZ	(64UL*1024)
+
+/* Identity-mapped physical/virtual space. */
+/*
+ * KERNBASE is the offset between a kernel virtual address and its physical address on
+ * ports that relocate the kernel. It is zero here because the kernel executes directly
+ * out of SRAM at its physical address, so generic code that recovers a physical address
+ * by subtracting KERNBASE gets the address unchanged.
+ */
+#define	KERNBASE		0x00000000
+/*
+ * KERNVIRTADDR is the address the kernel image is linked and loaded at, namely the
+ * RP2350 SRAM window. Because the map is the identity map this is also the physical load
+ * address used by the boot path.
+ */
+#define	KERNVIRTADDR		0x20000000
+/*
+ * Lowest address the VM system will hand out. Starting at 0x1000 keeps the first page
+ * out of circulation; on a no-MMU port that is a software convention enforced by the
+ * port's own setup rather than a hardware trap, so nothing here prevents code from
+ * forming a pointer into it.
+ */
+#define	VM_MIN_ADDRESS		0x00001000
+/*
+ * Top of the user address space, 256 MiB. It keeps user allocations far below the SRAM
+ * window at 0x20000000 where the kernel is running, so in this flat address space a user
+ * pointer cannot alias the kernel image.
+ */
+#define	VM_MAXUSER_ADDRESS	0x10000000
+/*
+ * VM_MAX_ADDRESS is the upper bound used by the generic map code in sys/vm/vm_map.c for
+ * any vm_map. With no MMU the kernel and user ranges are simply disjoint ranges of one
+ * physical space, so the maximum address is the user maximum.
+ */
+#define	VM_MAX_ADDRESS		VM_MAXUSER_ADDRESS
+/*
+ * SHAREDPAGE names the single page at the top of the user range that is conventionally
+ * shared between kernel and userland. USRSTACK is aliased to it on the next line
+ * because, without an MMU, there is no per-process stack mapping to position; generic
+ * code that only needs a plausible top-of-stack address gets one that lies inside the
+ * user range.
+ */
+#define	SHAREDPAGE		(VM_MAXUSER_ADDRESS - PAGE_SIZE)
+/*
+ * USRSTACK is the initial user stack pointer for a new process, set to SHAREDPAGE so the
+ * stack starts at the top of the user range and grows downward. The ELF image activators
+ * in sys/kern/imgact_elf.c copy this into the new process's initial stack pointer, and
+ * the stack therefore consumes address space from the top toward VM_MAXUSER_ADDRESS
+ * minus the shared page.
+ */
+#define	USRSTACK		SHAREDPAGE
+/*
+ * The kernel address window. Generic code that needs kernel bounds, such as the kernel
+ * vm_map and the range checks in sys/vm/vm_map.c, uses these; here the window is the
+ * first 512 KiB of SRAM starting at the RP2350 SRAM base, which bounds how much memory
+ * the kernel image and its static allocations may occupy.
+ */
+#define	VM_MIN_KERNEL_ADDRESS	0x20000000
+/*
+ * VM_MAX_KERNEL_ADDRESS is the exclusive top of the kernel window, 0x20080000, i.e. 512
+ * KiB above KERNVIRTADDR. It bounds the statically mapped kernel image and the early
+ * bootstrap mappings; anything at or above it is not part of the kernel map, which is
+ * why the port can keep the kernel small enough to coexist with a large heap and the
+ * user range in the same SRAM.
+ */
+#define	VM_MAX_KERNEL_ADDRESS	0x20080000
+
+/*
+ * VM_PHYSSEG_MAX is the number of disjoint physical memory ranges the VM system
+ * describes in physmem; two segments cover the SRAM banks this port exposes.
+ * VM_PHYSSEG_SPARSE is an ARM-port switch honoured by the machine-dependent physmem
+ * setup that selects the sparse page-list representation of physical memory instead of a
+ * dense array of pages, which suits a small SRAM footprint split across banks.
+ */
+#define	VM_PHYSSEG_MAX		2
+/*
+ * VM_PHYSSEG_SPARSE selects the sparse physical-segment representation in
+ * sys/uvm/uvm_physseg.c, where segments are held in a compact list rather than a dense
+ * array indexed by segment number. It is the right choice when the segment count is tiny
+ * and the numbers may be large, as with memory-mapped SRAM at fixed physical bases.
+ */
+#define	VM_PHYSSEG_SPARSE
+/*
+ * UMA free pools. VM_NFREEPOOL is the number of pools the page allocator maintains and
+ * VM_FREEPOOL_DIRECT is the pool used for pages allocated outside a UMA zone;
+ * VM_FREEPOOL_DEFAULT is the pool used for ordinary zone allocations. Collapsing all
+ * three to a single pool 0 removes the pool distinction entirely, which is appropriate
+ * when there is no NUMA or device-private memory to separate.
+ */
+#define	VM_NFREEPOOL		1
+/*
+ * VM_FREEPOOL_DEFAULT names the pool that ordinary vm_page_alloc() requests draw from.
+ * Every allocation on this port lands here, so the pool's free lists are the only place
+ * free pages are found; the value must be strictly less than VM_NFREEPOOL.
+ */
+#define	VM_FREEPOOL_DEFAULT	0
+/*
+ * VM_FREEPOOL_DIRECT names the pool for pages that will be accessed through the direct
+ * map. It is set to the same index as VM_FREEPOOL_DEFAULT, which is consistent with
+ * UMA_USE_DMAP below: since PHYS_TO_DMAP() is the identity, direct-map pages need no
+ * separate accounting.
+ */
+#define	VM_FREEPOOL_DIRECT	0
+/*
+ * UMA free lists. VM_NFREELIST is the number of free lists and VM_FREELIST_DEFAULT the
+ * one zones allocate from by default. One list means no separation by size class or
+ * node; every allocation is served from the same list.
+ */
+#define	VM_NFREELIST		1
+/*
+ * VM_FREELIST_DEFAULT is the free list index that vm_page_alloc() uses when no specific
+ * list is requested. With VM_NFREELIST equal to 1 it is the only list, so all free
+ * pages, regardless of origin, are interchangeable.
+ */
+#define	VM_FREELIST_DEFAULT	0
+/*
+ * Number of free orders kept by the page allocator: orders 0 through 8, so the largest
+ * power-of-two run that vm_page_alloc and UMA can return is 2^8 = 256 pages, or 1 MiB.
+ * The lists themselves live in sys/vm/vm_page.c.
+ */
+#define	VM_NFREEORDER		9
+/*
+ * VM_NRESERVLEVEL enables the reserved-page levels that keep partially used runs aside
+ * so large contiguous allocations, such as page tables, can be satisfied later. Zero
+ * disables the mechanism completely, which is the right trade-off when the whole kernel
+ * plus its caches must fit in a few hundred KiB of SRAM.
+ */
+#define	VM_NRESERVLEVEL		0
+
+/*
+ * UMA kernel memory (kmem) autotuning. VM_KMEM_SIZE_SCALE multiplies the detected
+ * physical memory to estimate the kmem cache size, so a scale of 1 means the estimate is
+ * simply the amount of RAM. VM_KMEM_SIZE_MIN and VM_KMEM_SIZE_MAX clamp the result to
+ * between 64 KiB and 1 MiB, the right order of magnitude for a microcontroller port.
+ */
+#define	VM_KMEM_SIZE_SCALE	1
+/*
+ * VM_KMEM_SIZE_MIN is the floor for the kmem sub-map, in bytes. vm_kmem_size_autotune()
+ * in sys/uvm/uvm_umac.c will not return less than this, guaranteeing UMA has enough room
+ * for its initial zones even if the heuristic underestimates on a small-memory system.
+ */
+#define	VM_KMEM_SIZE_MIN	(64 * 1024)
+/*
+ * VM_KMEM_SIZE_MAX caps the kmem sub-map at 1 MiB. The autotune code clamps to this
+ * bound, which keeps UMA from reserving a large fraction of SRAM for zone metadata on a
+ * device whose total memory may be only a few hundred kilobytes.
+ */
+#define	VM_KMEM_SIZE_MAX	(1024 * 1024)
+/*
+ * ZERO_REGION_SIZE is a machine-dependent tuning knob consulted by the VM code for the
+ * size of the region used to hold zeroed pages. It is kept at 16 KiB because that region
+ * is carved out of the same limited SRAM the kernel image lives in.
+ */
+#define	ZERO_REGION_SIZE	(16 * 1024)
+/*
+ * Caps the value the kernel derives for maxusers during autotuning. On a microcontroller
+ * the tables scaled by maxusers, such as the process, file and vnode counts, must stay
+ * small, so the autotuner is not allowed to grow it beyond 16.
+ */
+#define	VM_MAX_AUTOTUNE_MAXUSERS	16
+/*
+ * VM_INITIAL_PAGEIN is the initial number of pages the VM page-out path targets per
+ * scan; it is a starting point that the daemon adjusts at run time rather than a hard
+ * limit.
+ */
+#define	VM_INITIAL_PAGEIN	16
+
+/* Use the identity physical map as UMA's direct map. */
+/*
+ * UMA_USE_DMAP makes UMA take its slab pages from the direct map instead of allocating
+ * them out of the general vm_map. That is the only workable choice on this port: with no
+ * MMU there is no way to create a new mapping, so every allocation must already be
+ * reachable through the identity map. The macro is consumed by the UMA code under
+ * sys/mm/. PMAP_HAS_DMAP then declares that a direct map exists, so generic kernel code
+ * may use the conversions below instead of calling into the pmap.
+ */
+#define	UMA_USE_DMAP
+/*
+ * PMAP_HAS_DMAP set to 1 declares that this pmap supplies a working direct map, so
+ * generic code in sys/uvm, the bus_dma layer and device drivers may call PHYS_TO_DMAP()
+ * and DMAP_TO_PHYS() unconditionally. Setting it to 0 would force those paths onto the
+ * slower pmap_map() route, which is unavailable here.
+ */
+#define	PMAP_HAS_DMAP		1
+/*
+ * Because the direct map is the identity map, both conversions are plain casts between
+ * vm_offset_t, the kernel virtual type, and vm_paddr_t, the physical type. The corollary
+ * is that kernel pointers are physical addresses, which is why the kernel window defined
+ * above must not overlap the memory user code is allowed to use.
+ */
+#define	PHYS_TO_DMAP(x)		((vm_offset_t)(x))
+/*
+ * DMAP_TO_PHYS() is the inverse of PHYS_TO_DMAP(), recovering a vm_paddr_t from a
+ * direct-map address. It is likewise a no-op cast here, but it must be defined because
+ * busdma and UMA code call it whenever PMAP_HAS_DMAP is set.
+ */
+#define	DMAP_TO_PHYS(x)		((vm_paddr_t)(x))
+
+/*
+ * SFBUF and SFBUF_MAP are optional machine-dependent feature macros; generic kernel code
+ * guards the corresponding small-buffer paths with #ifdef, and defining them here
+ * compiles those paths in for this port.
+ */
+#define	SFBUF
+/*
+ * SFBUF_MAP turns on direct-map backing for the SFBUF buffers, so no pmap_map() call is
+ * needed to make a buffer reachable. It depends on PMAP_HAS_DMAP being 1 and on the
+ * identity map covering the buffers' physical pages.
+ */
+#define	SFBUF_MAP
+/*
+ * Declares that the pmap cannot provide large pages. Generic code that would otherwise
+ * try to map with superpages falls back to 4 KiB pages only, which is unavoidable
+ * without an MMU.
+ */
+#define	PMAP_HAS_LARGEPAGES	0
+/*
+ * Minidump support is disabled: the port does not track which pages hold interesting
+ * data, so the minidump machinery in sys/kern/subr_minidump.c has nothing to record.
+ * Both the run-time and the startup tracking switches are turned off to avoid the
+ * bookkeeping cost on a port with very little RAM.
+ */
+#define	MINIDUMP_PAGE_TRACKING	0
+/*
+ * MINIDUMP_STARTUP_PAGE_TRACKING is 0, so pages touched while the kernel is coming up
+ * are not recorded for minidump purposes. Skipping startup tracking avoids the cost of a
+ * tracking bitmap over the whole of SRAM during boot, when memory is most contended.
+ */
+#define	MINIDUMP_STARTUP_PAGE_TRACKING 0
+
+/* End of the include guard. */
+#endif

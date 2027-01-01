@@ -1,0 +1,487 @@
+/*
+ * Boot entry point for the combined RP2350 image (boot step 19). Core 0 runs the Pico
+ * SDK runtime, starts core 1 on the CYW43439, and then transfers control to the FreeBSD
+ * 15.2 kernel linked at 0x10100000. Everything below exists to serve that handoff: the
+ * core-1 half of the raw Ethernet bridge implemented in src/rawbridge.c, a set of delay
+ * wrappers that keep core 1 off the Pico SDK alarm pool once core 0 belongs to FreeBSD,
+ * and the final vector-table jump. Note the asymmetry that drives most of the design:
+ * after the handoff core 0 is no longer running SDK code, so nothing core 1 does may
+ * depend on core-0-owned SDK resources.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Combined image boot: Pico SDK core 0 brings up the runtime, launches a raw
+ * CYW43439 Ethernet bridge on core 1 (no lwIP, SSH or mbedTLS), then hands
+ * core 0 over to the FreeBSD 15.2 kernel linked at 0x10100000.  Core 1 and
+ * core 0 exchange raw Ethernet frames through src/rawbridge.c.
+ */
+/*
+ * Fixed-width integer types: uint32_t for the vector-table words, the stack and all the
+ * microsecond timestamps, and uintptr_t for the function-pointer cast that jumps into
+ * the kernel.
+ */
+#include <stdint.h>
+
+/*
+ * Pico SDK runtime: get_absolute_time() for the bounded wait on core 1, and sleep_ms(),
+ * which __wrap_sleep_ms() below replaces.
+ */
+#include "pico/stdlib.h"
+/*
+ * multicore support: multicore_launch_core1_with_stack(), used by main() to start
+ * core1_main() on core 1 with an explicit SRAM stack.
+ */
+#include "pico/multicore.h"
+/*
+ * CYW43 architecture layer: cyw43_arch_init(), cyw43_arch_enable_sta_mode(),
+ * cyw43_arch_wifi_connect_async(), cyw43_arch_poll() and the CYW43_AUTH_WPA2_AES_PSK /
+ * CYW43_AUTH_OPEN modes used by the association state machine.
+ */
+#include "pico/cyw43_arch.h"
+/*
+ * SDK timing: time_us_32() for every timestamp in the state machine and busy_wait_us()
+ * for the non-blocking delays that replace the alarm-pool based sleeps.
+ */
+#include "pico/time.h"
+/*
+ * Platform primitives, in particular __no_inline_not_in_flash_func(), which keeps
+ * core1_flash_park() out of the flash region that becomes unreadable during a flash
+ * operation.
+ */
+#include "pico/platform.h"
+/*
+ * Low-level CYW43 driver interface: the cyw43_state global, cyw43_wifi_link_status(),
+ * the CYW43_LINK_* status codes and CYW43_ITF_STA that wifi_tick() polls.
+ */
+#include "cyw43.h"
+
+/*
+ * The bridge contract shared with core 0: struct rb_shared rb_shared plus
+ * rawbridge_init(), rawbridge_set_ssid(), rawbridge_set_wifi_status(),
+ * rawbridge_set_ready() and rawbridge_poll(), all defined in src/rawbridge.c.
+ */
+#include "rawbridge.h"
+
+/*
+ * Build-time Wi-Fi credentials. Both default to the empty string, which makes
+ * core1_main() skip association entirely and bring the bridge up with no network; the
+ * real values are supplied by the build. The #ifndef guards let a board configuration
+ * override them without editing this file.
+ */
+#ifndef PICO2BSD_WIFI_SSID
+/*
+ * Build-time default for the SSID the core-1 bridge associates with. The build system
+ * may predefine PICO2BSD_WIFI_SSID (for example via a -D flag) so that credentials are
+ * not baked into the source; this fallback supplies an empty string, which the code
+ * treats as "Wi-Fi disabled": core1_main() skips the initial
+ * cyw43_arch_wifi_connect_async() call and wifi_tick() returns immediately when
+ * PICO2BSD_WIFI_SSID[0] is '\0', so the bridge still runs but never joins a network. The
+ * value is passed verbatim to cyw43_arch_wifi_connect_async() and copied into
+ * rb_shared.ssid by rawbridge_set_ssid() in src/rawbridge.c, so it must be a plain
+ * NUL-terminated C string literal.
+ */
+#define PICO2BSD_WIFI_SSID ""
+#endif
+#ifndef PICO2BSD_WIFI_PASS
+/*
+ * Build-time default for the WPA2 pre-shared key matching PICO2BSD_WIFI_SSID, again
+ * overridable by the build system and empty by default. core1_main() uses it only to
+ * choose the authentication mode: a non-empty passphrase selects
+ * CYW43_AUTH_WPA2_AES_PSK, an empty one selects CYW43_AUTH_OPEN. It is handed to
+ * cyw43_arch_wifi_connect_async() by wifi_start_join() and the initial connect attempt;
+ * it is deliberately not published in rb_shared, so core 0 and the FreeBSD kernel never
+ * see the credential.
+ */
+#define PICO2BSD_WIFI_PASS ""
+#endif
+
+/*
+ * Link address of the FreeBSD kernel in flash. On Cortex-M the first word at this
+ * address is the initial main stack pointer and the second word is the reset handler,
+ * which is exactly what main() reads and jumps to at the end of this file.
+ */
+#define FREEBSD_FLASH_BASE 0x10100000u
+/*
+ * Timing budget for the association state machine, all in microseconds and all measured
+ * against time_us_32(): how long core 1 waits for the first association before declaring
+ * itself ready anyway, how long to wait before re-issuing a failed join, and how long a
+ * join that reports CYW43_LINK_JOIN may take before it is considered stuck and
+ * restarted.
+ */
+#define WIFI_INITIAL_WAIT_US 8000000u
+/*
+ * Minimum spacing between successive join attempts, in microseconds. wifi_tick() only
+ * calls wifi_start_join() again once time_us_32() - ws->join_time has reached this
+ * value, which prevents a tight retry storm against the firmware when the access point
+ * reports CYW43_LINK_NONET, CYW43_LINK_FAIL, CYW43_LINK_BADAUTH or CYW43_LINK_DOWN. One
+ * second is long enough for the CYW43439 to finish tearing down a failed association
+ * before a new one is issued.
+ */
+#define WIFI_RETRY_US 1000000u
+/*
+ * Upper bound, in microseconds, on how long a single association attempt may remain in
+ * the intermediate CYW43_LINK_JOIN state before it is considered stuck and restarted.
+ * cyw43_wifi_link_status() reports CYW43_LINK_JOIN as soon as the join request is
+ * accepted, before association actually completes, so without this timeout a half-open
+ * join would never recover; the real success signal is rb_shared.link_up, set by
+ * cyw43_cb_tcpip_set_link_up() in src/rawbridge.c. Ten seconds is compared against the
+ * same ws->join_time stamp used by WIFI_RETRY_US, and the subtraction is done in
+ * uint32_t so it wraps correctly across the 32-bit time_us_32() rollover.
+ */
+#define WIFI_JOIN_TIMEOUT_US 10000000u
+
+/*
+ * Core 1's stack: 2048 words (8 KiB) of 8-byte-aligned storage handed to
+ * multicore_launch_core1_with_stack(). Being zero-initialised data it lands in SRAM
+ * rather than in the flash XIP region, which is what allows core 1 to keep executing
+ * while core 0 erases or programs flash.
+ */
+static uint32_t core1_stack[2048] __attribute__((aligned(8)));
+
+/* Park core 1 in SRAM while core 0 erases/programs flash: XIP is unavailable
+ * during the boot ROM flash_op, so neither core may fetch instructions from
+ * flash until the operation completes. */
+/*
+ * Handshake that parks core 1 while core 0 performs a flash erase or program. Flash is
+ * execute-in-place on this part, so during the boot ROM flash_op neither core may fetch
+ * instructions from flash. Core 1 publishes rb_shared.flash_ack = 1 to say "I am
+ * parked", then spins on a nop loop until core 0 clears rb_shared.flash_req when the
+ * operation finishes, drops the ack and issues sev so a WFE-waiting core 0 wakes
+ * immediately. The dmb barriers order the ack publication against the request poll so
+ * core 0 cannot observe a stale ack, and __no_inline_not_in_flash_func() keeps this
+ * routine's own instructions out of the flash that is about to become unreadable.
+ */
+static void __no_inline_not_in_flash_func(core1_flash_park)(void)
+{
+	rb_shared.flash_ack = 1;
+	__asm volatile("dmb" ::: "memory");
+	while (rb_shared.flash_req != 0)
+		__asm volatile("nop");
+	rb_shared.flash_ack = 0;
+	__asm volatile("dmb\n\tsev" ::: "memory");
+}
+
+/* Core 0 belongs to FreeBSD, so core 1 must not depend on Pico SDK's
+ * core-0-owned default alarm pool/IRQ to implement delays. */
+void
+/*
+ * Replacement for the Pico SDK's sleep_ms(), selected through the linker --wrap
+ * convention: references to sleep_ms() in the SDK are redirected here and __real_ names
+ * refer to the original. The SDK implementation sleeps on the default alarm pool and its
+ * interrupt, which after the handoff belong to the FreeBSD kernel on core 0, so core 1
+ * must busy-wait instead. The ms * 1000u conversion is a 32-bit multiply, so only delays
+ * well below about 4.3e6 ms are meaningful, which is ample for the SDK's internal waits.
+ */
+__wrap_sleep_ms(uint32_t ms)
+{
+	busy_wait_us(ms * 1000u);
+}
+
+/*
+ * Declarations of the original driver routines, the other half of the --wrap convention.
+ * Calls to cyw43_delay_ms() and cyw43_delay_us() inside the Pico SDK's CYW43 driver
+ * reach the wrappers below, and these prototypes let the wrappers call through to the
+ * real implementations while core 0 is still running SDK code.
+ */
+void __real_cyw43_delay_ms(uint32_t ms);
+void __real_cyw43_delay_us(uint32_t us);
+
+void
+/*
+ * Redirection of the CYW43 driver's millisecond delay. Before the handoff
+ * (rb_shared.ready == 0) the SDK wait is still safe and is preferred, since it also
+ * advances cleanly under rp2350sim; once rawbridge_set_ready() has published
+ * rb_shared.ready, core 0 is FreeBSD and only a core-1-local busy wait is safe.
+ */
+__wrap_cyw43_delay_ms(uint32_t ms)
+{
+	/* During bring-up core 0 still owns the default alarm pool, so use the
+	 * SDK wait (which also advances cleanly in rp2350sim).  Once core 0 has
+	 * been handed to FreeBSD only core-1 busy waits are safe. */
+	if (!rb_shared.ready) {
+		__real_cyw43_delay_ms(ms);
+		return;
+	}
+	busy_wait_us(ms * 1000u);
+}
+
+void
+/*
+ * Same redirection for the microsecond variant, with the same rb_shared.ready test
+ * deciding between the SDK alarm-pool wait and a core-1-only busy_wait_us().
+ */
+__wrap_cyw43_delay_us(uint32_t us)
+{
+	if (!rb_shared.ready) {
+		__real_cyw43_delay_us(us);
+		return;
+	}
+	busy_wait_us(us);
+}
+
+/*
+ * State of the association state machine. It is owned entirely by core1_main() and
+ * passed by pointer to wifi_start_join() and wifi_tick(). init_rc holds the result of
+ * cyw43_arch_init(), join_rc the result of the most recent
+ * cyw43_arch_wifi_connect_async(), joining records whether a join request is
+ * outstanding, auth is the security mode derived from the passphrase, and join_time is
+ * the time_us_32() stamp that the retry and timeout budgets are measured from. All
+ * timing fields are 32-bit microseconds, so the elapsed comparisons in wifi_tick()
+ * deliberately rely on unsigned wraparound.
+ */
+struct wifi_state {
+	int	init_rc;
+	int	join_rc;
+	int	joining;
+	uint32_t auth;
+	uint32_t join_time;
+};
+
+/* Keep a join request alive without the SDK's timeout helper, which waits on
+ * the default alarm pool and cannot be used after core 0 enters FreeBSD. */
+static void
+/*
+ * Issues a new association request and records everything the state machine needs to
+ * time it. cyw43_arch_wifi_connect_async() is used rather than the blocking timeout
+ * variant because the latter waits on the default alarm pool, which core 0 owns until
+ * the handoff. joining is set only when the request was accepted (join_rc == 0), and the
+ * timestamp is taken immediately afterwards so the retry budget starts from the request
+ * rather than from the next poll. rawbridge_set_wifi_status() then copies the result
+ * into rb_shared so core 0 can report Wi-Fi state without touching the chip.
+ */
+wifi_start_join(struct wifi_state *ws)
+{
+	ws->join_rc = cyw43_arch_wifi_connect_async(PICO2BSD_WIFI_SSID,
+	    PICO2BSD_WIFI_PASS, ws->auth);
+	ws->joining = (ws->join_rc == 0);
+	ws->join_time = time_us_32();
+	rawbridge_set_wifi_status(ws->init_rc, ws->join_rc);
+}
+
+static void
+/*
+ * Per-iteration driver of the association state machine, called from the core-1 loop
+ * roughly every 200 us. It never blocks: each pass reads the link status once and either
+ * starts a join, restarts a stuck one, or does nothing, so rawbridge_poll() in
+ * src/rawbridge.c keeps draining the shared rings while association is in progress.
+ */
+wifi_tick(struct wifi_state *ws)
+{
+	int status;
+	uint32_t elapsed;
+
+	/*
+	 * Nothing to do if the chip failed to initialise or no SSID was configured at build
+	 * time. The bridge still runs and core 0 is still told the failure code, there is
+	 * simply no network to associate to.
+	 */
+	if (ws->init_rc != 0 || PICO2BSD_WIFI_SSID[0] == '\0')
+		return;
+	/*
+	 * rb_shared.link_up is set by cyw43_cb_tcpip_set_link_up() in src/rawbridge.c, which
+	 * is the only place that knows association really completed;
+	 * cyw43_wifi_link_status() alone reports CYW43_LINK_JOIN too early. Once the link is
+	 * up the outstanding flag is cleared and the state machine stops.
+	 */
+	if (rb_shared.link_up) {
+		ws->joining = 0;
+		return;
+	}
+	/*
+	 * Single status read per pass, shared by both the not-joining and joining branches
+	 * below so the driver is not polled twice per iteration.
+	 */
+	status = cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA);
+	/*
+	 * Unsigned subtraction: elapsed wraps correctly across the 32-bit time_us_32()
+	 * rollover, so no special case is needed for the ~71 minute wrap.
+	 */
+	elapsed = time_us_32() - ws->join_time;
+	/*
+	 * Not joining. Only the terminal failure states trigger a fresh request.
+	 * CYW43_LINK_JOIN here means a request is already in flight or the driver is
+	 * mid-association, so the state machine adopts it and starts the join timeout clock
+	 * instead of issuing a second request that would race the first.
+	 */
+	if (!ws->joining) {
+		if (status == CYW43_LINK_DOWN ||
+		    status == CYW43_LINK_NONET ||
+		    status == CYW43_LINK_FAIL ||
+		    status == CYW43_LINK_BADAUTH)
+			wifi_start_join(ws);
+		else if (status == CYW43_LINK_JOIN) {
+			ws->joining = 1;
+			ws->join_time = time_us_32();
+		}
+		return;
+	}
+	/*
+	 * Joining. Any of the failure states is retried after WIFI_RETRY_US, and a join that
+	 * has been sitting at CYW43_LINK_JOIN for longer than WIFI_JOIN_TIMEOUT_US is
+	 * treated as stuck and re-issued. Both paths go through wifi_start_join(), which
+	 * resets join_time and republishes the status to core 0.
+	 */
+	if (status == CYW43_LINK_NONET ||
+	    status == CYW43_LINK_FAIL ||
+	    status == CYW43_LINK_BADAUTH ||
+	    status == CYW43_LINK_DOWN) {
+		if (elapsed >= WIFI_RETRY_US)
+			wifi_start_join(ws);
+	} else if (status == CYW43_LINK_JOIN &&
+	    elapsed >= WIFI_JOIN_TIMEOUT_US) {
+		wifi_start_join(ws);
+	}
+}
+
+static void
+/*
+ * Entry point for core 1, started by multicore_launch_core1_with_stack() in main(). It
+ * brings up the CYW43439, publishes the bridge state, and then runs the forever loop
+ * that services the shared rings, polls the Wi-Fi driver and keeps the association
+ * alive. After rawbridge_set_ready() nothing here may depend on core 0.
+ */
+core1_main(void)
+{
+	/*
+	 * Zero-initialised so that a failed cyw43_arch_init() leaves joining clear and both
+	 * result codes at 0, which the later status publication and wifi_tick() guards both
+	 * rely on.
+	 */
+	struct wifi_state ws = {0};
+	uint32_t start;
+
+	/*
+	 * cyw43_arch_init() initialises the chip and the driver state. A non-zero result
+	 * skips the whole bring-up block and falls through to the status publication, so
+	 * core 0 still learns the failure code instead of waiting for a bridge that will
+	 * never appear.
+	 */
+	ws.init_rc = cyw43_arch_init();
+	if (ws.init_rc == 0) {
+		/*
+		 * Security mode is derived from the build-time passphrase: WPA2 with AES PSK
+		 * when a passphrase is present, open otherwise. The same value is reused for
+		 * every retry issued by wifi_start_join().
+		 */
+		ws.auth = PICO2BSD_WIFI_PASS[0] != '\0' ?
+		    CYW43_AUTH_WPA2_AES_PSK : CYW43_AUTH_OPEN;
+		cyw43_arch_enable_sta_mode();
+		/*
+		 * rawbridge_init() zeroes rb_shared, stamps RB_MAGIC and records the chip MAC so
+		 * core 0 can locate the bridge; rawbridge_set_ssid() copies the configured SSID
+		 * into the shared block for the same reason.
+		 */
+		rawbridge_init();
+		rawbridge_set_ssid(PICO2BSD_WIFI_SSID);
+		/*
+		 * First association attempt, issued directly rather than through
+		 * wifi_start_join() because join_rc has not been published yet and the initial
+		 * wait loop below only needs the joining flag and the timestamp.
+		 */
+		if (PICO2BSD_WIFI_SSID[0] != '\0' &&
+		    cyw43_arch_wifi_connect_async(PICO2BSD_WIFI_SSID,
+			    PICO2BSD_WIFI_PASS, ws.auth) == 0) {
+			ws.joining = 1;
+			ws.join_time = time_us_32();
+		}
+		/*
+		 * Initial wait window: pump the driver until the link comes up, the join is
+		 * abandoned, or WIFI_INITIAL_WAIT_US expires. cyw43_arch_poll() must be called
+		 * regularly for the driver to make progress at all, and busy_wait_us(200) bounds
+		 * the iteration so wifi_tick() and the bridge see frequent updates instead of
+		 * one long blocking wait.
+		 */
+		start = time_us_32();
+		while (ws.joining && !rb_shared.link_up &&
+		    (uint32_t)(time_us_32() - start) < WIFI_INITIAL_WAIT_US) {
+			cyw43_arch_poll();
+			wifi_tick(&ws);
+			busy_wait_us(200);
+		}
+	}
+	/*
+	 * Publish the final bring-up result, then rb_shared.ready. That flag is what core 0
+	 * polls in main(), and it is also the condition that switches the delay wrappers
+	 * below over to core-1-only busy waits, so the ordering between these two calls
+	 * matters.
+	 */
+	rawbridge_set_wifi_status(ws.init_rc, ws.join_rc);
+	rawbridge_set_ready();
+
+	/*
+	 * Steady state. The flash_req check comes first so a pending flash operation is
+	 * honoured before any further instruction fetch that could fault while flash is
+	 * unavailable. The rest of the loop keeps the RX and TX rings in src/rawbridge.c
+	 * drained, polls the Wi-Fi driver and re-evaluates the association;
+	 * busy_wait_us(200) sets the effective service interval.
+	 */
+	for (;;) {
+		if (rb_shared.flash_req != 0)
+			core1_flash_park();
+		cyw43_arch_poll();
+		rawbridge_poll();
+		wifi_tick(&ws);
+		busy_wait_us(200);
+	}
+}
+
+int
+/*
+ * Core 0 entry point. It starts core 1, waits a bounded time for the bridge to report
+ * ready, then disables interrupts and jumps to the FreeBSD kernel's reset handler. After
+ * the jump this code is gone: the kernel is linked at FREEBSD_FLASH_BASE and owns the
+ * machine, including the alarm pool and interrupts that core 1 was carefully avoiding.
+ */
+main(void)
+{
+	uint32_t start;
+
+	/*
+	 * Launch core 1 with an explicit stack rather than the SDK default, because core 1
+	 * must keep running from SRAM while core 0 erases or programs flash and cannot rely
+	 * on any core-0-owned state.
+	 */
+	multicore_launch_core1_with_stack(core1_main, core1_stack,
+	    sizeof(core1_stack));
+
+	/*
+	 * Bounded wait for core 1: rb_shared.ready is set by rawbridge_set_ready() once
+	 * bridge and Wi-Fi bring-up have finished. The 15 second cap means a wedged core 1
+	 * cannot stop the kernel from booting; core 0 simply proceeds and the bridge stays
+	 * unusable, which is the safer failure mode for a headless image.
+	 */
+	start = to_ms_since_boot(get_absolute_time());
+	while (rb_shared.ready == 0 &&
+	    to_ms_since_boot(get_absolute_time()) - start < 15000)
+		busy_wait_us(2000);
+
+	/*
+	 * cpsid i sets PRIMASK so no interrupt can be taken between here and the kernel's
+	 * own vector-table setup; the memory clobber stops the compiler from moving accesses
+	 * across the barrier.
+	 */
+	__asm volatile("cpsid i" ::: "memory");
+	/*
+	 * Cortex-M vector table at the kernel link address: word 0 is the initial stack
+	 * pointer and word 1 is the reset handler. Only the reset vector is consumed here,
+	 * since the kernel's own startup code re-establishes the stack and installs the rest
+	 * of the vectors.
+	 */
+	volatile uint32_t *vec = (volatile uint32_t *)FREEBSD_FLASH_BASE;
+	uint32_t reset = vec[1];
+	/*
+	 * dmb completes the reads of the vector table and isb discards any speculatively
+	 * fetched instructions, so the first kernel instruction is fetched from the new
+	 * target rather than from stale prefetch.
+	 */
+	__asm volatile("dmb\n\tisb" ::: "memory");
+	/*
+	 * Tail call into the kernel; the cast through uintptr_t avoids a function-pointer
+	 * type mismatch. Control never returns in normal operation, so the loop below is
+	 * only reachable if the kernel somehow returns from its reset handler.
+	 */
+	((void (*)(void))(uintptr_t)reset)();
+	for (;;)
+		;
+}

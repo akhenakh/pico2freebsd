@@ -1,0 +1,108 @@
+/*
+ * Public interface of the shared RP2350 shell command engine. The same engine backs two
+ * very different front ends: the in-kernel SSH-2 daemon, which feeds commands from a
+ * network session, and the interactive shell attached to /dev/console, which feeds them
+ * from a serial terminal. Because both front ends need the same command parsing,
+ * dispatch and output accumulation, the engine lives in one place and this header
+ * exposes only the context structure and the single entry point rp_shell_exec().
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Shared FreeBSD/RP2350 shell command engine used by both the kernel SSH-2
+ * daemon and the interactive /dev/console shell.
+ */
+/*
+ * Include guard. The macro name _RP2350_SHELL_H_ is namespaced to the RP2350 port so it
+ * cannot collide with a generic shell.h from another subsystem; the guard is required
+ * because both the SSH daemon and the console shell translation units may pull this
+ * header in transitively.
+ */
+#ifndef _RP2350_SHELL_H_
+#define _RP2350_SHELL_H_
+
+/*
+ * Standard definitions header, pulled in for size_t, which is the type of the cap and
+ * *out_len parameters of rp_shell_exec() below. The kernel build supplies this from the
+ * free-standing stddef.h rather than a sys/ header, so the header stays usable from both
+ * kernel and user-space tooling.
+ */
+#include <stddef.h>
+
+/*
+ * Maximum length, in bytes including the terminating NUL, of a single command string
+ * handed to rp_shell_exec(). It also fixes the size of the ctx->one scratch buffer, so a
+ * command longer than this cannot be represented in a context and must be rejected or
+ * split by the caller.
+ */
+#define	RP_SHELL_CMD_MAX	256
+/*
+ * Maximum length of a complete input line assembled by a front end before it is passed
+ * to the engine. The console shell accumulates characters typed on /dev/console into a
+ * line of this size; the SSH daemon uses the same bound for a line received over a
+ * channel, which keeps both paths bounded by one constant.
+ */
+#define	RP_SHELL_LINE_MAX	256
+/*
+ * Maximum number of output bytes a caller is expected to be able to hold.
+ * rp_shell_exec() appends to the caller's buffer and never writes past cap, so a buffer
+ * of RP_SHELL_OUT_MAX bytes is the documented safe size for a single command batch.
+ */
+#define	RP_SHELL_OUT_MAX	1024
+
+/*
+ * Per-caller scratch context. The engine is deliberately stateless: every mutable buffer
+ * lives in this structure and is passed in by pointer, so the caller owns both the
+ * storage and its lifetime. That keeps roughly 1.2 KiB of scratch off the small 4 KiB
+ * kernel thread stacks used on this port, and it lets an SSH session and a console
+ * session each hold their own context and run concurrently without any shared state or
+ * locking in the engine.
+ */
+/* Per-caller scratch buffers keep shell state off the small 4 KiB kernel
+ * thread stacks and let SSH and console shells run independently. */
+/*
+ * Aggregate size is RP_SHELL_CMD_MAX + 512 + 128 + 320 = 1216 bytes. Callers typically
+ * place one of these on their own stack frame or in a static/per-session allocation;
+ * nothing here is allocated or freed by the engine, so a context that goes out of scope
+ * simply stops being usable.
+ */
+struct rp_shell_ctx {
+	/*
+	 * Primary command buffer, sized RP_SHELL_CMD_MAX. This is where the command text
+	 * being executed is held while the engine walks it.
+	 */
+	char	one[RP_SHELL_CMD_MAX];
+	/*
+	 * General-purpose 512-byte scratch area used by the command implementations for
+	 * intermediate results that do not need a dedicated buffer.
+	 */
+	char	data[512];
+	/*
+	 * 128-byte path scratch, used when a command needs to build or hold a pathname (for
+	 * example a device or file path) before acting on it.
+	 */
+	char	path[128];
+	/*
+	 * Secondary 320-byte line scratch, sized to hold a formatted interactive line such
+	 * as an echo of typed input or a rendered ifconfig-style report without disturbing
+	 * the primary command buffer in ctx->one.
+	 */
+	char	line2[320];	/* interactive echo/ifconfig line scratch */
+};
+
+/*
+ * The single entry point of the engine. cmd may contain several commands separated by
+ * ';', which are executed in order; all generated output is appended to the caller's out
+ * buffer rather than replacing it, and no write may exceed cap bytes. The resulting
+ * length is reported back through *out_len. The return value is the status of the last
+ * command that failed, or 0 when every command in the batch succeeded, so a caller can
+ * distinguish a clean batch from one where any stage failed without inspecting the
+ * accumulated text.
+ */
+/* Execute one or more ';'-separated commands, appending output to out.
+ * Returns the status of the last failing command (0 if all succeeded). */
+int	rp_shell_exec(struct rp_shell_ctx *ctx, const char *cmd, char *out,
+	    size_t cap, size_t *out_len);
+
+/* End of the include guard. */
+#endif /* _RP2350_SHELL_H_ */

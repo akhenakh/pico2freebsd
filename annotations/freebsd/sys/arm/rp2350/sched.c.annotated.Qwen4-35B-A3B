@@ -1,0 +1,1502 @@
+/*
+ * Machine-dependent scheduler and timebase layer for the RP2350 Cortex-M33 port. It
+ * supplies the 1 MHz TIMER0 timebase (rp2350_usec), the SysTick/PendSV tick plumbing,
+ * the DPCPU/pcpu bootstrap, the ULE context-switch hooks cpu_switch()/cpu_throw(), the
+ * cooperative cpu_idle() polling loop, the spinlock_enter()/spinlock_exit() critical
+ * sections and the kthread_add()/kproc_kthread_add() implementation. Locking,
+ * sleepqueues, turnstiles, callouts and the ULE scheduler itself come from the imported
+ * FreeBSD sources; this file only provides the hardware-facing glue those sources call
+ * into.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * RP2350 (Cortex-M33) machine/scheduler glue for the FreeBSD kernel:
+ * timebase, per-cpu/DPCPU bootstrap, context switch, cooperative idle
+ * polling of callouts, and the kthread creation API.  The locking,
+ * sleepqueue, turnstile, callout and ULE scheduler code lives in the
+ * imported FreeBSD sources.
+ */
+/*
+ * Basic kernel parameters and macros (MAXCPU, howmany, roundup) used by the
+ * thread/process pool sizing and the DPCPU size check.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel prototypes: printf, panic, bcopy, tsleep, curthread, plus the DELAY() and
+ * binuptime() declarations implemented below.
+ */
+#include <sys/systm.h>
+/*
+ * va_list and the variadic argument macros used to format thread names in kthread_add()
+ * and kproc_kthread_add().
+ */
+#include <sys/stdarg.h>
+/* Device and bus type declarations pulled in by the imported kernel headers. */
+#include <sys/bus.h>
+/*
+ * struct callout, callout_init() and callout_process(): the per-thread td_slpcallout and
+ * the timer pump in rp2350_poll_time().
+ */
+#include <sys/callout.h>
+/*
+ * struct cpuset, cpuset_ref()/cpuset_rel() and the CPU_SET/CPU_ISSET macros used by
+ * rp_cpuset0 and the cpuset stubs.
+ */
+#include <sys/cpuset.h>
+/* domainset_roundrobin, assigned to td_domain.dr_policy for thread0 and every kthread. */
+#include <sys/domainset.h>
+/* Event handler list declarations referenced by the imported kernel sources. */
+#include <sys/eventhandler.h>
+/* kdb_backtrace()/kdb_reenter() prototypes, stubbed as no-ops further down this file. */
+#include <sys/kdb.h>
+/*
+ * Kernel boot globals and support routines (ticks, hz, cold) that the imported sources
+ * expect from machine-dependent code.
+ */
+#include <sys/kernel.h>
+/* kthread_add() and kproc_kthread_add() prototypes implemented at the end of this file. */
+#include <sys/kthread.h>
+/*
+ * struct lock and struct lock_class, needed for the lock_class_lockmgr object defined
+ * below.
+ */
+#include <sys/lock.h>
+/*
+ * malloc()/free() and the M_* memory types used by the allocation paths in the imported
+ * code.
+ */
+#include <sys/malloc.h>
+/*
+ * struct mtx, mtx_init() and the thread_lock()/thread_unlock() wrappers used by the fork
+ * and self-test paths.
+ */
+#include <sys/mutex.h>
+/*
+ * struct pcpu, the pcpup pointer, DPCPU_START/DPCPU_BYTES and the pc_dynamic field that
+ * rp2350_pcpu_bootstrap() fills in.
+ */
+#include <sys/pcpu.h>
+/*
+ * struct thread, struct proc, thread0/proc0, TDF_INMEM, TDP_KTHREAD and the TD_* state
+ * and priority macros used throughout.
+ */
+#include <sys/proc.h>
+/* enum random_entropy_source, the argument type of the random_harvest_queue_() stub. */
+#include <sys/random.h>
+/* Device and character-driver declarations pulled in by the imported kernel headers. */
+#include <sys/conf.h>
+/*
+ * struct pstats and the resource-limit globals backing rp_pstats[] in
+ * kproc_kthread_add().
+ */
+#include <sys/resourcevar.h>
+/*
+ * ULE entry points sched_add(), sched_clock(), sched_runnable(), sched_fork_thread() and
+ * the SRQ_* wake-up classes.
+ */
+#include <sys/sched.h>
+/* Signal and AST declarations; the AST entry points are stubbed as no-ops below. */
+#include <sys/signalvar.h>
+/* MAXCPU and struct cpu_group, used by the dpcpu_off[] array and smp_topo(). */
+#include <sys/smp.h>
+/*
+ * struct sx, sx_init() and sx_xlock()/sx_xunlock() exercised by the scheduler self-test
+ * threads.
+ */
+#include <sys/sx.h>
+/* sysctl OID types referenced by the imported kernel sources. */
+#include <sys/sysctl.h>
+/*
+ * struct timeval, struct bintime and the SBT_* scaled-binary-time macros used for
+ * tick_sbt and sbt_tickthreshold.
+ */
+#include <sys/time.h>
+/*
+ * turnstile_alloc(), used to give each new kthread its own turnstile for blocking on
+ * locks.
+ */
+#include <sys/turnstile.h>
+/* Kernel-build configuration markers used by the imported sources. */
+#include <sys/unistd.h>
+/* Virtual memory statistics counters referenced by the imported kernel sources. */
+#include <sys/vmmeter.h>
+/* vm_offset_t, the type of thread->td_kstack. */
+#include <vm/vm.h>
+/* PAGE_SIZE, used to convert the fixed 4 KiB kernel stack into td_kstack_pages. */
+#include <vm/vm_page.h>
+
+/*
+ * Per-CPU definition of hardclocktime, the per-cpu timestamp variable the imported
+ * hardclock/statclock code expects. On this uniprocessor port there is a single
+ * instance, and rp2350_pcpu_bootstrap() relocates the whole DPCPU area into writable
+ * RAM.
+ */
+DPCPU_DEFINE(sbintime_t, hardclocktime);
+/*
+ * Kernel globals that the imported FreeBSD sources reference but that are normally
+ * supplied by machine-dependent code: hc_source_mask (hardclock source mask), devmtx
+ * (the legacy device mutex), dpcpu_off[] (per-cpu DPCPU offsets indexed by cpuid) and
+ * cpuid_to_pcpu[] (the pcpu lookup table, sized for the single CPU).
+ */
+u_int hc_source_mask;
+struct mtx devmtx;
+uintptr_t dpcpu_off[MAXCPU];
+struct pcpu *cpuid_to_pcpu[1];
+
+/*
+ * Empty implementation of the random(9) entropy harvest hook. The imported random code
+ * calls it when a source contributes entropy; with no entropy source wired into this
+ * port the contribution is simply discarded.
+ */
+void
+random_harvest_queue_(const void *entropy __unused, u_int size __unused,
+    enum random_entropy_source origin __unused)
+{
+}
+
+/*
+ * Deterministic fallback RNG for random(). The seed is fixed and the generator is a
+ * linear congruential sequence, so it is only suitable for non-security uses such as
+ * debug output and ISN-style values; the SSH host key path in
+ * freebsd/sys/arm/rp2350/sshd.c deliberately uses the RP2350 TRNG instead.
+ */
+static u_long rp_random_state = 0x12345678;
+u_long
+/*
+ * Advances the LCG state and returns the low 31 bits. Called by imported code that needs
+ * a pseudo-random u_long without going through the full random(9) framework.
+ */
+random(void)
+{
+	rp_random_state = rp_random_state * 1103515245 + 12345;
+	return ((rp_random_state >> 1) & 0x7fffffff);
+}
+
+/*
+ * Base address of the RP2350 TIMER0 block. Its free-running 64-bit counter advances at 1
+ * MHz (one microsecond per tick) and is the only timebase in this port.
+ */
+/* ---- timebase: RP2350 TIMER0 runs at 1 MHz ---- */
+/*
+ * Base address of the RP2350 TIMER0 block, a free-running 64-bit counter clocked at 1
+ * MHz from clk_sys. All timekeeping in this file reads through this pointer:
+ * rp2350_usec() returns the raw microsecond count, which DELAY(), binuptime() and
+ * rp2350_cpu_ticks() then convert. The counter is not reset by the kernel, so it is a
+ * monotonic uptime source from power-on.
+ */
+#define	RP2350_TIMER0	((volatile uint32_t *)0x400b0000)
+
+/*
+ * Reads the 64-bit TIMER0 counter. TIMEHR is sampled before and after TIMELR (reading
+ * TIMELR latches the high half); if the two high-half reads disagree the counter rolled
+ * over mid-read and the pair is re-read. The returned value is microseconds since reset
+ * and underpins DELAY(), binuptime(), the software tick fallback and the cpu_ticks
+ * accessor.
+ */
+static inline uint64_t
+rp2350_usec(void)
+{
+	uint32_t lo, hi, hi2;
+
+	do {
+		lo = RP2350_TIMER0[0x0c / 4];	/* TIMELR latches high */
+		hi = RP2350_TIMER0[0x08 / 4];	/* TIMEHR */
+		hi2 = RP2350_TIMER0[0x08 / 4];
+	} while (hi != hi2);
+	return (((uint64_t)hi << 32) | lo);
+}
+
+/*
+ * Kernel time and limit globals expected by the imported sources: ticks (advanced by
+ * rp2350_poll_time()), stathz, hz (100 Hz, also the SysTick reload rate), the
+ * maxproc/maxfiles limits, cold (non-zero until boot completes), tc_precexp, tick_sbt
+ * and sbt_tickthreshold in scaled binary time, rtc_generation and scheduler_stopped.
+ * rp_last_tick_us and rp_next_callout are the private state for the software tick
+ * fallback.
+ */
+volatile int ticks;
+int stathz;
+int hz = 100;
+int maxproc = 16;
+int maxfiles = 32;
+int cold = 1;
+int tc_precexp;
+sbintime_t tick_sbt = SBT_1S / 100;
+sbintime_t sbt_tickthreshold = SBT_1S * 1000;
+volatile int rtc_generation = 1;
+bool scheduler_stopped;
+static uint64_t rp_last_tick_us;
+static uint64_t rp_next_callout;
+
+/*
+ * Busy-wait delay in microseconds. It spins on the 1 MHz timer rather than on a tick
+ * counter, so it is accurate before SysTick is enabled and safe from any context
+ * including handler mode. Callers include cpu_idle(), the DHCP/DNS/NTP polling loops in
+ * freebsd/sys/arm/rp2350/dhcp.c, freebsd/sys/arm/rp2350/dns.c and
+ * freebsd/sys/arm/rp2350/ethernet.c, and the SSH transport in
+ * freebsd/sys/arm/rp2350/sshd.c.
+ */
+void
+DELAY(int usec)
+{
+	uint64_t end = rp2350_usec() + (uint64_t)usec;
+
+	while (rp2350_usec() < end)
+		;
+}
+
+/*
+ * Converts the raw microsecond counter into the kernel binary time representation:
+ * bt->sec holds whole seconds and bt->frac the sub-second remainder scaled by 2^32. This
+ * is the port's only time source; freebsd/sys/arm/rp2350/net_stubs.c derives
+ * microtime(), nanotime() and the getbintime() family from it, and
+ * freebsd/sys/arm/rp2350/sshd.c uses it for socket timeouts. Note that the fraction is
+ * built from the microsecond remainder and then shifted into the upper half of the
+ * 64-bit field, so the low 32 bits of bt->frac are always zero and the resolution is one
+ * microsecond.
+ */
+void
+binuptime(struct bintime *bt)
+{
+	uint64_t us = rp2350_usec();
+
+	bt->sec = us / 1000000;
+	{
+		uint64_t frac32 = (((uint64_t)(us % 1000000)) << 32) /
+		    1000000;
+		bt->frac = frac32 << 32;
+	}
+}
+
+/*
+ * High-resolution tick accessor installed through the cpu_ticks function pointer below.
+ * Imported code that wants a monotonic value finer than the 100 Hz tick calls through
+ * cpu_ticks rather than reading a hardware register directly; here it simply returns
+ * microseconds from rp2350_usec().
+ */
+uint64_t
+rp2350_cpu_ticks(void)
+{
+	return (rp2350_usec());
+}
+
+cpu_tick_f *cpu_ticks = rp2350_cpu_ticks;
+
+/*
+ * Hook the imported callout code calls when a new callout is armed on a CPU. With one
+ * CPU and no per-CPU callout wheel to nudge, there is nothing to do; timers are instead
+ * drained by callout_process() in rp2350_poll_time().
+ */
+void
+cpu_new_callout(int cpu __unused, sbintime_t bt __unused, sbintime_t opt __unused)
+{
+}
+
+/*
+ * Returns 1 to tell the idle loop that it should keep polling rather than waiting for an
+ * interrupt-driven wakeup. This port has no WFI-based idle, so the idle thread always
+ * stays in the cooperative loop in cpu_idle().
+ */
+int
+cpu_idle_wakeup(int cpu __unused)
+{
+	return (1);
+}
+
+/*
+ * Function pointer to the network poll routine. freebsd/sys/arm/rp2350/net.c installs
+ * rp_netisr_drain and freebsd/sys/arm/rp2350/ethernet.c installs rp_eth_poll; cpu_idle()
+ * calls it so deferred RX and netisr work still runs while the system is otherwise idle.
+ */
+void (*rp2350_net_poll)(void);
+
+/*
+ * Tick and preemption statistics shared with the assembly vectors in
+ * freebsd/sys/arm/rp2350/context.S and read by the scheduler self-test and the kernel
+ * shell. rp2350_systick_ticks is incremented by the SysTick handler and
+ * rp2350_pendsv_count by the PendSV handler; the hardclock, statclock and softclock
+ * counters are advanced by rp2350_poll_time() as ticks are consumed. rp2350_preempts and
+ * rp2350_preempt_pending record deferred preemption attempts, and rp2350_systick_enabled
+ * records whether hardware tick counting is active.
+ */
+/* Hardware timer: SysTick at hz (100 Hz) increments these from the
+ * exception handler; PendSV is pended as a deferred reschedule hook.  Work
+ * is still consumed at cooperative scheduler/callout polling points. */
+volatile uint32_t rp2350_systick_ticks;
+volatile uint32_t rp2350_pendsv_count;
+volatile uint32_t rp2350_statclock_ticks;
+volatile uint32_t rp2350_hardclock_ticks;
+volatile uint32_t rp2350_softclock_runs;
+volatile uint32_t rp2350_preempts;
+volatile uint32_t rp2350_preempt_pending;
+static uint32_t rp_last_systick_ticks;
+static int rp2350_systick_enabled;
+
+/*
+ * SysTick exception handler. It only counts the tick and pends PendSV by setting ICSR
+ * bit 28 at 0xe000ed04; the actual accounting happens later in rp2350_poll_time() at a
+ * cooperative point, which keeps the handler trivial and avoids touching scheduler state
+ * from interrupt context.
+ */
+void
+rp2350_systick_isr(void)
+{
+	rp2350_systick_ticks++;
+	/* Pend PendSV for the deferred reschedule hook. */
+	*(volatile uint32_t *)0xe000ed04 = (1u << 28);
+}
+
+/*
+ * PendSV handler hook for userland preemption. It counts the exception and then refuses
+ * to preempt unless the interrupted context is a real user process (not thread0/proc0
+ * and not a kernel thread), the saved context indicates Thread mode, and the saved PSP
+ * in hw[6] lies inside the 0x20078000-0x2007a000 user stack window. Only when all of
+ * those hold does it count a preemption and call kern_yield(PRI_USER) to let ULE pick
+ * another runnable thread; handler-mode and kernel contexts are left untouched.
+ */
+void
+rp2350_pendsv_preempt(uint32_t *saved, uint32_t *psp_hw)
+{
+	uint32_t *hw;
+
+	rp2350_pendsv_count++;
+	/* Only preempt Thread mode running on PSP (unprivileged userland).
+	 * Handler-mode and kernel Thread-mode contexts are left alone. */
+	if (curthread == NULL || curthread->td_proc == NULL ||
+	    curthread->td_proc == &proc0 || curthread->td_proc->p_pid == 0)
+		return;
+	if ((saved[8] & 4u) == 0)
+		return;
+	hw = psp_hw;
+	if (hw == NULL || hw[6] < 0x20078000u || hw[6] >= 0x2007a000u)
+		return;
+	rp2350_preempts++;
+	kern_yield(PRI_USER);
+}
+
+/*
+ * Programs the ARM SysTick timer: clears CTRL, loads the reload value for hz ticks per
+ * second derived from the 150 MHz clk_sys, clears the current value, then enables the
+ * counter with the TICKINT and processor-clock-source bits (CTRL = 7). Setting
+ * rp2350_systick_enabled switches rp2350_poll_time() from the software microsecond
+ * fallback to hardware tick counting.
+ */
+static void
+rp2350_systick_init(void)
+{
+	volatile uint32_t *csr = (volatile uint32_t *)0xe000e010;
+	volatile uint32_t *rvr = (volatile uint32_t *)0xe000e014;
+	volatile uint32_t *cvr = (volatile uint32_t *)0xe000e018;
+
+	*csr = 0;
+	/* RP2350 clk_sys is 150 MHz by default; 100 Hz tick. */
+	*rvr = (150000000u / (uint32_t)hz) - 1u;
+	*cvr = 0;
+	*csr = 7;	/* ENABLE | TICKINT | CLKSOURCE */
+	rp2350_systick_enabled = 1;
+}
+
+/*
+ * The single place where kernel time is advanced. It first services console and USB CDC
+ * input, then consumes pending ticks: with SysTick enabled it drains the difference in
+ * rp2350_systick_ticks into ticks, rp2350_hardclock_ticks and rp2350_statclock_ticks and
+ * feeds sched_clock(); without SysTick it derives the same tick count from elapsed
+ * microseconds. It finally runs callout_process(sbinuptime()) so timers fire even when
+ * no thread is scheduled. cpu_idle() and the syscall boundary in rp2350_preempt_point()
+ * both funnel through here.
+ */
+static void
+rp2350_poll_time(void)
+{
+	extern void rp_console_poll(void);
+	rp_console_poll();
+	if (rp2350_systick_enabled) {
+		uint32_t st = rp2350_systick_ticks;
+		int n = (int)(st - rp_last_systick_ticks);
+
+		if (n > 0) {
+			rp_last_systick_ticks = st;
+			ticks += n;
+			rp2350_hardclock_ticks += (uint32_t)n;
+			rp2350_statclock_ticks += (uint32_t)n;
+			if (curthread != NULL && curthread->td_proc != NULL)
+				sched_clock(curthread, n);
+		}
+	} else {
+		uint64_t us = rp2350_usec();
+
+		if (us - rp_last_tick_us >= (uint64_t)(1000000 / hz)) {
+			int n = (int)((us - rp_last_tick_us) /
+			    (1000000 / hz));
+			rp_last_tick_us += (uint64_t)n * (1000000 / hz);
+			ticks += n;
+			if (curthread != NULL && curthread->td_proc != NULL)
+				sched_clock(curthread, n);
+		}
+	}
+	if (curthread != NULL && !TD_IS_IDLETHREAD(curthread)) {
+		if (rp2350_systick_enabled && rp2350_hardclock_ticks != 0)
+			rp2350_softclock_runs++;
+	}
+	callout_process(sbinuptime());
+}
+
+/* Syscall-boundary preemption point: advance the hardware clock and let ULE
+ * choose another runnable thread when a tick elapsed since the last poll. */
+/*
+ * Preemption point called at the syscall boundary from rp_svc_dispatch() in
+ * freebsd/sys/arm/rp2350/vfs.c. It advances the clock and, if a tick elapsed and another
+ * thread is runnable, only raises rp2350_preempt_pending instead of switching directly:
+ * switching from SVC Handler mode into a saved Thread-mode kernel stack is not safe, so
+ * the real context switch is deferred to a cooperative safe point.
+ */
+void
+rp2350_preempt_point(void)
+{
+	uint32_t before = rp2350_hardclock_ticks;
+
+	rp2350_poll_time();
+	/* Syscall boundary is a safe point to account pending ticks.  A direct
+	 * yield here would switch from SVC Handler mode into saved Thread-mode
+	 * kernel stacks; keep the actual switch to cooperative safe points. */
+	if (curthread != NULL && !TD_IS_IDLETHREAD(curthread) &&
+	    rp2350_hardclock_ticks != before && sched_runnable() > 0)
+		rp2350_preempt_pending = 1;
+}
+
+/*
+ * RAM copy of the link-time DPCPU image. The imported callout and scheduler code reaches
+ * per-cpu data through DPCPU_GET, which adds pcpup->pc_dynamic to the link-time address;
+ * because that image must be writable at run time, rp2350_pcpu_bootstrap() copies it
+ * here and points pc_dynamic at the delta between the two addresses.
+ */
+/* Offsets chosen by the compiler for the two entries in set_pcpu that
+ * the imported callout code needs.  Copy the link-time image into RAM. */
+static uint8_t rp_dpcpu_area[4096] __attribute__((aligned(16)));
+
+/*
+ * Establishes the single pcpu structure. It copies the DPCPU image into rp_dpcpu_area
+ * (panicking if the link-time image does not fit), sets pc_dynamic so DPCPU_GET resolves
+ * to the RAM copy, fills in the CPU identity fields (pc_cpuid, pc_domain,
+ * pc_zpcpu_offset), marks thread0 as the current thread and initialises the run queue
+ * head so it points at itself. Called once from rp2350_sched_early_init() before any
+ * SYSINIT runs.
+ */
+static void
+rp2350_pcpu_bootstrap(void)
+{
+	uintptr_t start = DPCPU_START;
+	uintptr_t bytes = DPCPU_BYTES;
+
+	if (bytes > sizeof(rp_dpcpu_area))
+		panic("DPCPU area too large: %lu", (u_long)bytes);
+	bzero(rp_dpcpu_area, sizeof(rp_dpcpu_area));
+	bcopy((const void *)start, rp_dpcpu_area, bytes);
+	pcpup->pc_dynamic = (uintptr_t)rp_dpcpu_area - start;
+	dpcpu_off[0] = pcpup->pc_dynamic;
+	pcpup->pc_cpuid = 0;
+	pcpup->pc_domain = 0;
+	pcpup->pc_zpcpu_offset = 0;
+	pcpup->pc_curthread = &thread0;
+	pcpup->pc_rm_queue.rmq_next = &pcpup->pc_rm_queue;
+	pcpup->pc_rm_queue.rmq_prev = &pcpup->pc_rm_queue;
+}
+
+/* ---- CPU hooks required by the imported scheduler/locks ---- */
+/*
+ * Machine context saved per thread: sp is the kernel-mode stack pointer restored by
+ * rp2350_switch(), and psp is the process stack pointer used in Thread mode. The address
+ * is stored in thread->td_pcb, which the imported code treats as an opaque struct pcb.
+ */
+struct rp_pcb {
+	uint32_t *sp;
+	uint32_t psp;
+};
+extern void rp_mpu_switch_thread(struct thread *td);
+/*
+ * Direct PSP register access. Cortex-M33 keeps a separate process stack pointer for
+ * Thread mode; cpu_switch() saves the outgoing PSP into the old thread's rp_pcb and
+ * loads the incoming thread's before switching, so a kernel thread switch carries the
+ * userland stack with it.
+ */
+static inline uint32_t
+rp_get_psp(void)
+{
+	uint32_t v;
+	__asm __volatile("mrs %0, psp" : "=r" (v));
+	return (v);
+}
+static inline void
+rp_set_psp(uint32_t v)
+{
+	__asm __volatile("msr psp, %0" : : "r" (v) : "memory");
+}
+
+/*
+ * The only cpuset in the system: CPU 0, with a reference count of 1 so cpuset_ref() on
+ * it is harmless. thread0 and every kthread created here are bound to it.
+ */
+static struct cpuset rp_cpuset0;
+
+/*
+ * Forward declarations for the kthread trampoline defined below and for the assembly
+ * context-switch routines rp2350_switch() and rp2350_throw() implemented in
+ * freebsd/sys/arm/rp2350/context.S.
+ */
+static void rp2350_kthread_entry(void) __attribute__((noreturn));
+static void rp2350_switch(uint32_t **oldsp, uint32_t *newsp);
+static void rp2350_throw(uint32_t *newsp) __dead2;
+
+/*
+ * Static descriptor for one kernel thread: the struct thread itself, the ULE scheduler
+ * state, the machine context, a 4 KiB kernel stack, the entry function and its argument,
+ * and a used flag marking the slot as allocated. Kernel threads are never freed, so the
+ * pool is fixed at compile time; the trailing pad and 32-byte alignment keep the stack
+ * away from the scheduler state.
+ */
+struct rp_kthread {
+	struct thread td;
+	uint64_t td_sched[10];
+	struct rp_pcb pcb;
+	uint8_t stack[4096];
+	uint8_t pad[64];
+	int used;
+	void (*func)(void *);
+	void *arg;
+} __attribute__((aligned(32)));
+
+/*
+ * Size of the kernel thread pool. The Ethernet build reserves one more slot because the
+ * network self-test and sshd threads consume additional entries. This is the hard limit
+ * on how many kthreads the port can create; kthread_add() returns ENOMEM once every slot
+ * is taken.
+ */
+#ifdef RP2350_NET_ETHERNET
+/*
+ * Number of statically allocated kthread slots when the Ethernet bridge is built in.
+ * Each struct rp_kthread embeds a 4 KiB kernel stack, so this constant directly controls
+ * the port's static RAM budget; the extra slot beyond the non-Ethernet value
+ * accommodates the extra networking and SSH threads created from
+ * freebsd/sys/arm/rp2350/net.c, freebsd/sys/arm/rp2350/ethernet.c and
+ * freebsd/sys/arm/rp2350/sshd.c.
+ */
+#define	RP_KTHREAD_MAX	10
+#else
+/*
+ * Number of statically allocated kthread slots in the configuration without the Ethernet
+ * bridge. One fewer slot than the Ethernet build keeps the static footprint down when
+ * the network stack, DHCP client and SSH server threads are not present;
+ * rp_kthread_setup() returns ENOMEM once all slots are marked used.
+ */
+#define	RP_KTHREAD_MAX	9
+#endif
+static struct rp_kthread rp_kthreads[RP_KTHREAD_MAX] __attribute__((aligned(32)));
+/*
+ * Static process pool for kproc_kthread_add(): RP_KPROC_MAX struct proc entries plus
+ * their pstats, with rp_next_proc starting at 1 so pid 0 stays reserved for proc0.
+ * rp_pcb0 is the machine context belonging to thread0 itself.
+ */
+#define	RP_KPROC_MAX	6
+static struct proc rp_procs[RP_KPROC_MAX] __attribute__((aligned(16)));
+static struct pstats rp_pstats[RP_KPROC_MAX];
+static int rp_next_proc = 1;
+static int rp_next_tid = THREAD0_TID + 1;
+static struct rp_pcb rp_pcb0;
+
+/*
+ * Reverse lookup from a struct thread to its owning rp_kthread slot, needed to recover
+ * the stack, entry function and argument. The linear scan is acceptable because the pool
+ * is small and this runs only on the fork and thread-entry paths.
+ */
+static struct rp_kthread *
+rp_kthread_of(struct thread *td)
+{
+	int i;
+
+	for (i = 0; i < RP_KTHREAD_MAX; i++)
+		if (&rp_kthreads[i].td == td)
+			return (&rp_kthreads[i]);
+	return (NULL);
+}
+
+/*
+ * Prepares a stopped child thread so it can resume inside userland on a copied stack. It
+ * locates both rp_kthread slots, validates that the parent's user SP lies inside the
+ * parent kernel stack, copies the live portion of that stack (from the SVC entry SP up
+ * to the stack top) into the child stack at the mirrored offset, then builds a synthetic
+ * switch frame below the copy: eight zeroed callee-saved slots, r4 holding resume_data,
+ * and the return address set to rp2350_fork_resume with the Thumb bit set. It also
+ * clears the child's critical-section nesting, spinlock count and CPU affinity so the
+ * child starts clean, and returns the translated user SP through child_user_sp. Returns
+ * -1 if either slot is unknown or the copy would not fit in the child stack.
+ */
+/*
+ * Prepare a stopped child thread to resume inside userland at a copied stack:
+ * copy the parent's active stack (from the SVC entry user SP to the stack top)
+ * into the child stack, build a synthetic kernel switch context below it and
+ * return the child's translated user SP.
+ */
+/*
+ * Fork helper used by the RP2350 fork path in freebsd/sys/arm/rp2350/vfs.c to build a
+ * resumable kernel context for a newly created child thread. It locates the child's and
+ * parent's static rp_kthread records via rp_kthread_of(), copies the parent's live stack
+ * image (from the SVC-entry user SP up to the top of the parent's 4 KiB stack) into the
+ * child's stack at the mirrored offset, then synthesises the 9-word hardware exception
+ * frame that rp2350_switch() in freebsd/sys/arm/rp2350/context.S expects to pop: eight
+ * zeroed r4-r11 slots followed by the return address, which is rp2350_fork_resume with
+ * the Thumb bit (bit 0) set so the branch takes the processor into Thumb state. r4 is
+ * preloaded with resume_data because the trampoline reads its argument from that
+ * register. Contract: the caller must have already stopped the child, must pass a
+ * parent_user_sp that lies inside the parent's stack, and must supply the returned
+ * *child_user_sp as the child's PSP; the function returns -1 if either thread is not a
+ * known kthread, if parent_user_sp is out of range, or if the copied image plus the
+ * 64-byte safety margin would not fit the child stack. It also clears the per-thread
+ * critical-section state (td_critnest, md_spinlock_count, md_saved_cspr) and the CPU
+ * affinity fields so the child starts with interrupts enabled and no inherited locks,
+ * and it clears kt->func so rp2350_kthread_entry() does not run a kthread body for a
+ * forked thread.
+ */
+int
+rp_kthread_fork_prepare(struct thread *child, struct thread *parent,
+    uintptr_t parent_user_sp, void *resume_data, uintptr_t *child_user_sp)
+{
+	extern void rp2350_fork_resume(void);
+	struct rp_kthread *ckt, *pkt;
+	uintptr_t ctop, ptop, cusp, used;
+	uint32_t *sp;
+	int i;
+
+	ckt = rp_kthread_of(child);
+	pkt = rp_kthread_of(parent);
+	if (ckt == NULL || pkt == NULL)
+		return (-1);
+	ctop = (uintptr_t)ckt->stack + sizeof(ckt->stack);
+	ptop = (uintptr_t)pkt->stack + sizeof(pkt->stack);
+	if (parent_user_sp < (uintptr_t)pkt->stack || parent_user_sp > ptop)
+		return (-1);
+	used = ptop - parent_user_sp;
+	if (used + 64 > sizeof(ckt->stack))
+		return (-1);
+	cusp = ctop - used;
+	memcpy((void *)cusp, (const void *)parent_user_sp, used);
+	sp = (uint32_t *)(cusp - 36);
+	for (i = 0; i < 8; i++)
+		sp[i] = 0;
+	/* r4 = resume frame pointer (filled in by caller). */
+	sp[0] = (uint32_t)(uintptr_t)resume_data;
+	sp[8] = ((uint32_t)(uintptr_t)rp2350_fork_resume) | 1u;
+	ckt->pcb.sp = sp;
+	ckt->func = NULL;
+	child->td_critnest = 0;
+	child->td_md.md_spinlock_count = 0;
+	child->td_md.md_saved_cspr = 0;
+	child->td_oncpu = 0;
+	child->td_lastcpu = 0;
+	*child_user_sp = cusp;
+	return (0);
+}
+
+/* Prepare a forked unprivileged child: its user stack was already copied by
+ * vfs.c into the child's PSP stack region; only the kernel switch context
+ * is needed here. */
+/*
+ * Variant used when the child's user stack already lives in its own PSP region and was
+ * copied by rp_fork_do() in freebsd/sys/arm/rp2350/vfs.c. Only the kernel switch context
+ * is built here: a frame at the top of the child stack whose return address is
+ * rp2350_fork_resume_psp and whose r4 carries resume_data, followed by the same reset of
+ * critnest, spinlock state and CPU affinity.
+ */
+int
+rp_kthread_fork_prepare_psp(struct thread *child, void *resume_data)
+{
+	extern void rp2350_fork_resume_psp(void);
+	struct rp_kthread *ckt;
+	uint32_t *sp;
+	int i;
+
+	ckt = rp_kthread_of(child);
+	if (ckt == NULL)
+		return (-1);
+	sp = (uint32_t *)(ckt->stack + sizeof(ckt->stack)) - 9;
+	for (i = 0; i < 8; i++)
+		sp[i] = 0;
+	sp[0] = (uint32_t)(uintptr_t)resume_data;
+	sp[8] = ((uint32_t)(uintptr_t)rp2350_fork_resume_psp) | 1u;
+	ckt->pcb.sp = sp;
+	ckt->func = NULL;
+	child->td_critnest = 0;
+	child->td_md.md_spinlock_count = 0;
+	child->td_md.md_saved_cspr = 0;
+	child->td_oncpu = 0;
+	child->td_lastcpu = 0;
+	return (0);
+}
+
+/*
+ * Makes a thread runnable again with the ordinary scheduler enqueue: take the thread
+ * lock, sched_add() with SRQ_BORING (no wake-up priority boost), release. rp_fork_do()
+ * in freebsd/sys/arm/rp2350/vfs.c uses it to put a forked child back on the run queue.
+ */
+void
+rp_kthread_schedule(struct thread *td)
+{
+	thread_lock(td);
+	sched_add(td, SRQ_BORING);
+	thread_unlock(td);
+}
+
+/*
+ * Per-CPU thread allocation hooks required by the imported thread code. Kernel stacks
+ * here are allocated statically from the rp_kthread pool, so there is nothing to
+ * allocate, free, clean or tear down per thread and all four are empty.
+ */
+void
+cpu_thread_alloc(struct thread *td __unused)
+{
+}
+
+/*
+ * cpu_thread_free() is the per-CPU thread teardown hook that the generic thread exit
+ * path in sys/kern/kern_exit.c calls after a thread has been removed from its process.
+ * On this port it is deliberately empty: thread stacks, sleep queues and turnstiles are
+ * statically allocated inside struct rp_kthread and are never returned to a general
+ * allocator, so there is nothing to release per CPU. The hook exists only to satisfy the
+ * linker for the imported scheduler code.
+ */
+void
+cpu_thread_free(struct thread *td __unused)
+{
+}
+
+/*
+ * cpu_thread_clean() is the per-CPU hook the generic code calls when a thread is being
+ * retired on a CPU (for example when a thread migrates away or is being destroyed). It
+ * is a no-op here because there is no per-CPU thread state to clean: pcpup->pc_curthread
+ * is maintained directly by cpu_switch() and rp2350_pcpu_bootstrap(), and no per-CPU
+ * thread cache or TLS block is allocated for kthreads.
+ */
+void
+cpu_thread_clean(struct thread *td __unused)
+{
+}
+
+/*
+ * cpu_thread_exit() is the per-CPU hook invoked when a thread is exiting on its current
+ * CPU. It is empty on this port: the imported thread-exit code has already unlinked the
+ * thread from p->p_threads and dropped its run-queue state, and the static rp_kthread
+ * record is simply marked unused by the caller rather than freed here, so no CPU-local
+ * bookkeeping remains.
+ */
+void
+cpu_thread_exit(struct thread *td __unused)
+{
+}
+
+/*
+ * ULE context switch. It records the lock the switch was made under in the outgoing
+ * thread, saves the current PSP into the old thread's rp_pcb, loads the incoming
+ * thread's PSP, reprograms the MPU regions for the new thread through
+ * rp_mpu_switch_thread() in freebsd/sys/arm/rp2350/vfs.c, publishes the new thread in
+ * rp2350_curthread and pcpup->pc_curthread, and finally calls the assembly
+ * rp2350_switch() in freebsd/sys/arm/rp2350/context.S to swap kernel stacks. The two
+ * assignments after that call execute only when the old thread is later rescheduled,
+ * restoring the current-thread pointers.
+ */
+void
+cpu_switch(struct thread *old, struct thread *new, struct mtx *mtx)
+{
+	struct rp_pcb *op = (struct rp_pcb *)old->td_pcb;
+	struct rp_pcb *np = (struct rp_pcb *)new->td_pcb;
+
+	old->td_lock = mtx;
+	op->psp = rp_get_psp();
+	rp_set_psp(np->psp);
+	rp_mpu_switch_thread(new);
+	rp2350_curthread = new;
+	pcpup->pc_curthread = new;
+	rp2350_switch(&op->sp, np->sp);
+	rp2350_curthread = old;
+	pcpup->pc_curthread = old;
+}
+
+/*
+ * Non-returning variant of cpu_switch used when the old thread is being discarded. It
+ * deliberately does not save the outgoing stack pointer; it only loads the new PSP and
+ * stack and jumps to rp2350_throw(), which never returns to the caller.
+ */
+void
+cpu_throw(struct thread *old __unused, struct thread *new)
+{
+	struct rp_pcb *np = (struct rp_pcb *)new->td_pcb;
+
+	rp_set_psp(np->psp);
+	rp_mpu_switch_thread(new);
+	rp2350_curthread = new;
+	pcpup->pc_curthread = new;
+	rp2350_throw(np->sp);
+}
+
+/*
+ * Cooperative uniprocessor idle. Instead of waiting for an interrupt it loops on
+ * rp2350_poll_time() so callouts and timeouts keep firing, drains deferred network work
+ * through rp2350_net_poll, and returns as soon as sched_runnable() reports a runnable
+ * thread. This is what keeps the DHCP, DNS and SSH polling loops alive when nothing else
+ * is running.
+ */
+void
+cpu_idle(int busy __unused)
+{
+	/*
+	 * Cooperative uniprocessor idle: keep polling the 1 MHz timer so
+	 * callouts/timeouts still fire while every thread is asleep.
+	 */
+	for (;;) {
+		rp2350_poll_time();
+		if (sched_runnable() > 0)
+			return;
+		if (rp2350_net_poll != NULL)
+			rp2350_net_poll();
+		DELAY(100);
+	}
+}
+
+/*
+ * Enter a critical section. The first nested entry masks interrupts with CPSID I and
+ * saves the previous PRIMASK in td_md.md_saved_cspr; deeper entries only bump the count,
+ * so nested spinlocks cannot clobber the saved state. This replaces the usual per-CPU
+ * critical-section machinery and is what makes the imported spinlock and lock manager
+ * code safe on a single Cortex-M33.
+ */
+void
+spinlock_enter(void)
+{
+	struct thread *td = curthread;
+	uint32_t primask;
+
+	if (td == NULL)
+		return;
+	if (td->td_md.md_spinlock_count == 0) {
+		__asm __volatile("mrs %0, primask\n\tcpsid i" : "=r" (primask));
+		td->td_md.md_saved_cspr = primask;
+	}
+	td->td_md.md_spinlock_count++;
+}
+
+/*
+ * Leave a critical section: decrement the nesting count and, on the outermost exit,
+ * restore the saved PRIMASK so interrupts are re-enabled exactly as they were before the
+ * first spinlock_enter().
+ */
+void
+spinlock_exit(void)
+{
+	struct thread *td = curthread;
+
+	if (td == NULL)
+		return;
+	td->td_md.md_spinlock_count--;
+	if (td->td_md.md_spinlock_count == 0) {
+		uint32_t primask = (uint32_t)td->td_md.md_saved_cspr;
+		__asm __volatile("msr primask, %0" : : "r" (primask) : "memory");
+	}
+}
+
+/* ---- minimal process/cpuset/signal/kdb support ---- */
+/*
+ * Renders a cpuset as a comma-separated list of CPU numbers for the sysctl and procfs
+ * interfaces. With CPU_SETSIZE limited to this port's single CPU it emits at most one
+ * digit.
+ */
+char *
+cpusetobj_strprint(char *buf, const cpuset_t *set)
+{
+	int i;
+	char *p = buf;
+
+	for (i = 0; i < CPU_SETSIZE; i++) {
+		if (CPU_ISSET(i, set)) {
+			if (p != buf)
+				*p++ = ',';
+			*p++ = (char)('0' + i);
+		}
+	}
+	*p = '\0';
+	return (buf);
+}
+
+/*
+ * Reference-count helper for cpusets. cpuset_rel() below is a no-op because the only
+ * cpuset in the system, rp_cpuset0, is a static object that is never released.
+ */
+struct cpuset *
+cpuset_ref(struct cpuset *cs)
+{
+	if (cs != NULL)
+		cs->cs_ref++;
+	return (cs);
+}
+
+/*
+ * cpuset_rel() is the reference-dropping counterpart of cpuset_ref() above. Upstream it
+ * would decrement cs_ref and free the cpuset when it reaches zero; here the single
+ * static rp_cpuset0 is a permanent, never-freed object shared by every kthread created
+ * in rp_kthread_setup(), so the release is intentionally a no-op and the reference count
+ * is left alone.
+ */
+void
+cpuset_rel(struct cpuset *cs __unused)
+{
+}
+
+/*
+ * cpuset_setithread() would pin a specific lightweight process (thread) to a CPU on an
+ * SMP system. With MAXCPU effectively 1 and no SMP support in this port, it always
+ * reports success without changing anything: the thread stays on CPU 0, which is the
+ * only CPU that exists.
+ */
+int
+cpuset_setithread(lwpid_t id __unused, int cpu __unused)
+{
+	return (0);
+}
+
+typedef struct cpuset *cpuset_t_p;
+
+static struct cpu_group rp_cpu_group;
+
+/*
+ * Returns the static CPU topology: a single group containing CPU 0 at level 1.
+ * smp_topo_find() below only matches CPUs already present in that mask, so any code
+ * walking the topology sees a uniprocessor system.
+ */
+struct cpu_group *
+smp_topo(void)
+{
+	bzero(&rp_cpu_group, sizeof(rp_cpu_group));
+	CPU_ZERO(&rp_cpu_group.cg_mask);
+	CPU_SET(0, &rp_cpu_group.cg_mask);
+	rp_cpu_group.cg_count = 1;
+	rp_cpu_group.cg_first = 0;
+	rp_cpu_group.cg_last = 0;
+	rp_cpu_group.cg_level = 1;
+	return (&rp_cpu_group);
+}
+
+/*
+ * smp_topo_find() answers the question "which topology group does this CPU belong to?"
+ * by testing membership in the mask of the group returned from smp_topo(). Because the
+ * port has exactly one CPU, the only group is the single-entry rp_cpu_group with CPU 0
+ * set, so any other CPU id yields NULL. Callers in the imported scheduler and
+ * CPU-affinity code use this to walk the topology hierarchy; returning NULL for a
+ * non-existent CPU is the documented convention.
+ */
+struct cpu_group *
+smp_topo_find(struct cpu_group *top, int cpu)
+{
+	if (top != NULL && CPU_ISSET(cpu, &top->cg_mask))
+		return (top);
+	return (NULL);
+}
+
+/* pcpu lookup by CPU id. Only CPU 0 exists, so any other id returns NULL. */
+struct pcpu *
+pcpu_find(u_int cpuid)
+{
+	return (cpuid == 0 ? pcpup : NULL);
+}
+
+/*
+ * Async-signal (AST) hooks and the signal-check predicates. The port delivers no
+ * asynchronous signals to kernel threads, so registration is ignored and both
+ * sig_ast_checksusp() and sig_ast_needsigchk() report that no signal work is pending.
+ */
+void
+ast_register(int ast __unused, int ast_flags __unused, int tdp __unused,
+    void (*f)(struct thread *, int) __unused)
+{
+}
+
+/*
+ * ast_sched_locked() is the hook the generic code calls when an asynchronous system trap
+ * (AST) becomes pending or unscheduled for a thread while the scheduler lock is held.
+ * ASTs are the mechanism by which signals, preemption requests and other deferred
+ * per-thread events are delivered at safe points; this port delivers preemption through
+ * PendSV and kern_yield() instead, so the hook is empty and no AST state is tracked in
+ * struct thread.
+ */
+void
+ast_sched_locked(struct thread *td __unused, int tda __unused)
+{
+}
+
+/*
+ * ast_unsched_locked() is the counterpart called when a thread's pending AST is cleared,
+ * again with the scheduler lock held. It is a no-op here for the same reason as
+ * ast_sched_locked(): the imported code compiles against the AST API but this port never
+ * queues ASTs, so there is nothing to unschedule.
+ */
+void
+ast_unsched_locked(struct thread *td __unused, int tda __unused)
+{
+}
+
+/*
+ * sig_ast_checksusp() reports whether a thread has a signal AST pending that requires
+ * the suspend/resume bookkeeping in the signal delivery path. It always returns 0 (no
+ * pending signal AST), which is consistent with the absence of userland signal delivery
+ * in this port; the stub keeps the imported signal code linkable and makes its signal
+ * checks fall through to the normal path.
+ */
+int
+sig_ast_checksusp(struct thread *td __unused)
+{
+	return (0);
+}
+
+/*
+ * sig_ast_needsigchk() tells the generic code whether a signal check is required for the
+ * thread before it returns to user mode. Returning 0 unconditionally disables that
+ * check, matching the fact that no signals are ever queued to threads here; the imported
+ * syscall return path therefore skips the signal-check step entirely.
+ */
+int
+sig_ast_needsigchk(struct thread *td __unused)
+{
+	return (0);
+}
+
+/*
+ * Debugger support stubs: with no DDB backtrace machinery on this port, kdb_backtrace(),
+ * kdb_backtrace_thread() and kdb_reenter() do nothing.
+ */
+void
+kdb_backtrace(void)
+{
+}
+
+/*
+ * kdb_backtrace_thread() would print the call chain of a thread other than the current
+ * one from the kernel debugger. It is empty because this port has no unwinder:
+ * kdb_backtrace() above is likewise a stub, and diagnostics are produced with printf()
+ * and the dmesg ring in freebsd/sys/arm/rp2350/machdep.c instead.
+ */
+void
+kdb_backtrace_thread(struct thread *td __unused)
+{
+}
+
+/*
+ * kdb_reenter() is the hook the kernel debugger uses to re-enter itself from a nested
+ * context (for example from an interrupt that occurs while the debugger is already
+ * active). It is a no-op here since there is no in-kernel debugger; nested diagnostics
+ * simply go through the console output path.
+ */
+void
+kdb_reenter(void)
+{
+}
+
+/*
+ * Rate-limiting helper used by the imported code to throttle repeated messages; it
+ * always reports that the event may proceed.
+ */
+int
+eventratecheck(struct timeval *last __unused, int *cur __unused, int max __unused)
+{
+	return (0);
+}
+
+/*
+ * Thread stash hook required by the imported thread code. Unused here because threads
+ * are statically allocated and never migrated between CPUs.
+ */
+void
+thread_stash(struct thread *td __unused)
+{
+}
+
+/* Lock class object referenced by the imported lock manager for the lockmgr lock type. */
+struct lock_class lock_class_lockmgr;
+
+/* ---- kthread creation ---- */
+/*
+ * Core of the kthread API. It claims the first unused rp_kthread slot (ENOMEM when the
+ * pool is full), defaults the owning process to proc0, then fills in the thread:
+ * identity (tid from a monotonic counter, name, TDF_INMEM, TDP_KTHREAD), priority
+ * (PRI_TIMESHARE at PUSER, running at PVM), state TDS_INACTIVE, critnest 1 so interrupts
+ * stay masked until the thread actually starts, the round-robin domain policy, a
+ * reference on rp_cpuset0, and freshly allocated sleepqueue and turnstile structures
+ * plus the per-thread sleep callout. The kernel stack is the slot's own 4 KiB array and
+ * the initial context is a frame at the top of it whose return address is
+ * rp2350_kthread_entry with the Thumb bit set, so the first rp2350_switch() into the
+ * thread lands in that trampoline. The thread is then linked into p->p_threads, made
+ * runnable through sched_fork_thread() and TD_SET_CAN_RUN under the parent's lock, and
+ * enqueued with sched_add() unless RFSTOPPED was requested.
+ */
+static int
+rp_kthread_setup(void (*func)(void *), void *arg, struct proc *p,
+    struct thread **newtdp, int flags, const char *name)
+{
+	struct rp_kthread *kt = NULL;
+	struct thread *td, *oldtd;
+	int i;
+
+	for (i = 0; i < RP_KTHREAD_MAX; i++) {
+		if (!rp_kthreads[i].used) {
+			kt = &rp_kthreads[i];
+			break;
+		}
+	}
+	if (kt == NULL)
+		return (ENOMEM);
+	if (p == NULL)
+		p = &proc0;
+	bzero(kt, sizeof(*kt));
+	kt->used = 1;
+	kt->func = func;
+	kt->arg = arg;
+	td = &kt->td;
+	td->td_proc = p;
+	td->td_tid = rp_next_tid++;
+	strlcpy(td->td_name, name, sizeof(td->td_name));
+	td->td_flags = TDF_INMEM;
+	td->td_pflags = TDP_KTHREAD;
+	td->td_pri_class = PRI_TIMESHARE;
+	td->td_user_pri = PUSER;
+	td->td_base_user_pri = PUSER;
+	td->td_lend_user_pri = PRI_MAX;
+	td->td_priority = PVM;
+	td->td_base_pri = PVM;
+	td->td_state = TDS_INACTIVE;
+	td->td_critnest = 1;
+	td->td_domain.dr_policy = &domainset_roundrobin;
+	td->td_cpuset = cpuset_ref(&rp_cpuset0);
+	td->td_sleepqueue = sleepq_alloc();
+	td->td_turnstile = turnstile_alloc();
+	LIST_INIT(&td->td_contested);
+	callout_init(&td->td_slpcallout, 1);
+	td->td_kstack = (vm_offset_t)kt->stack;
+	td->td_kstack_pages = sizeof(kt->stack) / PAGE_SIZE;
+	td->td_pcb = (struct pcb *)&kt->pcb;
+	/* Initial kernel context: rp2350_switch pops r4-r11 then pc. */
+	{
+		uint32_t *sp = (uint32_t *)(kt->stack + sizeof(kt->stack)) - 9;
+		for (i = 0; i < 8; i++)
+			sp[i] = 0;
+		sp[8] = ((uint32_t)(uintptr_t)rp2350_kthread_entry) | 1;
+		kt->pcb.sp = sp;
+	}
+	TAILQ_INSERT_TAIL(&p->p_threads, td, td_plist);
+	p->p_numthreads++;
+	if (newtdp != NULL)
+		*newtdp = td;
+
+	oldtd = curthread;
+	thread_lock(oldtd);
+	sched_fork_thread(oldtd, td);
+	TD_SET_CAN_RUN(td);
+	thread_unlock(oldtd);
+	if ((flags & RFSTOPPED) == 0) {
+		thread_lock(td);
+		sched_add(td, SRQ_BORING);
+	}
+	return (0);
+}
+
+/*
+ * Kernel thread creation entry point used throughout this port:
+ * freebsd/sys/arm/rp2350/net.c, freebsd/sys/arm/rp2350/ethernet.c and
+ * freebsd/sys/arm/rp2350/sshd.c all call it from SYSINIT handlers. It formats the thread
+ * name from the printf-style arguments and delegates to rp_kthread_setup(); the pages
+ * argument is ignored because kernel stacks are fixed size.
+ */
+int
+kthread_add(void (*func)(void *), void *arg, struct proc *p,
+    struct thread **newtdp, int flags, int pages __unused, const char *fmt, ...)
+{
+	char name[MAXCOMLEN + 1];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(name, sizeof(name), fmt, ap);
+	va_end(ap);
+	return (rp_kthread_setup(func, arg, p, newtdp, flags, name));
+}
+
+/*
+ * Creates a kernel process plus its first thread. When *procptr is non-NULL the caller
+ * supplied an existing process and only a thread is added. Otherwise a slot from
+ * rp_procs is claimed (ENOMEM when exhausted), zeroed and given a pid from rp_next_proc,
+ * P_MAGIC, PRS_NORMAL, the P_SYSTEM|P_INMEM|P_KPROC flags, its own pstats, an
+ * initialised thread list and the process mutex and slock, before rp_kthread_setup()
+ * attaches the thread to it.
+ */
+int
+kproc_kthread_add(void (*func)(void *), void *arg, struct proc **procptr,
+    struct thread **tdptr, int flags, int pages __unused, const char *procname,
+    const char *fmt, ...)
+{
+	struct proc *p;
+	struct thread *td;
+	char name[MAXCOMLEN + 1];
+	va_list ap;
+
+	if (*procptr != NULL) {
+		va_start(ap, fmt);
+		vsnprintf(name, sizeof(name), fmt, ap);
+		va_end(ap);
+		return (rp_kthread_setup(func, arg, *procptr, tdptr, flags, name));
+	}
+	if (rp_next_proc >= (int)howmany(sizeof(rp_procs), sizeof(rp_procs[0])))
+		return (ENOMEM);
+	p = &rp_procs[rp_next_proc];
+	bzero(p, sizeof(*p));
+	bzero(&rp_pstats[rp_next_proc], sizeof(rp_pstats[0]));
+	p->p_pid = rp_next_proc;
+	p->p_magic = P_MAGIC;
+	p->p_state = PRS_NORMAL;
+	p->p_flag = P_SYSTEM | P_INMEM | P_KPROC;
+	p->p_stats = &rp_pstats[rp_next_proc];
+	TAILQ_INIT(&p->p_threads);
+	mtx_init(&p->p_mtx, "process lock", NULL, MTX_DEF | MTX_DUPOK);
+	mtx_init(&p->p_slock, "process slock", NULL, MTX_SPIN);
+	rp_next_proc++;
+	va_start(ap, fmt);
+	vsnprintf(name, sizeof(name), fmt, ap);
+	va_end(ap);
+	*procptr = p;
+	return (rp_kthread_setup(func, arg, p, tdptr, flags, name));
+}
+
+/*
+ * Trampoline every new kernel thread starts in. It drops the critnest 1 and spinlock
+ * state installed by rp_kthread_setup(), re-enables interrupts with CPSIE I, records the
+ * CPU affinity, and then calls the requested entry function with its argument. When that
+ * function returns the thread parks forever in tsleep() rather than falling out of the
+ * scheduler, which is why the self-test and daemon threads in this port end in an
+ * infinite sleep loop.
+ */
+static void
+rp2350_kthread_entry(void)
+{
+	struct thread *td = curthread;
+	struct rp_kthread *kt = rp_kthread_of(td);
+
+	td->td_critnest = 0;
+	td->td_md.md_spinlock_count = 0;
+	td->td_md.md_saved_cspr = 0;
+	__asm __volatile("cpsie i" : : : "memory");
+	td->td_oncpu = 0;
+	td->td_lastcpu = 0;
+	/*
+	 * Both arms of this conditional assign td->td_lock, so the statement leaves the lock
+	 * pointer unchanged; the thread keeps whatever lock cpu_switch() installed for it.
+	 */
+	td->td_lock = (kt != NULL && kt->func != NULL) ? td->td_lock : td->td_lock;
+	if (kt == NULL)
+		panic("kthread entry: unknown thread");
+	kt->func(kt->arg);
+	for (;;)
+		tsleep(&kt->used, PNOLOCK, "done", 0);
+}
+
+/* ---- early bootstrap before mi_startup ---- */
+extern char __vector_table[];
+
+/*
+ * Early bootstrap called before mi_startup(). It takes over from the Pico SDK stage:
+ * disables SysTick, masks every NVIC enable and pending register so no stale Pico alarm
+ * or SysTick interrupt fires, installs the FreeBSD vector table through VTOR at
+ * 0xe000ed08, enables the USB CDC interrupt, and lowers the SVC and PendSV priorities so
+ * SysTick can preempt a parked syscall. It then builds the single pcpu (pcpup,
+ * cpuid_to_pcpu[0] and rp2350_pcpu_bootstrap()), the root cpuset, proc0 and thread0 with
+ * the same priority and flag layout rp_kthread_setup() uses for kthreads, publishes
+ * thread0 as the current thread, and finally initialises the mutex subsystem, selects
+ * and initialises the ULE instance and starts SysTick. Everything after this point runs
+ * through the imported FreeBSD scheduler.
+ */
+void
+rp2350_sched_early_init(void)
+{
+	struct thread *td = &thread0;
+	struct proc *p = &proc0;
+
+	/* We may be entered from a Pico SDK core-0 stage: take over the
+	 * vector table and make sure no Pico alarm/SysTick/NVIC interrupt is
+	 * left armed. */
+	*(volatile uint32_t *)0xe000e010 = 0;	/* SysTick CTRL */
+	for (int i = 0; i < 8; i++) {
+		*(volatile uint32_t *)(0xe000e180 + 4 * i) = 0xffffffffu;
+		*(volatile uint32_t *)(0xe000e280 + 4 * i) = 0xffffffffu;
+	}
+	*(volatile uint32_t *)0xe000ed08 = (uint32_t)(uintptr_t)__vector_table;
+	{
+		extern void rp_usb_cdc_enable_irq(void);
+		rp_usb_cdc_enable_irq();
+	}
+	/* Let SysTick preempt SVC Handler mode (e.g. while idle is reached from
+	 * a parked syscall); SVC/PendSV use lower configurable priority. */
+	*(volatile uint32_t *)0xe000ed1c =
+	    (*(volatile uint32_t *)0xe000ed1c & 0x00ffffffu) | (0x80u << 24);
+	*(volatile uint32_t *)0xe000ed20 =
+	    (*(volatile uint32_t *)0xe000ed20 & 0x0000ffffu) |
+	    (0x80u << 16) | (0x00u << 24);
+	__asm __volatile("dsb\n\tisb" : : : "memory");
+	pcpup = &__pcpu[0];
+	cpuid_to_pcpu[0] = pcpup;
+	bzero(pcpup, sizeof(*pcpup));
+	rp2350_pcpu_bootstrap();
+
+	bzero(&rp_cpuset0, sizeof(rp_cpuset0));
+	rp_cpuset0.cs_ref = 1;
+	CPU_ZERO(&rp_cpuset0.cs_mask);
+	CPU_SET(0, &rp_cpuset0.cs_mask);
+	rp_cpuset0.cs_domain = &domainset_roundrobin;
+
+	bzero(p, sizeof(*p));
+	p->p_pid = 0;
+	p->p_magic = P_MAGIC;
+	p->p_state = PRS_NORMAL;
+	p->p_flag = P_SYSTEM | P_INMEM | P_KPROC;
+	p->p_numthreads = 1;
+	TAILQ_INIT(&p->p_threads);
+	td->td_proc = p;
+	td->td_tid = THREAD0_TID;
+	strcpy(td->td_name, "thread0");
+	td->td_state = TDS_RUNNING;
+	td->td_pri_class = PRI_TIMESHARE;
+	td->td_user_pri = PUSER;
+	td->td_base_user_pri = PUSER;
+	td->td_lend_user_pri = PRI_MAX;
+	td->td_priority = PVM;
+	td->td_base_pri = PVM;
+	td->td_oncpu = 0;
+	td->td_lastcpu = 0;
+	td->td_flags = TDF_INMEM;
+	td->td_pflags = TDP_KTHREAD;
+	td->td_critnest = 0;
+	td->td_domain.dr_policy = &domainset_roundrobin;
+	td->td_cpuset = &rp_cpuset0;
+	td->td_pcb = (struct pcb *)&rp_pcb0;
+	TAILQ_INSERT_TAIL(&p->p_threads, td, td_plist);
+	rp2350_curthread = td;
+	pcpup->pc_curthread = td;
+
+	/* Set up basic mutex/Giant before any SYSINIT runs. */
+	mutex_init();
+	sched_instance_select();
+	sched_init();
+	rp_last_tick_us = rp2350_usec();
+	rp2350_systick_init();
+	printf("rp2350: ULE scheduler and locks initialized\n");
+}
+
+/*
+ * State for the boot-time locking and sleepqueue self-test: a stage counter used as a
+ * sleep channel, a shared counter guarded by rp_sched_mtx, a completion count, and the
+ * mutex and sx used to prove that contention and wakeup actually work.
+ */
+/* ---- Scheduler self-test threads and completion probe ---- */
+static volatile int rp_sched_stage;
+static int rp_sched_shared;
+static int rp_sched_done;
+static struct mtx rp_sched_mtx;
+static struct sx rp_sched_sx;
+
+/*
+ * Self-test thread. Worker 0 takes rp_sched_sx, sleeps on a timed tsleep() to exercise
+ * the sleepqueue and callout timeout path, then updates rp_sched_shared under
+ * rp_sched_mtx before releasing the sx. Worker 1 blocks on the same sx and only proceeds
+ * once worker 0 has let go, which proves the sx handoff and turnstile wakeup. When both
+ * have finished they print the SysTick, PendSV and preemption counters; each thread then
+ * parks in tsleep() forever, as a kernel thread must not return.
+ */
+static void
+rp_sched_worker(void *arg)
+{
+	int id = (int)(intptr_t)arg;
+	int err;
+
+	if (id == 0) {
+		sx_xlock(&rp_sched_sx);
+		printf("rp2350: kthread 0 holds sx, sleeping for timeout\n");
+		err = tsleep(&rp_sched_stage, PPAUSE, "schedslp", 3);
+		printf("rp2350: kthread 0 woke from timeout (err=%d)\n", err);
+		mtx_lock(&rp_sched_mtx);
+		rp_sched_shared++;
+		mtx_unlock(&rp_sched_mtx);
+		sx_xunlock(&rp_sched_sx);
+		rp_sched_done++;
+	} else {
+		printf("rp2350: kthread 1 contending on sx\n");
+		sx_xlock(&rp_sched_sx);
+		printf("rp2350: kthread 1 acquired sx after contention\n");
+		sx_xunlock(&rp_sched_sx);
+		rp_sched_done++;
+	}
+	if (rp_sched_done == 2) {
+		printf("rp2350: locking/sleepqueue/callout self-test passed\n");
+		printf("rp2350: SysTick/PendSV ticks=%u pendsv=%u preempts=%u\n",
+		    (unsigned)rp2350_systick_ticks,
+		    (unsigned)rp2350_pendsv_count,
+		    (unsigned)rp2350_preempts);
+	}
+	for (;;)
+		tsleep(&rp_sched_done, PNOLOCK, "worker", 0);
+}
+
+
+/*
+ * Formats one line per allocated kernel thread (slot, name, state, priority and sleep
+ * message) into the caller's buffer, stopping when the buffer fills. The kernel shell
+ * reaches it through the rp_sched_list_threads() declaration in
+ * freebsd/sys/arm/rp2350/sshd.c to show what is running.
+ */
+int
+rp_sched_list_threads(char *buf, size_t cap)
+{
+	size_t used = 0;
+	int i;
+
+	if (cap == 0)
+		return (0);
+	buf[0] = '\0';
+	for (i = 0; i < RP_KTHREAD_MAX; i++) {
+		struct thread *td = &rp_kthreads[i].td;
+		int n;
+		if (!rp_kthreads[i].used)
+			continue;
+		n = snprintf(buf + used, cap - used,
+		    "%2d %-10s state=%d pri=%d wmesg=%s\n", i,
+		    td->td_name, TD_GET_STATE(td), td->td_priority,
+		    td->td_wmesg ? td->td_wmesg : "-");
+		if (n < 0 || (size_t)n >= cap - used)
+			break;
+		used += (size_t)n;
+	}
+	return ((int)used);
+}
+
+/*
+ * SYSINIT handler that initialises the self-test locks and spawns the two worker
+ * kthreads, panicking if the pool cannot supply them.
+ */
+static void
+rp_sched_start(void *dummy __unused)
+{
+	mtx_init(&rp_sched_mtx, "schedtest", NULL, MTX_DEF);
+	sx_init(&rp_sched_sx, "schedsx");
+	if (kthread_add(rp_sched_worker, (void *)(intptr_t)0, NULL, NULL, 0, 0,
+	    "schedw0") != 0 ||
+	    kthread_add(rp_sched_worker, (void *)(intptr_t)1, NULL, NULL, 0, 0,
+	    "schedw1") != 0)
+		panic("scheduler: kthread_add failed");
+	printf("rp2350: spawned 2 FreeBSD kthreads\n");
+}
+/*
+ * Runs at SI_SUB_LAST/SI_ORDER_SECOND, before the network, Ethernet and sshd SYSINIT
+ * handlers registered at SI_ORDER_FIFTH through SI_ORDER_SEVENTH, so the two self-test
+ * threads claim pool slots first.
+ */
+SYSINIT(rp2350_sched_start, SI_SUB_LAST, SI_ORDER_SECOND, rp_sched_start, NULL);

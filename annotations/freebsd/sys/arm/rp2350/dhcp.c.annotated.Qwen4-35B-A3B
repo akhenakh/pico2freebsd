@@ -1,0 +1,717 @@
+/*
+ * DHCPv4 client for the RP2350 et0 Ethernet bridge. It is driven from
+ * rp_eth_selftest_thread() in freebsd/sys/arm/rp2350/ethernet.c (started by SYSINIT
+ * rp2350_eth_start at SI_SUB_LAST) once the raw bridge to the CYW43439 Wi-Fi core
+ * reports link up. Responsibilities: build BOOTP/DHCP packets by hand, run the
+ * DISCOVER/OFFER then REQUEST/ACK exchange over a real kernel UDP socket using
+ * non-blocking calls plus explicit polling, validate replies by transaction id and
+ * client MAC, and hand the decoded lease to rp_eth_configure() so et0's ifaddr,
+ * broadcast address, INADDR hash bucket and default route are rewritten. Because this
+ * port has no interrupt-driven network softirq thread, every receive path here must pump
+ * the stack itself.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * DHCPv4 client for the FreeBSD/RP2350 et0 bridge.
+ *
+ * Uses the real FreeBSD UDP/IPv4 stack through a kernel socket bound to
+ * 0.0.0.0:68 and rewrites the et0 ifaddr, broadcast address and gateway
+ * nexthop from the lease.
+ */
+/*
+ * Basic kernel parameters and types (size_t, bzero/bcopy, MAXCOMLEN) used by the fixed
+ * packet buffers below.
+ */
+#include <sys/param.h>
+/*
+ * Kernel core prototypes: printf(), DELAY() and the bintime/time helpers; DELAY() is the
+ * busy-wait that paces the polling loops.
+ */
+#include <sys/systm.h>
+/*
+ * errno values EINVAL and ETIMEDOUT returned by the packet builders and by
+ * rp_dhcp_run().
+ */
+#include <sys/errno.h>
+/*
+ * General kernel support declarations, including the printf-style output used for the
+ * lease report at the end of the exchange.
+ */
+#include <sys/kernel.h>
+/*
+ * malloc()/free() and the MALLOC_DECLARE/MALLOC_DEFINE machinery. No allocation is
+ * actually performed here: the packet and reply buffers are stack arrays, so this
+ * include is only for consistency with the rest of the port.
+ */
+#include <sys/malloc.h>
+/*
+ * struct thread and struct proc plus curthread, needed because socreate(), sobind(),
+ * sosend() and soreceive() all take the calling thread explicitly.
+ */
+#include <sys/proc.h>
+/*
+ * Socket API: struct sockaddr_in, PF_INET/AF_INET, SOCK_DGRAM, IPPROTO_UDP, INADDR_ANY,
+ * INADDR_BROADCAST, SOL_SOCKET/SO_BROADCAST and the socreate()/sobind() prototypes.
+ */
+#include <sys/socket.h>
+/*
+ * struct socket and the soclose()/sosend()/soreceive() prototypes used by the send and
+ * receive helpers.
+ */
+#include <sys/socketvar.h>
+/*
+ * so_setsockopt(), used to enable SO_BROADCAST on the client socket before the DISCOVER
+ * is sent.
+ */
+#include <sys/sockopt.h>
+/*
+ * Timekeeping types (struct timeval) and the timeval/bintime conversion helpers pulled
+ * in with the socket layer.
+ */
+#include <sys/time.h>
+/* struct ucred; curthread->td_ucred is the credential argument to socreate(). */
+#include <sys/ucred.h>
+/*
+ * struct uio and struct iovec, the kernel-side description of the packet buffer passed
+ * to sosend() and soreceive().
+ */
+#include <sys/uio.h>
+
+/*
+ * IPv4 definitions: the in_addr view of struct sockaddr_in, INADDR_ANY/INADDR_BROADCAST
+ * and the htons()/htonl() byte-order macros.
+ */
+#include <netinet/in.h>
+
+/*
+ * Well-known UDP port of the DHCP server. dhcp_send_packet() addresses every DISCOVER
+ * and REQUEST here because the client has no address yet.
+ */
+#define DHCP_PORT_SERVER	67
+/*
+ * Client port bound by sobind() in rp_dhcp_run(); the server's OFFER and ACK are
+ * addressed back to 0.0.0.0:68.
+ */
+#define DHCP_PORT_CLIENT	68
+/*
+ * The DHCP magic cookie 0x63825363 (the four bytes ' DHCP'), written at offset 236 of
+ * every outgoing packet and verified by dhcp_parse_packet(). Its presence is what marks
+ * the start of the option area at offset 240.
+ */
+#define DHCP_MAGIC		0x63825363u
+
+/*
+ * Hooks exported by freebsd/sys/arm/rp2350/ethernet.c: rp_eth_link_up() reports the
+ * CYW43439 link state, rp_eth_get_mac() copies the bridge MAC that becomes the BOOTP
+ * chaddr, rp_eth_poll() drains the shared-SRAM RX ring and the netisr queue, and
+ * rp_eth_configure() applies the finished lease to et0.
+ */
+extern int rp_eth_link_up(void);
+extern void rp_eth_get_mac(uint8_t mac[6]);
+extern void rp_eth_poll(void);
+extern void rp_eth_configure(uint32_t ip, uint32_t mask, uint32_t gateway,
+    uint32_t dns, uint32_t lease);
+
+/*
+ * Decoded lease produced by dhcp_parse_packet() and consumed by rp_eth_configure().
+ * Every address field is kept in network byte order because it is copied straight out of
+ * the BOOTP/DHCP wire fields and handed to the routing and ifaddr code unchanged.
+ * msgtype holds the DHCP message type option (2 = OFFER, 5 = ACK) so rp_dhcp_run() can
+ * tell an offer from an acknowledgement.
+ */
+struct dhcp_lease {
+	uint32_t ip;
+	uint32_t mask;
+	uint32_t gateway;
+	uint32_t dns;
+	uint32_t server;
+	uint32_t lease;
+	uint8_t msgtype;
+};
+
+/*
+ * Read a big-endian 16-bit field from a packet. DHCP is network byte order, so the
+ * conversion is done by hand rather than with ntohs(). The call graph shows no callers
+ * today: the only 16-bit value in play is the broadcast flag written by dhcp_put16().
+ */
+static uint16_t
+dhcp_get16(const uint8_t *p)
+{
+	return ((uint16_t)((uint16_t)p[0] << 8) | p[1]);
+}
+
+/*
+ * Read a big-endian 32-bit field. Used by dhcp_parse_packet() for the transaction id,
+ * yiaddr, siaddr and for the payloads of options 1, 3, 6, 51 and 54.
+ */
+static uint32_t
+dhcp_get32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+	    ((uint32_t)p[2] << 8) | p[3];
+}
+
+/*
+ * Write a 32-bit field in network byte order; used for the transaction id, the requested
+ * address (option 50), the server identifier (option 54) and the magic cookie.
+ */
+static void
+dhcp_put32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)(v >> 24);
+	p[1] = (uint8_t)(v >> 16);
+	p[2] = (uint8_t)(v >> 8);
+	p[3] = (uint8_t)v;
+}
+
+/*
+ * Write a 16-bit field in network byte order; used for the BOOTP flags field at offset
+ * 10.
+ */
+static void
+dhcp_put16(uint8_t *p, uint16_t v)
+{
+	p[0] = (uint8_t)(v >> 8);
+	p[1] = (uint8_t)v;
+}
+
+/*
+ * Assemble four wire octets into a uint32_t that is still in network byte order (the
+ * first octet becomes the most significant byte). It always returns 0 and has no callers
+ * in this file, so it is a spare helper rather than part of the live path.
+ */
+static int
+dhcp_ip_atoi(uint32_t *out, const uint8_t *p)
+{
+	*out = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+	    ((uint32_t)p[2] << 8) | p[3];
+	return (0);
+}
+
+/*
+ * Render an address as dotted-quad text with snprintf(), so the write is bounded by len.
+ * Used only for the diagnostic printout at the end of rp_dhcp_run().
+ */
+static void
+dhcp_fmt_ip(uint32_t ip, char *buf, size_t len)
+{
+	snprintf(buf, len, "%u.%u.%u.%u", (ip >> 24) & 0xff,
+	    (ip >> 16) & 0xff, (ip >> 8) & 0xff, ip & 0xff);
+}
+
+/*
+ * Build a BOOTREQUEST/DHCP packet in the caller's buffer and return its length, or 0 if
+ * the buffer is too small. msgtype selects DISCOVER (1) or REQUEST (3); requested and
+ * server are used only for REQUEST (options 50 and 54). The layout is fixed: a 240-byte
+ * BOOTP header, the magic cookie at offset 236, then a TLV option area terminated by
+ * 255. The client MAC is placed in chaddr at offset 28 and is echoed by the server,
+ * which is how dhcp_parse_packet() filters foreign broadcasts.
+ */
+static size_t
+dhcp_make_packet(uint8_t *pkt, size_t cap, uint8_t msgtype, uint32_t xid,
+    const uint8_t mac[6], uint32_t requested, uint32_t server)
+{
+	size_t off;
+
+	/*
+	 * The 300-byte buffer in rp_dhcp_run() is the minimum this builder accepts.
+	 * Returning 0 lets the caller notice a too-small buffer instead of writing past its
+	 * end.
+	 */
+	if (cap < 300)
+		return (0);
+	/*
+	 * Zero the whole 300 bytes first so the unused BOOTP fields (secs, flags, ciaddr,
+	 * giaddr, sname, file) and the option padding are deterministic on the wire.
+	 */
+	bzero(pkt, 300);
+	/*
+	 * BOOTP header: op = BOOTREQUEST, htype = 1 (Ethernet), hlen = 6. The hardware
+	 * address itself is copied to chaddr at offset 28 below.
+	 */
+	pkt[0] = 1;	/* BOOTREQUEST */
+	pkt[1] = 1;	/* Ethernet */
+	pkt[2] = 6;	/* hlen */
+	/*
+	 * xid is the transaction id chosen by rp_dhcp_run() from arc4random(); the server
+	 * copies it into the reply and dhcp_parse_packet() rejects any datagram whose id
+	 * does not match.
+	 */
+	dhcp_put32(pkt + 4, xid);
+	/*
+	 * The BOOTP flags field is set to 0x8000, the DHCP broadcast bit, asking the server
+	 * to reply with a broadcast frame rather than unicast to an address the client does
+	 * not own yet.
+	 */
+	dhcp_put16(pkt + 10, 0x8000);	/* broadcast replies */
+	/*
+	 * chaddr carries the et0 MAC obtained from rp_eth_get_mac(); it is both the client
+	 * identifier for the lease and the filter applied to incoming replies.
+	 */
+	memcpy(pkt + 28, mac, 6);
+	/*
+	 * The magic cookie marks the boundary between the fixed BOOTP header and the option
+	 * area; every DHCP implementation checks it before parsing options.
+	 */
+	dhcp_put32(pkt + 236, DHCP_MAGIC);
+	/*
+	 * Option area starts immediately after the cookie. Option 53 (DHCP message type) is
+	 * mandatory and is always a single-byte value.
+	 */
+	off = 240;
+	pkt[off++] = 53;
+	pkt[off++] = 1;
+	pkt[off++] = msgtype;
+	/*
+	 * For a REQUEST, option 50 (requested IP) names the address being claimed and option
+	 * 54 (server identifier) names the server that sent the OFFER; together they are
+	 * what make the server commit the lease instead of treating this as a fresh
+	 * DISCOVER.
+	 */
+	if (msgtype == 3) {
+		pkt[off++] = 50;
+		pkt[off++] = 4;
+		dhcp_put32(pkt + off, requested);
+		off += 4;
+		if (server != 0) {
+			pkt[off++] = 54;
+			pkt[off++] = 4;
+			dhcp_put32(pkt + off, server);
+			off += 4;
+		}
+	}
+	/*
+	 * Parameter request list (option 55) advertises which options this client
+	 * understands and wants: subnet mask, router, DNS, domain name, lease time and
+	 * server id. These are exactly the codes dhcp_parse_packet() decodes.
+	 */
+	if (msgtype == 1 || msgtype == 3) {
+		pkt[off++] = 55;	/* parameter request list */
+		pkt[off++] = 6;
+		pkt[off++] = 1;	/* subnet mask */
+		pkt[off++] = 3;	/* router */
+		pkt[off++] = 6;	/* DNS */
+		pkt[off++] = 15;	/* domain */
+		pkt[off++] = 51;	/* lease */
+		pkt[off++] = 54;	/* server id */
+	}
+	/*
+	 * Option 255 (END) terminates the option area; the parser stops there instead of
+	 * reading past the packet.
+	 */
+	pkt[off++] = 255;
+	return (off);
+}
+
+/*
+ * Validate a received datagram and decode it into lease. The checks are deliberately
+ * strict: at least 240 bytes, op = BOOTREPLY (2), htype 1, hlen 6, a matching
+ * transaction id, a matching chaddr and the magic cookie. yiaddr (offset 16) and siaddr
+ * (offset 20) seed the offered address and gateway, then the TLV option area is walked.
+ * Returns 0 only when a DHCP message type option was present, otherwise EINVAL, so the
+ * caller can keep polling for a reply meant for someone else.
+ */
+static int
+dhcp_parse_packet(const uint8_t *pkt, size_t len, uint32_t xid,
+    const uint8_t mac[6], struct dhcp_lease *lease)
+{
+	size_t off;
+	int got_type = 0;
+
+	/*
+	 * Minimum length plus header sanity. A reply with op other than BOOTREPLY, or with
+	 * htype/hlen other than 1/6, cannot be a DHCP reply for this Ethernet client.
+	 */
+	if (len < 240 || pkt[0] != 2 || pkt[1] != 1 || pkt[2] != 6)
+		return (EINVAL);
+	/*
+	 * Transaction id filter: rejects replies to other clients and stale packets left
+	 * over from a previous exchange.
+	 */
+	if (dhcp_get32(pkt + 4) != xid)
+		return (EINVAL);
+	/*
+	 * chaddr filter. On a broadcast medium every host sees every OFFER, so the client
+	 * MAC is what makes the datagram ours.
+	 */
+	if (memcmp(pkt + 28, mac, 6) != 0)
+		return (EINVAL);
+	/*
+	 * Magic cookie check; without it the option walk starting at offset 240 would be
+	 * interpreting arbitrary header bytes as TLV records.
+	 */
+	if (dhcp_get32(pkt + 236) != DHCP_MAGIC)
+		return (EINVAL);
+	bzero(lease, sizeof(*lease));
+	/*
+	 * yiaddr is the address the server proposes and siaddr is used as the default
+	 * gateway, since this port learns a router only from the lease. The netmask defaults
+	 * to /24 and is overridden only if option 1 supplies one.
+	 */
+	lease->ip = dhcp_get32(pkt + 16);
+	lease->mask = 0xffffff00u;
+	lease->gateway = dhcp_get32(pkt + 20);
+	off = 240;
+	/*
+	 * TLV walk over the option area. Each iteration reads a one-byte code, a one-byte
+	 * length and then the value; the bounds tests below guarantee that off + olen can
+	 * never run past len, which matters because pkt is a fixed 600-byte receive buffer
+	 * holding data from the network.
+	 */
+	while (off < len) {
+		uint8_t code = pkt[off++];
+		uint8_t olen;
+		const uint8_t *val;
+
+		/*
+		 * Code 0 is PAD, a one-byte filler with no length field, so it is skipped
+		 * without consuming another byte.
+		 */
+		if (code == 0)
+			continue;
+		/*
+		 * Code 255 is END: stop parsing rather than treating the remaining bytes as
+		 * options.
+		 */
+		if (code == 255)
+			break;
+		/* Truncated option: the code byte was the last byte of the datagram. */
+		if (off >= len)
+			break;
+		olen = pkt[off++];
+		/*
+		 * The declared option length runs past the end of the datagram; stop instead of
+		 * reading out of bounds.
+		 */
+		if (off + olen > len)
+			break;
+		val = pkt + off;
+		off += olen;
+		/*
+		 * Only the options this port can use are decoded. Everything else falls through
+		 * the default case and is ignored, which keeps the client working against
+		 * minimal servers.
+		 */
+		switch (code) {
+		case 53:
+			if (olen >= 1) {
+				lease->msgtype = val[0];
+				got_type = 1;
+			}
+			break;
+		case 1:
+			if (olen >= 4)
+				lease->mask = dhcp_get32(val);
+			break;
+		case 3:
+			if (olen >= 4)
+				lease->gateway = dhcp_get32(val);
+			break;
+		case 6:
+			if (olen >= 4)
+				lease->dns = dhcp_get32(val);
+			break;
+		case 51:
+			if (olen >= 4)
+				lease->lease = dhcp_get32(val);
+			break;
+		case 54:
+			if (olen >= 4)
+				lease->server = dhcp_get32(val);
+			break;
+		default:
+			break;
+		}
+	}
+	/*
+	 * A datagram without option 53 is not a DHCP message (it could be a stray BOOTP
+	 * reply), so it is rejected and dhcp_recv_packet() keeps polling.
+	 */
+	return (got_type ? 0 : EINVAL);
+}
+
+/*
+ * Send one datagram to 255.255.255.255:67 through the bound UDP socket. The packet lives
+ * in a kernel stack buffer, so the uio is marked UIO_SYSSPACE with uio_td set to
+ * curthread. MSG_DONTWAIT keeps the call from blocking, which is essential because
+ * nothing else is pumping the network stack while this thread runs.
+ */
+static int
+dhcp_send_packet(struct socket *so, const uint8_t *pkt, size_t len)
+{
+	struct sockaddr_in dst;
+	struct uio uio;
+	struct iovec iov;
+
+	/*
+	 * Destination is the limited broadcast address on the server port; a DHCP client has
+	 * no usable address yet, so unicast is not an option.
+	 */
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(DHCP_PORT_SERVER);
+	dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+	bzero(&uio, sizeof(uio));
+	/*
+	 * iov_base points at the caller's packet buffer; the cast through uintptr_t drops
+	 * the const qualifier because the kernel uio/iovec API is not const-correct here.
+	 */
+	iov.iov_base = (void *)(uintptr_t)pkt;
+	iov.iov_len = len;
+	uio.uio_iov = &iov;
+	uio.uio_iovcnt = 1;
+	uio.uio_resid = (ssize_t)len;
+	uio.uio_rw = UIO_WRITE;
+	uio.uio_segflg = UIO_SYSSPACE;
+	uio.uio_td = curthread;
+	/*
+	 * sosend() with a NULL name argument uses the socket's own bound address as the
+	 * source. The return value is passed straight back so a transmit failure aborts the
+	 * exchange.
+	 */
+	return (sosend(so, (struct sockaddr *)&dst, &uio, NULL, NULL,
+	    MSG_DONTWAIT, curthread));
+}
+
+/*
+ * Poll for a reply up to max_iters times, busy-waiting roughly max_iters * 100
+ * microseconds plus the cost of each poll. Every iteration first calls rp_eth_poll() to
+ * move frames from the core-1 raw bridge into ether_input() and drain netisr, then
+ * performs a non-blocking soreceive(). A datagram that fails validation is discarded and
+ * the loop continues, so unrelated broadcasts do not end the exchange. Returns 0 with a
+ * decoded lease, or ETIMEDOUT.
+ */
+static int
+dhcp_recv_packet(struct socket *so, uint32_t xid, const uint8_t mac[6],
+    struct dhcp_lease *lease, int max_iters)
+{
+	/*
+	 * 600 bytes is comfortably larger than the 300-byte packets this client sends and
+	 * still small enough to live on a kernel thread stack.
+	 */
+	uint8_t reply[600];
+	int i, error;
+
+	for (i = 0; i < max_iters; i++) {
+		struct uio uio;
+		struct iovec iov;
+		int flags = MSG_DONTWAIT;
+
+		/*
+		 * The RP2350 port has no interrupt-driven network softirq thread: rp_eth_poll()
+		 * in freebsd/sys/arm/rp2350/ethernet.c copies frames from the shared-SRAM ring
+		 * into ether_input() and drains netisr, so it must be called explicitly for the
+		 * stack to make progress.
+		 */
+		rp_eth_poll();
+		bzero(reply, sizeof(reply));
+		bzero(&uio, sizeof(uio));
+		iov.iov_base = reply;
+		iov.iov_len = sizeof(reply);
+		uio.uio_iov = &iov;
+		uio.uio_iovcnt = 1;
+		uio.uio_resid = (ssize_t)sizeof(reply);
+		uio.uio_rw = UIO_READ;
+		uio.uio_segflg = UIO_SYSSPACE;
+		uio.uio_td = curthread;
+		/*
+		 * Non-blocking receive. soreceive() updates flags, but the value is deliberately
+		 * ignored here because any error simply means 'no reply yet'.
+		 */
+		error = soreceive(so, NULL, &uio, NULL, NULL, &flags);
+		if (error == 0) {
+			/*
+			 * soreceive() decrements uio_resid by the number of bytes copied, so the
+			 * buffer size minus the residual is the datagram length handed to
+			 * dhcp_parse_packet().
+			 */
+			size_t got = sizeof(reply) - (size_t)uio.uio_resid;
+			if (dhcp_parse_packet(reply, got, xid, mac, lease) == 0)
+				return (0);
+		}
+		/*
+		 * DELAY(100) busy-waits 100 microseconds against the 1 MHz TIMER0 counter
+		 * implemented in freebsd/sys/arm/rp2350/sched.c, giving the Wi-Fi core time to
+		 * deliver the next frame.
+		 */
+		DELAY(100);
+	}
+	/*
+	 * Falling out of the loop means no valid reply arrived; ETIMEDOUT propagates to
+	 * rp_dhcp_run(), which retries the whole message.
+	 */
+	return (ETIMEDOUT);
+}
+
+/*
+ * Full DHCPv4 state machine: DISCOVER/OFFER followed by REQUEST/ACK, then apply the
+ * lease. Called from rp_eth_selftest_thread() in freebsd/sys/arm/rp2350/ethernet.c. It
+ * runs entirely on the calling kthread with non-blocking socket calls and explicit
+ * polling, so it never blocks on the network. Returns 0 on success or the errno of the
+ * first failure; the socket is always released on the out path.
+ */
+int
+rp_dhcp_run(void)
+{
+	struct sockaddr_in bind_sin;
+	struct socket *so = NULL;
+	struct dhcp_lease offer, ack;
+	uint8_t pkt[300], mac[6];
+	uint32_t xid;
+	size_t len;
+	int error, one = 1, i;
+
+	/*
+	 * The client MAC doubles as the BOOTP chaddr and as the reply filter; it comes from
+	 * the shared-SRAM bridge structure via rp_eth_get_mac().
+	 */
+	rp_eth_get_mac(mac);
+	/*
+	 * arc4random() here is the deterministic xorshift generator in
+	 * freebsd/sys/arm/rp2350/net_stubs.c rather than a hardware RNG. A zero transaction
+	 * id is replaced with a fixed constant so the value is never indistinguishable from
+	 * an unset field.
+	 */
+	xid = arc4random();
+	if (xid == 0)
+		xid = 0x12345678u;
+
+	/*
+	 * Create a kernel UDP/IPv4 socket using the calling thread's credentials; socreate()
+	 * is the in-kernel equivalent of socket(2).
+	 */
+	error = socreate(PF_INET, &so, SOCK_DGRAM, IPPROTO_UDP,
+	    curthread->td_ucred, curthread);
+	if (error != 0)
+		return (error);
+	/*
+	 * SO_BROADCAST is required because the DISCOVER and REQUEST go to 255.255.255.255.
+	 * The result is ignored: a failure would surface as a transmit error from sosend().
+	 */
+	(void)so_setsockopt(so, SOL_SOCKET, SO_BROADCAST, &one,
+	    sizeof(one));
+	/*
+	 * Bind to 0.0.0.0:68 so the server's reply has a valid destination port; without the
+	 * bind the socket would get an ephemeral port and the OFFER would be dropped.
+	 */
+	bzero(&bind_sin, sizeof(bind_sin));
+	bind_sin.sin_len = sizeof(bind_sin);
+	bind_sin.sin_family = AF_INET;
+	bind_sin.sin_port = htons(DHCP_PORT_CLIENT);
+	bind_sin.sin_addr.s_addr = htonl(INADDR_ANY);
+	error = sobind(so, (struct sockaddr *)&bind_sin, curthread);
+	if (error != 0)
+		goto out;
+
+	/*
+	 * DISCOVER retry loop: three attempts, each waiting up to 5000 polls for an OFFER.
+	 * The loop breaks only on msgtype 2, so a NAK or an OFFER for another client leaves
+	 * error set to ETIMEDOUT and the exchange is retried.
+	 */
+	for (i = 0; i < 3; i++) {
+		len = dhcp_make_packet(pkt, sizeof(pkt), 1, xid, mac, 0, 0);
+		error = dhcp_send_packet(so, pkt, len);
+		if (error != 0)
+			goto out;
+		error = dhcp_recv_packet(so, xid, mac, &offer, 5000);
+		if (error == 0 && offer.msgtype == 2)
+			break;
+		error = ETIMEDOUT;
+	}
+	if (error != 0)
+		goto out;
+
+	/* Guard against loops if a server sends a NULL/odd address. */
+	/*
+	 * A server that offers 0.0.0.0, or a malformed reply that slipped past the parser,
+	 * would leave the interface unusable, so the exchange is aborted instead of
+	 * configuring it.
+	 */
+	if (offer.ip == 0) {
+		error = EINVAL;
+		goto out;
+	}
+	/*
+	 * REQUEST phase: option 50 carries the offered address and option 54 the server
+	 * identifier taken from the OFFER.
+	 */
+	len = dhcp_make_packet(pkt, sizeof(pkt), 3, xid, mac, offer.ip,
+	    offer.server);
+	error = dhcp_send_packet(so, pkt, len);
+	if (error != 0)
+		goto out;
+	/*
+	 * ACK retry loop; only msgtype 5 is accepted, so a NAK fails the whole exchange with
+	 * ETIMEDOUT rather than restarting from DISCOVER.
+	 */
+	for (i = 0; i < 3; i++) {
+		error = dhcp_recv_packet(so, xid, mac, &ack, 5000);
+		if (error == 0 && ack.msgtype == 5)
+			break;
+		error = ETIMEDOUT;
+	}
+	if (error != 0)
+		goto out;
+
+	/*
+	 * Some servers omit options from the ACK that were present in the OFFER. The missing
+	 * fields are backfilled from the offer so rp_eth_configure() always receives a
+	 * complete lease.
+	 */
+	if (ack.ip == 0)
+		ack.ip = offer.ip;
+	if (ack.mask == 0)
+		ack.mask = offer.mask;
+	if (ack.gateway == 0)
+		ack.gateway = offer.gateway;
+	if (ack.dns == 0)
+		ack.dns = offer.dns;
+	if (ack.lease == 0)
+		ack.lease = offer.lease;
+	/*
+	 * Apply the lease. rp_eth_configure() in freebsd/sys/arm/rp2350/ethernet.c removes
+	 * the previous prefix and gateway routes, rewrites rp_eth_ia (address, netmask,
+	 * broadcast, subnet), rehashes the INADDR bucket and installs the new prefix and
+	 * default routes.
+	 */
+	rp_eth_configure(ack.ip, ack.mask, ack.gateway, ack.dns,
+	    ack.lease);
+	/*
+	 * Diagnostic block: each address is rendered as a dotted quad into a 20-byte stack
+	 * buffer (an IPv4 dotted quad plus the NUL fits) and printed together with the lease
+	 * time in seconds.
+	 */
+	{
+		char ipb[20], maskb[20], gwb[20], dnsb[20];
+
+		dhcp_fmt_ip(ack.ip, ipb, sizeof(ipb));
+		dhcp_fmt_ip(ack.mask, maskb, sizeof(maskb));
+		dhcp_fmt_ip(ack.gateway, gwb, sizeof(gwb));
+		dhcp_fmt_ip(ack.dns, dnsb, sizeof(dnsb));
+		printf("rp2350: DHCP lease %s mask %s gw %s dns %s "
+		    "lease %us\n", ipb, maskb, gwb, dnsb,
+		    (unsigned)ack.lease);
+	}
+	error = 0;
+/*
+ * Single exit path: every failure jumps here so the socket is closed exactly once and
+ * the error is reported once.
+ */
+out:
+	/*
+	 * soclose() releases the socket and its inpcb. so is initialised to NULL so the
+	 * socreate() failure path is safe.
+	 */
+	if (so != NULL)
+		soclose(so);
+	/*
+	 * Failures are reported but not fatal: the caller in
+	 * freebsd/sys/arm/rp2350/ethernet.c prints its own message and continues with the
+	 * bootstrap address 10.0.2.15/24 that rp_eth_init() installed.
+	 */
+	if (error != 0)
+		printf("rp2350: DHCP failed: %d\n", error);
+	return (error);
+}

@@ -1,0 +1,51 @@
+/*
+ * Whole-file role: this is a one-purpose compatibility shim, not an implementation. Its
+ * only job is to make a #include of the standard C string header resolve, in the RP2350
+ * build, to the kernel's own string routines, so that contrib/ code written against the
+ * libc interface compiles unchanged against the kernel's declarations. Nothing is
+ * defined here beyond the include guard and two includes; every symbol the shim exposes
+ * comes from sys/libkern.h. The practical consequence is that only the string functions
+ * the kernel actually implements are available through this header, and they are the
+ * same symbols the kernel itself calls, so there is no second, independent copy of
+ * memcpy/memset and no risk of the two disagreeing.
+ */
+/* FreeBSD/RP2350 compatibility shim for contrib code including <string.h>. */
+/*
+ * Include guard. The RP2350 build can reach this header through several include chains
+ * (kernel sources, contrib sources and build-time tools), and the guard keeps repeated
+ * inclusion harmless and avoids redefinition diagnostics from the headers pulled in
+ * below.
+ */
+#ifndef _RP2350_STRING_H_
+/*
+ * Guard macro, deliberately namespaced as _RP2350_STRING_H_ rather than the conventional
+ * _STRING_H_. Using a distinct name means this shim cannot suppress a toolchain or libc
+ * <string.h> in the same translation unit, nor be suppressed by one; the two guards stay
+ * independent, which matters because contrib code may be compiled in contexts where the
+ * real libc header is also visible.
+ */
+#define _RP2350_STRING_H_
+/*
+ * sys/types.h supplies the basic kernel types the string prototypes are written in terms
+ * of, principally size_t (and the machine-dependent typedefs it pulls in). It is
+ * included first so that sys/libkern.h below can declare its functions with fully
+ * defined argument types in any translation unit, including contrib code that never
+ * included a kernel type header itself.
+ */
+#include <sys/types.h>
+/*
+ * sys/libkern.h is where the substance lives: it declares the kernel's string and memory
+ * routines (memcpy, memmove, memset, memcmp, bcopy, bzero, strlen, strlcpy, strlcat and
+ * the related helpers) and pulls in the architecture-specific implementations, for
+ * example the hand-written assembly in sys/amd64/amd64/libkern_memset.S on amd64.
+ * Because this header only forwards to it, the shim is a pure alias: the same symbols
+ * the kernel links against are handed to contrib code, and any interface element absent
+ * from sys/libkern.h will simply fail to compile rather than silently resolve to
+ * something else.
+ */
+#include <sys/libkern.h>
+/*
+ * End of the include guard; everything above is skipped on a second inclusion of this
+ * header.
+ */
+#endif

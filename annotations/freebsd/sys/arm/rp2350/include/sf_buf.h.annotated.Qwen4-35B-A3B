@@ -1,0 +1,48 @@
+/*
+ * Machine-specific sf_buf interface for the RP2350 ARM port. The sf_buf (send file
+ * buffer) facility maps a vm_page into kernel virtual address space so a driver can hand
+ * the page to hardware for transmission without an intermediate copy; the network stack
+ * uses it for zero-copy sends. This header supplies the architecture's sf_buf_map() and
+ * sf_buf_unmap() entry points that the generic send path calls.
+ */
+/* SPDX-License-Identifier: BSD-2-Clause */
+/*
+ * RP2350 runs with an identity-mapped memory map, so every physical address is also a
+ * valid kernel virtual address and a vm_page's contents are already reachable by the CPU
+ * and by DMA-capable hardware. No temporary kernel mapping needs to be created or torn
+ * down, which is why the mapping helpers below are empty.
+ */
+/* Identity-mapped RP2350 has no sf_buf KVA mappings to maintain. */
+/*
+ * Standard multiple-inclusion guard keyed on _MACHINE_SF_BUF_H_, allowing this machine
+ * header to be included from several translation units without redefining the sf_buf
+ * entry points.
+ */
+#ifndef _MACHINE_SF_BUF_H_
+#define _MACHINE_SF_BUF_H_
+/*
+ * SFBUF_MAP advertises that this architecture provides the sf_buf mapping interface, so
+ * generic kernel code can detect that the sf_buf path is available and compile against
+ * the entry points defined here.
+ */
+#define SFBUF_MAP
+/*
+ * Includes the virtual-memory page interface (struct vm_page and the page management
+ * declarations) that the sf_buf machinery operates on; the stubs below and the generic
+ * sf_buf code work in terms of vm_page objects.
+ */
+#include <vm/vm_page.h>
+/*
+ * sf_buf_map() is the architecture hook that would make a mapped page's kernel virtual
+ * address usable for transmission. On an identity-mapped target there is nothing to
+ * establish, so this is an empty inline stub; both arguments are marked __unused to
+ * silence warnings, and callers in the generic send path still invoke it.
+ */
+static inline void sf_buf_map(struct sf_buf *sf __unused, int flags __unused) {}
+/*
+ * sf_buf_unmap() is the counterpart that would release a kernel mapping. Because
+ * identity mapping leaves no mapping to release, the stub returns 1 to report success
+ * without doing any work, and the sf_buf argument is __unused.
+ */
+static inline int sf_buf_unmap(struct sf_buf *sf __unused) { return (1); }
+#endif

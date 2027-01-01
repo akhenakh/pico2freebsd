@@ -1,0 +1,248 @@
+/*
+ * Reset entry and interrupt vector table for the FreeBSD/RP2350 kernel image, written
+ * for the Cortex-M33 core (ARMv8-M). This file is the first code the core executes after
+ * boot ROM hands over, and it has five responsibilities: (1) emit the ARMv8-M exception
+ * vector table in its own .vectors section, (2) provide fault_handler as the catch-all
+ * sink for every exception the kernel does not claim, (3) bring up the C runtime by
+ * copying the initialized .data section from its flash load image into SRAM and zeroing
+ * .bss, (4) initialize the UART0 console and the early scheduler, and (5) unmask
+ * interrupts and transfer control to the kernel's C entry point mi_startup(). Nothing
+ * here may rely on initialized globals, on a stack other than the one installed from
+ * __stack_top, or on any kernel data structure, because it runs before the kernel proper
+ * exists.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Cortex-M33 reset vector and entry for the FreeBSD/RP2350 kernel.
+ */
+	/*
+	 * .syntax unified selects the GNU as unified assembly syntax, which is required for
+	 * the UAL-style mnemonics and directives used below (mrs/msr, .thumb_func, .rept)
+	 * and for the consistent register naming the rest of the ARM tree uses.
+	 */
+	.syntax unified
+	/*
+	 * .thumb assembles everything that follows in Thumb/Thumb-2 state. The Cortex-M33
+	 * has no ARM state at all, so this is not a stylistic choice: every instruction here
+	 * is encoded as Thumb, and the vector table entries below must therefore carry the
+	 * Thumb bit-0 marker so the core enters Thumb state on branch.
+	 */
+	.thumb
+
+	/*
+	 * The vector table is placed in its own allocatable section so the linker script can
+	 * position it at the image base the core fetches its initial stack pointer and reset
+	 * vector from. The table is 80 words: 16 core exception vectors followed by 64
+	 * external IRQ slots. Because .word references to Thumb symbols get bit 0 set by the
+	 * assembler, the entries are already in the form the core expects for an exception
+	 * return address.
+	 */
+	.section .vectors, "a"
+	/*
+	 * Vector 0 is not an address but the initial value of the main stack pointer. The
+	 * core loads MSP from this word before executing a single instruction, which is why
+	 * reset can immediately start building stack frames; __stack_top is a linker-script
+	 * symbol naming the top of the kernel stack.
+	 */
+	.word __stack_top
+	/*
+	 * Vector 1, the reset handler. Execution begins here in Thumb state with MSP already
+	 * loaded from the previous word and no C environment yet in place.
+	 */
+	.word reset
+	/*
+	 * Exception vectors 2 through 6 -- NMI, HardFault, MemManage, BusFault and
+	 * UsageFault -- all point at the same fault_handler. The kernel does not distinguish
+	 * between them at this level; the reporting routine inspects the stacked exception
+	 * frame instead. Routing them all to one sink guarantees that an unexpected fault
+	 * produces a diagnostic rather than an unpredictable jump.
+	 */
+	.word fault_handler		/* NMI */
+	.word fault_handler		/* HardFault */
+	.word fault_handler		/* MemManage */
+	.word fault_handler		/* BusFault */
+	.word fault_handler		/* UsageFault */
+	/*
+	 * Vectors 7 through 10 are reserved by the ARMv8-M architecture and must read as
+	 * zero; a non-zero value here is architecturally UNPREDICTABLE.
+	 */
+	.word 0, 0, 0, 0		/* reserved */
+	/*
+	 * Vector 11, SVCall, handled by SVC_Handler. This is the supervised-call entry used
+	 * by kernel code that needs to trap into privileged kernel service rather than take
+	 * a normal interrupt.
+	 */
+	.word SVC_Handler		/* SVCall */
+	/*
+	 * Vector 12 is the DebugMonitor exception, deliberately routed to fault_handler
+	 * because the kernel does not implement a debug monitor; vector 13 is reserved and
+	 * must be zero.
+	 */
+	.word fault_handler		/* DebugMon */
+	.word 0
+	/*
+	 * Vector 14, PendSV, handled by pendsv_handler. PendSV is the mechanism the
+	 * scheduler uses to perform a context switch: it is raised as a pending request and
+	 * taken at the lowest exception priority, so the switch always completes with
+	 * interrupts in a well-defined state.
+	 */
+	.word pendsv_handler		/* PendSV */
+	/*
+	 * Vector 15, SysTick, handled by systick_handler. This is the periodic timebase the
+	 * kernel uses for scheduling ticks and timekeeping once the early scheduler is
+	 * running.
+	 */
+	.word systick_handler		/* SysTick */
+	/*
+	 * External IRQ slots 0 through 13 are filled by repeating fault_handler fourteen
+	 * times. Any interrupt the kernel has not claimed therefore lands in the fault
+	 * reporter instead of executing whatever happens to follow the table.
+	 */
+	.rept 14
+	/*
+	 * Placeholder body of the .rept loop: one fault_handler vector per unclaimed
+	 * external interrupt line.
+	 */
+	.word fault_handler	/* IRQ 0..13 */
+	.endr
+	/*
+	 * External IRQ 14 is the RP2350 USB controller interrupt (USBCTRL_IRQ) and is the
+	 * one interrupt line given a real handler here, usbctrl_irq_handler, rather than the
+	 * fault sink.
+	 */
+	.word usbctrl_irq_handler	/* IRQ 14: USBCTRL_IRQ */
+	/*
+	 * External IRQ slots 15 through 63 are filled by repeating fault_handler, bringing
+	 * the table to the full 64 external interrupt lines of the NVIC. Together with the
+	 * fourteen slots above and the single USBCTRL slot this completes the 80-word vector
+	 * table.
+	 */
+	.rept 49
+	.word fault_handler	/* IRQ 15..63 */
+	.endr
+
+	/*
+	 * Switch back to the .text section for the executable code; the vector table above
+	 * is data and must not be interleaved with instructions.
+	 */
+	.section .text
+	/*
+	 * fault_handler: the terminal sink for every exception the kernel does not handle.
+	 * It is declared global because the vector table in .vectors references it by name
+	 * from another section, and .thumb_func marks it as a Thumb entry so the assembler
+	 * emits the correct bit-0 vector value. The handler takes no arguments, never
+	 * returns, and does not attempt to unwind or resume: it reports the fault and then
+	 * spins, leaving the machine in a state where the on-board console output is the
+	 * only evidence of what happened.
+	 */
+	.thumb_func
+	.global fault_handler
+fault_handler:
+	/*
+	 * Read the current main stack pointer into r0. Passing MSP gives the reporting
+	 * routine the address of the faulting stack, from which the stacked exception frame
+	 * (return address, registers, and the exception number pushed by the core) can be
+	 * recovered.
+	 */
+	mrs	r0, msp
+	/*
+	 * Call the C-level fault reporter with the stack pointer. This is the first C call
+	 * made on this path, so it depends on the .data copy and .bss zeroing in reset
+	 * having already completed and on a valid MSP.
+	 */
+	bl	rp_fault_report
+	/*
+	 * Tail-loop back into fault_handler rather than returning. An exception handler
+	 * reached from here has no meaningful caller, and spinning keeps the machine from
+	 * executing arbitrary code after an unrecoverable fault.
+	 */
+	b	fault_handler
+
+	/*
+	 * reset: the C runtime bring-up and handoff to the kernel. It runs once, with MSP
+	 * already loaded from vector 0, and performs the classic freestanding sequence:
+	 * install the real stack top, relocate initialized data out of flash, clear .bss,
+	 * initialize the platform console and the early scheduler, unmask interrupts, and
+	 * call mi_startup(). The order matters -- no C code may run before .data is copied
+	 * and .bss is zeroed, and interrupts must not be enabled before the early scheduler
+	 * can service them.
+	 */
+	.thumb_func
+	.global reset
+reset:
+	/*
+	 * Load the address of __stack_top and write it to MSP. The =form lets the assembler
+	 * synthesize a literal-pool constant fetched PC-relatively, since a Cortex-M33
+	 * cannot encode a 32-bit immediate directly. Setting MSP explicitly here makes the
+	 * stack independent of whatever the boot ROM left behind.
+	 */
+	ldr	r0, =__stack_top
+	msr	msp, r0
+	/*
+	 * Relocate the initialized data section. __data_start and __data_end are the
+	 * run-time (SRAM) bounds of .data, while __data_load_start is its load address in
+	 * flash; the linker script defines all three. The copy is word-at-a-time with
+	 * post-indexed ldr/str, so the section bounds must be 4-byte aligned, and it must
+	 * finish before any C code reads or writes a global.
+	 */
+	/* Copy initialized .data from its flash load image into SRAM. */
+	ldr	r0, =__data_start
+	ldr	r1, =__data_end
+	ldr	r2, =__data_load_start
+/*
+ * Loop condition: r0 holds the destination cursor and r1 the end of .data. bhs (branch
+ * if unsigned higher or same) exits the loop once the cursor has reached or passed the
+ * end, which also handles an empty section correctly.
+ */
+1:	cmp	r0, r1
+	bhs	2f
+	ldr	r3, [r2], #4
+	str	r3, [r0], #4
+	b	1b
+/*
+ * Clear .bss. Unlike .data there is no load image to copy from, so the region between
+ * __bss_start and __bss_end is filled with zeros word by word using the same cursor/end
+ * pattern; movs r2, #0 both zeroes the value register and sets the flags. Without this
+ * step, static and global variables in the kernel would contain whatever the flash or
+ * SRAM happened to hold.
+ */
+2:	ldr	r0, =__bss_start
+	ldr	r1, =__bss_end
+	movs	r2, #0
+3:	cmp	r0, r1
+	bhs	4f
+	str	r2, [r0], #4
+	b	3b
+/*
+ * Initialize the RP2350 UART0 console. This must precede anything that can print, so
+ * that the fault reporter and later kernel messages have somewhere to go.
+ */
+4:	bl	rp2350_console_init
+	/*
+	 * Bring up the early scheduler. From this point the kernel has enough thread context
+	 * to service interrupts, which is the precondition for the next instruction.
+	 */
+	bl	rp2350_sched_early_init
+	/*
+	 * cpsie i sets the interrupt-enable bit in CPSR, clearing PRIMASK and unmasking all
+	 * maskable exceptions (NMI and HardFault are never masked by this). It does not
+	 * touch BASEPRI or FAULTMASK. Enabling interrupts only now, after the console and
+	 * early scheduler exist, means an incoming SysTick or USBCTRL interrupt always has a
+	 * handler that can cope with it.
+	 */
+	cpsie	i
+	/*
+	 * Hand off to mi_startup(), the kernel's C entry point defined in
+	 * sys/kern/init_main.c, which initializes the remaining subsystems and eventually
+	 * starts the first user process. This is the transition from platform-specific
+	 * assembly to the portable kernel.
+	 */
+	bl	mi_startup
+/*
+ * Final safety spin. mi_startup() is not expected to return; if it does, the core parks
+ * here forever rather than falling off the end of .text. Note that the numeric local
+ * label 3 is redefined: the backward reference b 3b inside the .bss loop binds to the
+ * loop head above, while this b 3b binds to the label defined on this line.
+ */
+3:	b	3b
