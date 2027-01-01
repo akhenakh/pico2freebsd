@@ -12,15 +12,19 @@ typedef long long i64;
 extern long user_syscall(long num, long a1, long a2, long a3, long a4);
 
 #define SYS_exit		1
+#define SYS_fork		2
 #define SYS_read		3
 #define SYS_write		4
 #define SYS_open		5
 #define SYS_close		6
+#define SYS_wait4		7
 #define SYS_getpid		20
 #define SYS_getuid		24
 #define SYS_geteuid		25
 #define SYS_getppid		39
 #define SYS_execve		59
+#define SYS_lseek		478
+#define SYS_fstat		551
 #define SYS_unlink		10
 #define SYS_mkdir		136
 #define SYS_getdirentries	554
@@ -87,9 +91,33 @@ sys_unlink(const char *path)
 }
 
 static long
-sys_execve(const char *path)
+sys_lseek(long fd, long off, int whence)
 {
-	return (user_syscall(SYS_execve, (long)path, 0, 0, 0));
+	return (user_syscall(SYS_lseek, fd, off, whence, 0));
+}
+
+static long
+sys_fstat(long fd, void *buf)
+{
+	return (user_syscall(SYS_fstat, fd, (long)buf, 0, 0));
+}
+
+static long
+sys_fork(void)
+{
+	return (user_syscall(SYS_fork, 0, 0, 0, 0));
+}
+
+static long
+sys_wait4(long pid, int *status, int options)
+{
+	return (user_syscall(SYS_wait4, pid, (long)status, options, 0));
+}
+
+static long
+sys_execve(const char *path, char *const *argv, char *const *envp)
+{
+	return (user_syscall(SYS_execve, (long)path, (long)argv, (long)envp, 0));
 }
 
 static long
@@ -148,11 +176,22 @@ user_main(void)
 		return (1);
 	}
 	n = sys_read(fd, rbuf, sizeof(rbuf));
-	sys_close(fd);
 	puts("userland: /hello.txt says: ");
 	putbuf(rbuf, n);
 	if (n <= 0 || rbuf[n - 1] != '\n')
 		puts("\n");
+	{
+		char sbuf[5];
+		if (sys_lseek(fd, 6, 0) != 6 ||
+		    sys_read(fd, sbuf, sizeof(sbuf)) != 5 ||
+		    sbuf[0] != 'f' || sbuf[4] != ' ' ||
+		    sys_fstat(fd, dbuf) != 0) {
+			puts("userland: lseek/fstat failed\n");
+			return (25);
+		}
+		puts("userland: lseek/fstat vnode ok\n");
+	}
+	sys_close(fd);
 
 	fd = sys_open("/created.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
 	if (fd < 0) {
@@ -295,14 +334,41 @@ user_main(void)
 		sys_close(fd);
 		puts("userland: /dev/zero, /dev/null and /dev/console vnodes ok\n");
 	}
+#ifndef RP_M5_SMALL
+	{
+		long pid = sys_fork();
+		int st = 0;
+		long wr;
+		if (pid < 0) {
+			puts("userland: fork failed\n");
+			return (23);
+		}
+		if (pid == 0) {
+			puts("userland: fork child running\n");
+			sys_exit(7);
+			for (;;)
+				;
+		}
+		wr = sys_wait4(pid, &st, 0);
+		if (wr != pid || st != (7 << 8)) {
+			puts("userland: wait4 status mismatch\n");
+			return (24);
+		}
+		puts("userland: fork/wait4 child exit status ok\n");
+	}
+#endif
 	puts("userland: all syscalls ok, calling execve(/bin/hello)\n");
 	if (sys_getpid() <= 0 || sys_getuid() != 0) {
 		puts("userland: getpid/getuid failed\n");
 		return (15);
 	}
-	if (sys_execve("/bin/hello") != 0) {
-		puts("userland: execve /bin/hello failed\n");
-		return (16);
+	{
+		char *av[] = { "hello", "arg1", 0 };
+		char *ev[] = { "K=V", 0 };
+		if (sys_execve("/bin/hello", av, ev) != 0) {
+			puts("userland: execve /bin/hello failed\n");
+			return (16);
+		}
 	}
 	/* On success the kernel redirects the SVC return frame to /bin/hello. */
 	for (;;)

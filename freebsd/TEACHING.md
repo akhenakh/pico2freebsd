@@ -37,14 +37,16 @@ source; the external 15.2-RELEASE tree itself is never edited.
   `kproc_kthread_add` pools, ULE hooks, SysTick/PendSV clock accounting and
   syscall-boundary preemption point.
 - `m4_vfs.c`: in-memory ramfs over FreeBSD `vnode`/`vop_vector`/`VOP_*`/`uio`,
-  `/dev/{null,zero,console}` character vnodes, SVC syscall dispatcher driven by
-  a `struct sysent`/`struct sysentvec` table, ELF32 loader for `/bin/*`, and
-  the flat userland harness.
+  small VFS name cache, `/dev/{null,zero,console}` character vnodes, SVC
+  syscall dispatcher driven by a `struct sysent`/`struct sysentvec` table,
+  ELF32 loader for `/bin/*` with `argv`/`envp`, `fork`/`wait4` stack/context
+  copy, per-process fd tables, and the flat userland harness.
 - `m5_net.c`: legacy dual-core mailbox glue.
 - `m6_net.c`, `m6_stubs.c`: loopback `ifnet`/FIB4/netisr/checksum/tunable glue
   around the imported `netinet` stack.
 - `m6b_bridge.c`: minimal `et0` Ethernet/ARP cache/nexthop edge, core-1 raw
-  frame ring consumer, `route`/`arp`/`netstat` dump helpers.
+  frame ring consumer, `route`/`arp`/`netstat` dump helpers and on-demand
+  UDP `ntp` query through the FreeBSD socket stack.
 - `m7_dhcp.c`: UDP-socket DHCPv4 client and `et0` reconfiguration.
 - `m6c_ssh.c`, `m7c_auth.c`: kernel SSH-2 server, shell commands, password and
   RSA public-key authentication, mbedTLS config in `include/mbedtls-compat/`.
@@ -72,6 +74,8 @@ The kernel SSH shell exposes the port's observability tools:
 | `sysctl` | `kern.osrelease`, `hw.*`, `kern.hz`, `vm.stats.*`, clock counters |
 | `ifconfig` | `et0` MAC, DHCP ifaddr/mask/broadcast/gateway/DNS, Wi-Fi status |
 | `route`, `arp`, `netstat` | IPv4 route edge, ARP cache, `et0`/DHCP counters |
+| `ntp` | On-demand UDP NTP query through the FreeBSD socket stack |
+| `verbose` | Toggle kernel `bootverbose` and print current value |
 | `dmesg` | Boot/console ring captured by the UART console layer |
 | `trace` | Ring of recent FreeBSD-ABI syscalls with number, return, errno |
 
@@ -97,9 +101,10 @@ Useful boot markers to follow in the console/WASM log:
 3. **ELF loader:** inspect `/bin/hello` (a tiny ELF32 EM_ARM PT_LOAD image);
    trace `execve("/bin/hello")` and the syscall return path that rewrites the
    SVC frame PC to the ELF entry point.
-4. **VFS/device layer:** create a file, list `/dev`, and read/write
-   `/dev/null`, `/dev/zero`, and `/dev/console`; follow `VOP_LOOKUP`,
-   `VOP_READ`, `VOP_WRITE` in `m4_vfs.c`.
+4. **VFS/device layer:** create a file, list `/dev`, read/write
+   `/dev/null`, `/dev/zero`, `/dev/console`, and follow `VOP_LOOKUP`,
+   `VOP_READ`, `VOP_WRITE`, `lseek`/`fstat`, and the name cache in
+   `m4_vfs.c`.
 5. **Clock/preemption:** compare `vmstat` hardclock/softclock/preempt counters
    with `kern.hz`; note that syscalls call `rp2350_preempt_point()` and that
    kernel scheduling still switches cooperatively at safe points.
@@ -112,11 +117,11 @@ Useful boot markers to follow in the console/WASM log:
 
 ## Current teaching boundary
 
-The port deliberately stays honest about two areas still under construction:
-there is no MMU/MPU so userland is privileged and shares the kernel address
-space, and fork/wait/vfork are not implemented yet (the userland process is a
-real FreeBSD `struct proc`/`thread` with a real ELF loader and sysent table,
-but a single address space). Ramfs is in-memory, kernel scheduling preemption
-is at syscall/safe points, and the Ethernet/ARP/route edge is a focused port
-layer rather than full `sys/net/if_ethersubr` + LLTABLE/route. See
-`freebsd/README.md` "Current limitations" for the up-to-date list.
+The port stays honest about areas still under construction: userland remains
+privileged with no MMU/MPU isolation and shares the kernel address space;
+`fork` copies the active flat user stack and there is no `vfork`/signal layer
+or per-process address space; kernel scheduling preemption is recorded at
+syscall safe points rather than switching from the timer ISR; ramfs is
+in-memory; and the Ethernet/ARP/route edge is a focused port layer rather than
+full `sys/net/if_ethersubr` + LLTABLE/route. See `freebsd/README.md` "Current
+limitations" for the up-to-date list.

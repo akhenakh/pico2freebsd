@@ -135,6 +135,7 @@ volatile uint32_t rp2350_statclock_ticks;
 volatile uint32_t rp2350_hardclock_ticks;
 volatile uint32_t rp2350_softclock_runs;
 volatile uint32_t rp2350_preempts;
+volatile uint32_t rp2350_preempt_pending;
 static uint32_t rp_last_systick_ticks;
 static int rp2350_systick_enabled;
 
@@ -211,11 +212,12 @@ rp2350_preempt_point(void)
 	uint32_t before = rp2350_hardclock_ticks;
 
 	rp2350_poll_time();
+	/* Syscall boundary is a safe point to account pending ticks.  A direct
+	 * yield here would switch from SVC Handler mode into saved Thread-mode
+	 * kernel stacks; keep the actual switch to cooperative safe points. */
 	if (curthread != NULL && !TD_IS_IDLETHREAD(curthread) &&
-	    rp2350_hardclock_ticks != before && sched_runnable() > 0) {
-		rp2350_preempts++;
-		kern_yield(PRI_USER);
-	}
+	    rp2350_hardclock_ticks != before && sched_runnable() > 0)
+		rp2350_preempt_pending = 1;
 }
 
 /* Offsets chosen by the compiler for the two entries in set_pcpu that
@@ -265,11 +267,16 @@ struct rp_kthread {
 #ifdef RP2350_M5_NET
 #define	RP_KTHREAD_MAX	6
 #else
-#define	RP_KTHREAD_MAX	8
+#define	RP_KTHREAD_MAX	12
 #endif
 static struct rp_kthread rp_kthreads[RP_KTHREAD_MAX] __attribute__((aligned(32)));
-static struct proc rp_procs[4] __attribute__((aligned(16)));
-static struct pstats rp_pstats[4];
+#ifdef RP2350_M5_NET
+#define	RP_KPROC_MAX	4
+#else
+#define	RP_KPROC_MAX	12
+#endif
+static struct proc rp_procs[RP_KPROC_MAX] __attribute__((aligned(16)));
+static struct pstats rp_pstats[RP_KPROC_MAX];
 static int rp_next_proc = 1;
 static int rp_next_tid = THREAD0_TID + 1;
 static struct rp_pcb rp_pcb0;
@@ -283,6 +290,60 @@ rp_kthread_of(struct thread *td)
 		if (&rp_kthreads[i].td == td)
 			return (&rp_kthreads[i]);
 	return (NULL);
+}
+
+/*
+ * Prepare a stopped child thread to resume inside userland at a copied stack:
+ * copy the parent's active stack (from the SVC entry user SP to the stack top)
+ * into the child stack, build a synthetic kernel switch context below it and
+ * return the child's translated user SP.
+ */
+int
+rp_kthread_fork_prepare(struct thread *child, struct thread *parent,
+    uintptr_t parent_user_sp, void *resume_data, uintptr_t *child_user_sp)
+{
+	extern void rp2350_fork_resume(void);
+	struct rp_kthread *ckt, *pkt;
+	uintptr_t ctop, ptop, cusp, used;
+	uint32_t *sp;
+	int i;
+
+	ckt = rp_kthread_of(child);
+	pkt = rp_kthread_of(parent);
+	if (ckt == NULL || pkt == NULL)
+		return (-1);
+	ctop = (uintptr_t)ckt->stack + sizeof(ckt->stack);
+	ptop = (uintptr_t)pkt->stack + sizeof(pkt->stack);
+	if (parent_user_sp < (uintptr_t)pkt->stack || parent_user_sp > ptop)
+		return (-1);
+	used = ptop - parent_user_sp;
+	if (used + 64 > sizeof(ckt->stack))
+		return (-1);
+	cusp = ctop - used;
+	memcpy((void *)cusp, (const void *)parent_user_sp, used);
+	sp = (uint32_t *)(cusp - 36);
+	for (i = 0; i < 8; i++)
+		sp[i] = 0;
+	/* r4 = resume frame pointer (filled in by caller). */
+	sp[0] = (uint32_t)(uintptr_t)resume_data;
+	sp[8] = ((uint32_t)(uintptr_t)rp2350_fork_resume) | 1u;
+	ckt->pcb.sp = sp;
+	ckt->func = NULL;
+	child->td_critnest = 0;
+	child->td_md.md_spinlock_count = 0;
+	child->td_md.md_saved_cspr = 0;
+	child->td_oncpu = 0;
+	child->td_lastcpu = 0;
+	*child_user_sp = cusp;
+	return (0);
+}
+
+void
+rp_kthread_schedule(struct thread *td)
+{
+	thread_lock(td);
+	sched_add(td, SRQ_BORING);
+	thread_unlock(td);
 }
 
 void

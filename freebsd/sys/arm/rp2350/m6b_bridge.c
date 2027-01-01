@@ -462,6 +462,90 @@ rp_m6b_route_dump(char *out, size_t cap)
 }
 
 int
+rp_m6b_ntp_query(char *out, size_t cap)
+{
+	struct sockaddr_in dst;
+	struct socket *so = NULL;
+	uint8_t ntp[48], reply[48];
+	uint8_t gw_mac[ETHER_ADDR_LEN];
+	struct uio uio;
+	struct iovec iov;
+	uint32_t gw;
+	int error = 0, i, got = 0;
+
+	curthread->td_ucred = thread0.td_ucred;
+	curthread->td_realucred = thread0.td_realucred;
+	if (rp_m6b_gateway == 0 || !rp_m6b_dhcp_bound)
+		return (snprintf(out, cap, "ntp: no gateway/lease\n"));
+	gw = htonl(rp_m6b_gateway);
+	rp_m6b_send_arp_request(gw);
+	for (i = 0; i < 5000 && !rp_m6b_arp_lookup(gw, gw_mac); i++) {
+		rp_m6b_net_poll();
+		DELAY(100);
+	}
+	if (!rp_m6b_arp_lookup(gw, gw_mac))
+		return (snprintf(out, cap, "ntp: ARP timeout\n"));
+	error = socreate(PF_INET, &so, SOCK_DGRAM, IPPROTO_UDP,
+	    curthread->td_ucred, curthread);
+	if (error != 0)
+		return (snprintf(out, cap, "ntp: socreate failed %d\n", error));
+	bzero(&dst, sizeof(dst));
+	dst.sin_len = sizeof(dst);
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(123);
+	dst.sin_addr.s_addr = gw;
+	bzero(ntp, sizeof(ntp));
+	ntp[0] = 0x23;
+	bzero(&uio, sizeof(uio));
+	iov.iov_base = ntp;
+	iov.iov_len = sizeof(ntp);
+	uio.uio_iov = &iov;
+	uio.uio_iovcnt = 1;
+	uio.uio_resid = (ssize_t)sizeof(ntp);
+	uio.uio_rw = UIO_WRITE;
+	uio.uio_segflg = UIO_SYSSPACE;
+	uio.uio_td = curthread;
+	error = sosend(so, (struct sockaddr *)&dst, &uio, NULL, NULL,
+	    MSG_DONTWAIT, curthread);
+	if (error != 0) {
+		soclose(so);
+		return (snprintf(out, cap, "ntp: send failed %d\n", error));
+	}
+	for (i = 0; i < 5000; i++) {
+		int flags = MSG_DONTWAIT;
+
+		rp_m6b_net_poll();
+		bzero(reply, sizeof(reply));
+		bzero(&uio, sizeof(uio));
+		iov.iov_base = reply;
+		iov.iov_len = sizeof(reply);
+		uio.uio_iov = &iov;
+		uio.uio_iovcnt = 1;
+		uio.uio_resid = (ssize_t)sizeof(reply);
+		uio.uio_rw = UIO_READ;
+		uio.uio_segflg = UIO_SYSSPACE;
+		uio.uio_td = curthread;
+		error = soreceive(so, NULL, &uio, NULL, NULL, &flags);
+		if (error == 0) {
+			got = (int)(sizeof(reply) - (size_t)uio.uio_resid);
+			break;
+		}
+		DELAY(100);
+	}
+	soclose(so);
+	if (got != (int)sizeof(reply))
+		return (snprintf(out, cap, "ntp: timeout got=%d err=%d\n",
+		    got, error));
+	return (snprintf(out, cap,
+	    "ntp: 10.0.2.2:123 reply %d bytes stratum=%u tx=%08x%08x\n",
+	    got, (unsigned)reply[1],
+	    ((unsigned)reply[40] << 24) | ((unsigned)reply[41] << 16) |
+	    ((unsigned)reply[42] << 8) | reply[43],
+	    ((unsigned)reply[44] << 24) | ((unsigned)reply[45] << 16) |
+	    ((unsigned)reply[46] << 8) | reply[47]));
+}
+
+int
 rp_m6b_stats_dump(char *out, size_t cap)
 {
 	uint32_t ip = rp_m6b_ip, gw = rp_m6b_gateway, dns = rp_m6b_dns;

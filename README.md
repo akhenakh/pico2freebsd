@@ -44,6 +44,7 @@ task run                      # boot final image to sshd ready
 task test                     # final DHCP/SSH/VFS/et0 end-to-end test
 task ui                       # desktop UI on the console tab (live reload)
 task ui:snapshot              # headless UI frame -> build/ui-console.png
+task uf2                      # package final ELF -> build/pico2bsd.uf2 (picotool)
 task --list                   # all tasks
 ```
 
@@ -73,6 +74,8 @@ sysctl
 route
 arp
 netstat
+ntp
+verbose
 dmesg
 trace
 labs
@@ -133,10 +136,12 @@ tree together with Cortex-M33 port glue:
   public-key authentication (`rsa-sha2-256`/`rsa-sha2-512`/`ssh-rsa`) with
   `/etc/authorized_keys` seeded from `freebsd/include/m7c_authorized_key.h`.
 - **M8 teaching/fidelity pass:** FreeBSD `struct sysent`/`sysentvec` syscall
-  dispatch, ELF32 exec loader, real `struct proc` backing for the userland
-  process, `/dev` character vnodes, kernel clock/preemption counters, and
-  shell observability commands (`ps`, `vmstat`, `sysctl`, `route`, `arp`,
-  `netstat`, `dmesg`, `trace`, `labs`). Source map and labs are in
+  dispatch, ELF32 exec loader with `argv`/`envp`, `fork`/`wait4` with copied
+  user stacks and per-process fd tables, `lseek`/`fstat`, a VFS name cache,
+  `/dev` character vnodes, kernel clock/preemption counters, and shell
+  observability commands (`ps`, `vmstat`, `sysctl`, `route`, `arp`, `netstat`,
+  `ntp`, `verbose`, `dmesg`, `trace`, `labs`). `task uf2` packages the final
+  merged ELF as an RP2350 UF2 with `picotool`. Source map and labs are in
   `freebsd/TEACHING.md`.
 
 ### FreeBSD port commands

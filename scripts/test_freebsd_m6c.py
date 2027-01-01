@@ -157,7 +157,7 @@ def main():
                 port,
                 "echo interactive-ok\n"
                 "ps\nvmstat\nsysctl\narp\nroute\nnetstat\n"
-                "dmesg\ntrace\nlabs\nexit\n", askpass)
+                "ntp\nverbose\ndmesg\ntrace\nlabs\nexit\n", askpass)
             key_src = HERE / "scripts" / "m7c_ssh_test_key"
             key_tmp = Path("/tmp/opencode/m7c_ssh_test_key")
             if key_src.exists():
@@ -183,8 +183,9 @@ def main():
                 ("shell teaching commands", rc_i == 0 and
                  "kern.osrelease=15.2-RELEASE-p0" in out_i and
                  "10.0.2.2" in out_i and "et0: in=" in out_i and
+                 "ntp: 10.0.2.2:123 reply 48 bytes" in out_i and
                  "Teaching labs:" in out_i and "execve(59)" in out_i and
-                 "rp2350: FreeBSD" in out_i,
+                 "kern.bootverbose=" in out_i and "rp2350: FreeBSD" in out_i,
                  f"rc={rc_i} out={out_i[-1000:]!r} err={err_i[-300:]!r}"),
                 ("ssh publickey auth", rc_k == 0 and "root" in out_k and
                  "hello from FreeBSD ramfs" in out_k,

@@ -26,6 +26,50 @@ rp2350_throw:
 	pop	{r4-r11, pc}
 	.size rp2350_throw, .-rp2350_throw
 
+/* Resume a forked user thread from its saved SVC register frame by building
+ * a Thread-mode exception frame and performing an EXC_RETURN.  This is
+ * required because fork is invoked from the SVC handler (Handler mode);
+ * jumping straight to userland would leave the CPU with IPSR=SVC active.
+ * r4 points to struct rp_fork_resume (see m4_vfs.c). */
+	.global rp2350_fork_resume
+	.type rp2350_fork_resume, %function
+	.thumb_func
+rp2350_fork_resume:
+	mov	r12, r4
+	ldr	r0, [r12, #0]		/* translated user SP */
+	bic	r0, r0, #7		/* align frame base to 8 bytes */
+	subs	r0, r0, #32		/* fake hardware frame below user SP */
+	mov	sp, r0
+	ldr	r3, [r12, #32]		/* saved xPSR */
+	str	r3, [sp, #28]
+	ldr	r3, [r12, #28]		/* saved PC after SVC */
+	str	r3, [sp, #24]
+	ldr	r3, [r12, #24]		/* saved user LR */
+	str	r3, [sp, #20]
+	ldr	r3, [r12, #20]		/* saved r12 */
+	str	r3, [sp, #16]
+	ldr	r3, [r12, #16]		/* saved r3 */
+	str	r3, [sp, #12]
+	ldr	r3, [r12, #12]		/* saved r2 */
+	str	r3, [sp, #8]
+	ldr	r3, [r12, #8]		/* saved r1 */
+	str	r3, [sp, #4]
+	movs	r3, #0			/* fork returns 0 in the child */
+	str	r3, [sp, #0]
+	ldr	r5, [r12, #40]
+	ldr	r6, [r12, #44]
+	ldr	r7, [r12, #48]
+	ldr	r8, [r12, #52]
+	ldr	r9, [r12, #56]
+	ldr	r10, [r12, #60]
+	ldr	r11, [r12, #64]
+	ldr	r4, [r12, #36]
+	cpsie	i
+	ldr	lr, =0xfffffff9		/* EXC_RETURN: Thread mode, MSP */
+	bx	lr
+	.ltorg
+	.size rp2350_fork_resume, .-rp2350_fork_resume
+
 /* Cortex-M33 SVCall: save r4-r11, pass a pointer to the saved register
  * frame to the C syscall dispatcher, then exception-return. */
 	.global SVC_Handler
@@ -38,6 +82,7 @@ SVC_Handler:
 	bl	rp_svc_dispatch
 	add	sp, sp, #4
 	pop	{r4-r11, lr}
+	cpsie	i
 	bx	lr
 	.size SVC_Handler, .-SVC_Handler
 

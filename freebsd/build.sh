@@ -81,6 +81,11 @@ done
 # Build the flat FreeBSD-ABI Thumb userland image loaded at 0x20078000.
 ul_flags=(--target=armv8m.main-none-eabi -mcpu=cortex-m33 -mthumb -mfloat-abi=soft
 	-ffreestanding -fno-builtin -nostdlib -O2 -fno-pic -fno-stack-protector)
+if [ "${M5_NET:-0}" = 1 ]; then
+	# Legacy M5 image keeps its tight 0x20048000 SRAM budget; skip the
+	# fork/wait4 userland test so no extra kthread/proc slot is needed.
+	ul_flags+=(-DRP_M5_SMALL)
+fi
 mkdir -p "$out/userland"
 clang "${ul_flags[@]}" -c "$here/userland/user.c" -o "$out/userland/user.o"
 clang "${ul_flags[@]}" -c "$here/userland/user_syscall.S" -o "$out/userland/user_syscall.o"

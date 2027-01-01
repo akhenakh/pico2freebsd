@@ -44,6 +44,12 @@ tasks:
       - task: clean
       - task: build
 
+  uf2:
+    desc: Package final ELF as an RP2350 UF2 image (build/pico2bsd.uf2)
+    deps: [build]
+    cmds:
+      - ./scripts/build_uf2.sh
+
   run:
     desc: Boot final FreeBSD image on rp2350sim until sshd is listening
     deps: [build]
