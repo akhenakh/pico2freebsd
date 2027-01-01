@@ -690,7 +690,7 @@ rp_m6b_init(void *arg __unused)
 	extern void (*rp2350_net_poll)(void);
 
 	if (rp_rb->magic != RB_MAGIC) {
-		printf("rp2350: M6b raw bridge missing (magic=%x)\n",
+		printf("rp2350: et0: raw bridge missing (magic=%x)\n",
 		    (unsigned)rp_rb->magic);
 		return;
 	}
@@ -783,7 +783,7 @@ rp_m6b_init(void *arg __unused)
 		panic("M6b: counter allocation failed");
 
 	rp2350_net_poll = rp_m6b_net_poll;
-	printf("rp2350: M6b raw Ethernet et0 up (CYW43439, bootstrap "
+	printf("rp2350: et0: raw Ethernet bridge up (CYW43439, bootstrap "
 	    "10.0.2.15/24, MAC %02x:%02x:%02x:%02x:%02x:%02x)\n",
 	    rp_m6b_mac[0], rp_m6b_mac[1], rp_m6b_mac[2],
 	    rp_m6b_mac[3], rp_m6b_mac[4], rp_m6b_mac[5]);
@@ -809,9 +809,9 @@ rp_m6b_selftest_thread(void *arg __unused)
 	curthread->td_ucred = thread0.td_ucred;
 	curthread->td_realucred = thread0.td_realucred;
 
-	printf("rp2350: M6b raw Ethernet selftest starting\n");
+	printf("rp2350: et0: Ethernet self-test starting\n");
 	if (rp_rb->magic != RB_MAGIC) {
-		printf("rp2350: M6b selftest FAILED: bridge missing\n");
+		printf("rp2350: et0: self-test failed: bridge missing\n");
 		goto done;
 	}
 	for (i = 0; i < 5000 && !rp_rb->link_up; i++) {
@@ -819,14 +819,14 @@ rp_m6b_selftest_thread(void *arg __unused)
 		DELAY(100);
 	}
 	if (!rp_rb->link_up) {
-		printf("rp2350: M6b selftest FAILED: link down\n");
+		printf("rp2350: et0: self-test failed: link down\n");
 		goto done;
 	}
 
 	{
 		extern int rp_m7_dhcp_run(void);
 		if (rp_m7_dhcp_run() != 0) {
-			printf("rp2350: M6b selftest FAILED: DHCP\n");
+			printf("rp2350: et0: self-test failed: DHCP\n");
 			goto done;
 		}
 	}
@@ -837,17 +837,17 @@ rp_m6b_selftest_thread(void *arg __unused)
 		DELAY(100);
 	}
 	if (!rp_m6b_arp_lookup(gw_nbo, gw_mac)) {
-		printf("rp2350: M6b selftest FAILED: ARP timeout\n");
+		printf("rp2350: et0: self-test failed: ARP timeout\n");
 		goto done;
 	}
-	printf("rp2350: M6b ARP 10.0.2.2 resolved to "
+	printf("rp2350: et0: ARP 10.0.2.2 resolved to "
 	    "%02x:%02x:%02x:%02x:%02x:%02x\n",
 	    gw_mac[0], gw_mac[1], gw_mac[2], gw_mac[3], gw_mac[4], gw_mac[5]);
 
 	error = socreate(PF_INET, &so, SOCK_DGRAM, IPPROTO_UDP,
 	    curthread->td_ucred, curthread);
 	if (error != 0) {
-		printf("rp2350: M6b selftest FAILED: socreate=%d\n", error);
+		printf("rp2350: et0: self-test failed: socreate=%d\n", error);
 		goto done;
 	}
 	bzero(&dst, sizeof(dst));
@@ -870,7 +870,7 @@ rp_m6b_selftest_thread(void *arg __unused)
 	error = sosend(so, (struct sockaddr *)&dst, &uio, NULL, NULL,
 	    MSG_DONTWAIT, curthread);
 	if (error != 0) {
-		printf("rp2350: M6b selftest FAILED: UDP send=%d\n", error);
+		printf("rp2350: et0: self-test failed: UDP send=%d\n", error);
 		goto done;
 	}
 	got = 0;
@@ -897,11 +897,11 @@ rp_m6b_selftest_thread(void *arg __unused)
 	}
 	if (got != (int)sizeof(reply) ||
 	    memcmp(reply + 24, marker, sizeof(marker)) != 0) {
-		printf("rp2350: M6b selftest FAILED: NTP reply got=%d err=%d\n",
+		printf("rp2350: et0: self-test failed: NTP reply got=%d err=%d\n",
 		    got, error);
 		goto done;
 	}
-	printf("rp2350: M6b raw Ethernet UDP/NTP selftest OK "
+	printf("rp2350: et0: UDP/NTP self-test passed "
 	    "(%d bytes via CYW43439)\n", got);
 done:
 	if (so != NULL)

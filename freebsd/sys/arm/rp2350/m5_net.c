@@ -151,7 +151,7 @@ rp_m5_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		rp_out_append(out, cap, &len,
 		    "FreeBSD 15.2-RELEASE-p0 RP2350 (Cortex-M33) arm\n");
 		rp_out_append(out, cap, &len,
-		    "core0=FreeBSD kernel core1=CYW43439+lwIP+SSH (M5)\n");
+		    "core0=FreeBSD kernel core1=CYW43439+lwIP+SSH\n");
 	} else if (strncmp(cmd, "cat ", 4) == 0) {
 		char path[128];
 		strlcpy(path, cmd + 4, sizeof(path));
@@ -175,7 +175,7 @@ rp_m5_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		rp_out_append(out, cap, &len, "root\n");
 	} else if (strcmp(cmd, "help") == 0) {
 		rp_out_append(out, cap, &len,
-		    "FreeBSD/RP2350 M5 shell: uname, cat PATH, ls, pwd, "
+		    "FreeBSD/RP2350 shell: uname, cat PATH, ls, pwd, "
 		    "echo, whoami, ifconfig, wifi, dhcp, ping HOST N, "
 		    "fetch URL (network commands run on core 1)\n");
 	} else if (strncmp(cmd, "echo ", 5) == 0) {
@@ -282,7 +282,7 @@ static void
 rp_m5_thread(void *arg __unused)
 {
 	rp_mb_dmb();
-	printf("rp2350: M5 mailbox service ready (core1 ready=%u ip=%s ssid=%s)\n",
+	printf("rp2350: mailbox service ready (core1 ready=%u ip=%s ssid=%s)\n",
 	    (unsigned)rp_net_pub->ready, rp_net_pub->ip, rp_net_pub->ssid);
 	for (;;) {
 		rp_m5_service_shell();

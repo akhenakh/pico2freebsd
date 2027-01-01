@@ -431,7 +431,7 @@ rp2350_vm_init(void *dummy __unused)
 	uma_startup1(virtual_avail);
 	virtual_end = 0x2007f000;
 
-	printf("rp2350: FreeBSD VM: %u pages; UMA ready\n", vm_cnt.v_page_count);
+	printf("rp2350: VM: %u pages; UMA ready\n", vm_cnt.v_page_count);
 }
 SYSINIT(rp2350_vm, SI_SUB_VM, SI_ORDER_FIRST, rp2350_vm_init, NULL);
 
@@ -476,7 +476,7 @@ rp2350_m2_selftest(void *dummy __unused)
 	}
 	free(a, M_TEMP);
 	free(b, M_TEMP);
-	printf("rp2350: FreeBSD UMA malloc/free selftest OK\n");
+	printf("rp2350: UMA malloc/free self-test passed\n");
 }
 SYSINIT(rp2350_m2_selftest, SI_SUB_VM_CONF, SI_ORDER_ANY,
     rp2350_m2_selftest, NULL);

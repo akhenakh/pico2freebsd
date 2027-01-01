@@ -12,13 +12,13 @@ timeout 10 "$sim" -fw "$root/build/freebsd-rp2350.elf" \
 	-seconds 1 -wall-timeout 10s -log-format text \
 	-expect "Copyright (c) 1992-2025 The FreeBSD Project." \
 	-expect "FreeBSD 15.2-RELEASE-p0 RP2350 (Cortex-M33) arm" \
-	-expect "rp2350: FreeBSD M3 ULE scheduler + locks ready" \
-	-expect "rp2350: FreeBSD VM:" \
-	-expect "rp2350: FreeBSD UMA malloc/free selftest OK" \
-	-expect "rp2350: M4 loaded" \
-	-expect "rp2350: M4 VFS/ramfs/syscall/userland selftest OK" \
-	-expect "rp2350: M3 kthread/mutex/sx/sleepq/callout selftest OK" \
-	-expect "rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)" \
+	-expect "rp2350: ULE scheduler and locks initialized" \
+	-expect "rp2350: VM:" \
+	-expect "rp2350: UMA malloc/free self-test passed" \
+	-expect "rp2350: loaded" \
+	-expect "rp2350: VFS/ramfs/syscall/userland self-test passed" \
+	-expect "rp2350: locking/sleepqueue/callout self-test passed" \
+	-expect "rp2350: Cortex-M33 machine dependent initialization complete" \
 	-stop-on-expect >"$log" 2>/dev/null
 cat "$log"
-echo "M4 OK (M1-M4)"
+echo "FreeBSD/RP2350 boot/VM/scheduler/VFS test OK"

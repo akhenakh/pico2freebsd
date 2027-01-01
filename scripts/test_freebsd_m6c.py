@@ -128,7 +128,7 @@ def main():
         booted = False
         while time.monotonic() < deadline:
             data = log.read_bytes()
-            if f"rp2350: {label} sshd listening on 10.0.2.15:22".encode() in data:
+            if b"rp2350: sshd listening on 10.0.2.15:22" in data:
                 booted = True
                 break
             if proc.poll() is not None:
@@ -161,7 +161,7 @@ def main():
             checks = [
                 ("ssh exec exit status", rc == 0, f"rc={rc} err={err[-300:]!r}"),
                 ("core0 FreeBSD uname", "FreeBSD 15.2-RELEASE-p0 RP2350" in out, out),
-                ("core0/core1 split line", f"core0=FreeBSD kernel+SSH core1=CYW43439 raw bridge ({label})" in out, out),
+                ("core0/core1 split line", "core0=FreeBSD kernel+SSH core1=CYW43439 raw bridge" in out, out),
                 ("cat /hello.txt via FreeBSD VFS", "hello from FreeBSD ramfs" in out, out),
                 ("ls ramfs", "hello.txt" in out and "created.txt" in out, out),
                 ("ifconfig et0", "et0:" in out and "10.0.2.15" in out and
@@ -177,7 +177,7 @@ def main():
                  "ntp: 10.0.2.2:123 reply 48 bytes" in out_i and
                  "inet: ip=" in out_i and
                  "Teaching labs:" in out_i and "execve(59)" in out_i and
-                 "kern.bootverbose=" in out_i and "rp2350: M7c" in out_i,
+                 "kern.bootverbose=" in out_i and "rp2350: SysTick" in out_i,
                  f"rc={rc_i} out={out_i[-1000:]!r} err={err_i[-300:]!r}"),
                 ("ssh publickey auth", rc_k == 0 and "root" in out_k and
                  "hello from FreeBSD ramfs" in out_k,
@@ -190,15 +190,15 @@ def main():
                     print(f"  detail: {detail}")
         console = log.read_text(errors="replace")
         for needle in [
-            "rp2350: M4 VFS/ramfs/syscall/userland selftest OK",
-            "rp2350: M6 FreeBSD mbuf/socket/netinet loopback selftest OK",
-            "rp2350: M7a DHCP lease 10.0.2.15 mask 255.255.255.0 "
+            "rp2350: VFS/ramfs/syscall/userland self-test passed",
+            "rp2350: mbuf/socket/netinet loopback self-test passed",
+            "rp2350: DHCP lease 10.0.2.15 mask 255.255.255.0 "
             "gw 10.0.2.2",
-            "rp2350: M6b raw Ethernet UDP/NTP selftest OK",
-            "rp2350: M3 kthread/mutex/sx/sleepq/callout selftest OK",
-            "rp2350: M7c SysTick 100 Hz hardware timer enabled",
-            "rp2350: M7c SysTick/PendSV ticks=",
-            f"rp2350: {label} sshd listening on 10.0.2.15:22",
+            "rp2350: et0: UDP/NTP self-test passed",
+            "rp2350: locking/sleepqueue/callout self-test passed",
+            "rp2350: SysTick 100 Hz kernel clock enabled",
+            "rp2350: SysTick/PendSV ticks=",
+            "rp2350: sshd listening on 10.0.2.15:22",
         ]:
             good = needle in console
             print(f"{'ok' if good else 'FAIL'}: console contains {needle!r}")

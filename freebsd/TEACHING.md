@@ -1,7 +1,9 @@
 # Teaching and observability guide
 
-This port is a teaching vehicle: it boots real FreeBSD 15.2 kernel source on a
-bare-metal Cortex-M33, with a small, explicitly documented RP2350 port layer.
+> **Experimental / teaching project.** This is a research and teaching port,
+> not a production FreeBSD port. It boots real FreeBSD 15.2 kernel source on a
+> bare-metal Cortex-M33 with a small, explicitly documented RP2350 port layer;
+> expect simplified subsystems and incomplete FreeBSD compatibility.
 Use this guide to separate **upstream FreeBSD code** from **RP2350 glue**, run
 the labs from the kernel shell, and inspect what the kernel is doing.
 
@@ -85,12 +87,12 @@ Useful boot markers to follow in the console/WASM log:
 
 - `M1 SYSINIT` -> real `mi_startup()` ran
 - `FreeBSD VM: ... pages; UMA ready`, `UMA malloc/free selftest OK`
-- `M4 ramfs mounted`, `M4 loaded ... userland image`
-- `M6 FreeBSD mbuf/socket/netinet loopback selftest OK`
-- `M7a DHCP lease ...`
-- `M6b raw Ethernet UDP/NTP selftest OK`
-- `M7c SysTick/PendSV ticks=...`
-- `M6d sshd listening on 10.0.2.15:22`
+- `rp2350: ramfs mounted on / (vnode/VOP)`, `rp2350: loaded ... userland image`
+- `rp2350: mbuf/socket/netinet loopback self-test passed`
+- `rp2350: DHCP lease ...`
+- `rp2350: et0: UDP/NTP self-test passed`
+- `rp2350: SysTick/PendSV ticks=...`
+- `rp2350: sshd listening on 10.0.2.15:22`
 
 ## Lab exercises
 

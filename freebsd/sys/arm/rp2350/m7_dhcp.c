@@ -343,7 +343,7 @@ rp_m7_dhcp_run(void)
 		m7_fmt_ip(ack.mask, maskb, sizeof(maskb));
 		m7_fmt_ip(ack.gateway, gwb, sizeof(gwb));
 		m7_fmt_ip(ack.dns, dnsb, sizeof(dnsb));
-		printf("rp2350: M7a DHCP lease %s mask %s gw %s dns %s "
+		printf("rp2350: DHCP lease %s mask %s gw %s dns %s "
 		    "lease %us\n", ipb, maskb, gwb, dnsb,
 		    (unsigned)ack.lease);
 	}
@@ -352,6 +352,6 @@ out:
 	if (so != NULL)
 		soclose(so);
 	if (error != 0)
-		printf("rp2350: M7a DHCP FAILED: %d\n", error);
+		printf("rp2350: DHCP failed: %d\n", error);
 	return (error);
 }

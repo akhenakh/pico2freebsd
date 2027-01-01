@@ -1,5 +1,12 @@
 # FreeBSD/RP2350 kernel port
 
+> **Experimental / teaching port.** This directory contains a research and
+> teaching port of FreeBSD 15.2 to the Raspberry Pi RP2350 (Cortex-M33). It is
+> not a supported FreeBSD architecture and is not suitable for production.
+> The goal is to run genuine FreeBSD kernel subsystems on a small bare-metal
+> target and to document exactly which pieces are unmodified FreeBSD, port
+> glue, or simplified teaching implementations.
+
 This directory holds the **real FreeBSD 15.2 kernel port** for the RP2350
 Cortex-M33, kept alongside the existing Pico2BSD network/SSH prototype so the
 working board image remains available as a test oracle.
@@ -30,8 +37,8 @@ working board image remains available as a test oracle.
     supplies the no-MMU identity pmap, contiguous `kmem_*` helpers, minimal
     `pcpu`/`counter(9)` and lock/sysctl/sleep placeholders until M3.
   - Boot-time self-test allocates, zero-checks, corrupt-checks and frees UMA
-    buffers; output: `rp2350: FreeBSD VM: <N> pages; UMA ready` and
-    `rp2350: FreeBSD UMA malloc/free selftest OK`.
+    buffers; output: `rp2350: VM: <N> pages; UMA ready` and
+    `rp2350: UMA malloc/free self-test passed`.
 - **M3 — DONE:** real FreeBSD locks, sleepqueue, callouts and ULE scheduler.
   - Imported unmodified: `kern_mutex.c`, `kern_rwlock.c`, `kern_sx.c`,
     `kern_condvar.c`, `subr_sleepqueue.c`, `subr_turnstile.c`,
@@ -48,8 +55,7 @@ working board image remains available as a test oracle.
   - Boot self-test creates two kernel threads via `kthread_add`; one holds an
     `sx` and sleeps on a callout timeout, the other blocks contending on the
     `sx`; the timeout fires from `cpu_idle`, wakes thread 0, which releases
-    the `sx` and wakes thread 1: `rp2350: M3 kthread/mutex/sx/sleepq/callout
-    selftest OK`.
+    the `sx` and wakes thread 1: `rp2350: locking/sleepqueue/callout self-test passed`.
 - **M4 — DONE:** FreeBSD vnode/VOP ramfs, syscall layer, flat Thumb userland.
   - `sys/kern/subr_uio.c` and generated `vnode_if.c` / `vnode_if.h` from
     FreeBSD 15.2 are imported, so file I/O uses real FreeBSD `uiomove()` and
@@ -66,7 +72,7 @@ working board image remains available as a test oracle.
     `0x20078000`, embedded in the kernel flash and copied into reserved SRAM.
     It opens/reads `/hello.txt`, creates and writes `/created.txt`, reads it
     back, calls `getdirentries("/")`, and exits: the kernel prints
-    `rp2350: M4 VFS/ramfs/syscall/userland selftest OK`.
+    `rp2350: VFS/ramfs/syscall/userland self-test passed`.
   - Full FreeBSD `vfs_subr.c`/namecache/exec plumbing is not imported yet;
     the port VFS core resolves paths directly over `VOP_LOOKUP` and executes
     the flat image in privileged thread mode (no MMU/MPU isolation).
@@ -125,9 +131,9 @@ working board image remains available as a test oracle.
     listener, connects a client via the real three-way handshake, accepts
     with `solisten_dequeue`/`soaccept`, exchanges data both ways with
     `sosend`/`soreceive`, then does a UDP bind/sendto/recvfrom exchange.
-    Output: `rp2350: M6 lo0 up ...`, `rp2350: M6 TCP loopback
-    send/recv/accept OK`, `rp2350: M6 UDP loopback send/recv OK`,
-    `rp2350: M6 FreeBSD mbuf/socket/netinet loopback selftest OK`.
+    Output: `rp2350: lo0: up, loopback 127.0.0.1/8 ...`, `rp2350: TCP loopback self-test passed ...`,
+    `rp2350: UDP loopback self-test passed ...`,
+    `rp2350: mbuf/socket/netinet loopback self-test passed`.
 - **M6b — DONE:** raw CYW43439 Ethernet bridge core 1 + FreeBSD `et0` stack.
   - A new Pico SDK target `pico2bsd_netraw` (`src/main_m6.c`, `src/rawbridge.c`,
     `src/rawbridge_abi.h`) links `pico_cyw43_arch_poll` with `CYW43_LWIP=0`,
@@ -144,8 +150,8 @@ working board image remains available as a test oracle.
     then sends a 48-byte NTP UDP request through the real FreeBSD
     `udp_send`/`ip_output`/mbuf stack and verifies the echoed NTP reply from
     the simulator, received via `et0` -> `ip_input` -> UDP socket:
-    `rp2350: M6b raw Ethernet et0 up ...`, `rp2350: M6b ARP 10.0.2.2
-    resolved ...`, `rp2350: M6b raw Ethernet UDP/NTP selftest OK`.
+    `rp2350: et0: raw Ethernet bridge up ...`, `rp2350: et0: ARP 10.0.2.2 resolved ...`,
+    `rp2350: et0: UDP/NTP self-test passed`.
   - Memory rebalance: raw core 1 ends at SRAM `0x200062a8` and is bounded by
     `HEAP_LIMIT=0x20008000`; the FreeBSD M6b kernel starts at `0x20008000`
     (`0x77000` aperture, userland still at `0x20078000`, stack
@@ -182,7 +188,7 @@ working board image remains available as a test oracle.
     PendSV every tick as a deferred reschedule hook (`rp2350_systick_isr`/
     `rp2350_pendsv_isr`); `rp2350_poll_time` consumes hardware tick counts for
     FreeBSD `ticks`/`sched_clock`, and the M3 selftest logs
-    `rp2350: M7c SysTick/PendSV ticks=... pendsv=...`.  Scheduling remains
+    `rp2350: SysTick/PendSV ticks=... pendsv=...`.  Scheduling remains
     cooperative at kernel safe points; full preemptive switching and
     unprivileged MPU isolation are still future work.
   - SSH public-key authentication is supported.  The sshd seeds
@@ -203,7 +209,7 @@ working board image remains available as a test oracle.
   - The flat Thumb userland test creates `/etc`, writes and verifies a
     768-byte `/etc/motd`, checks `mkdir`/`unlink`, and still exercises
     `open`/`read`/`write`/`getdirentries`; output shows
-    `rp2350: M4 loaded 2892-byte userland image` and the ramfs selftest.
+    `rp2350: loaded ...-byte userland image` and the ramfs selftest.
   - The kernel SSH shell now supports `ls [PATH]`, `cat PATH`,
     `echo TEXT [> PATH]`, `mkdir PATH`, `rm PATH`, `pwd`, `whoami`,
     `uname`, and DHCP-aware `ifconfig`.  Shell scratch buffers live in the
@@ -217,7 +223,7 @@ working board image remains available as a test oracle.
     `rp_m6b_configure()`.
   - `ifconfig` on the kernel SSH shell now reports the DHCP-derived address,
     mask, broadcast, gateway, DNS and lease state; the boot log prints
-    `rp2350: M7a DHCP lease 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2
+    `rp2350: DHCP lease 10.0.2.15 mask 255.255.255.0 gw 10.0.2.2
     dns 10.0.2.3 lease 86400s`.  M6b/m6c/m6d tests assert the lease.
 - **M6d / cleanup — DONE:** final FreeBSD SSH image and top-level default.
   - `M6D_NET=1 ./freebsd/build.sh` builds the final `M6d` variant from the
@@ -367,7 +373,7 @@ FreeBSD is a registered trademark of The FreeBSD Foundation.
 FreeBSD 15.2-RELEASE-p0 RP2350 (Cortex-M33) arm
 clang (RP2350 bare-metal target)
 WARNING: 32-bit kernels are deprecated and may be removed in FreeBSD 16.0.
-rp2350: Cortex-M33 machine layer ready (M1 SYSINIT)
+rp2350: Cortex-M33 machine dependent initialization complete
 ```
 
 ## How the kernel is put together

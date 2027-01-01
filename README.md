@@ -1,5 +1,12 @@
 # FreeBSD/RP2350 (Pico2BSD)
 
+> **Experimental, teaching-oriented port.** This is not a production
+> FreeBSD platform port. It exists to make real FreeBSD 15.2 kernel source
+> (SYSINIT, VM/UMA, locks, scheduler, VFS, mbuf/socket/netinet, SSH) observable
+> and hackable on a small Cortex-M33 board. Expect port glue, reduced feature
+> coverage, no MMU isolation, and a focused FreeBSD-ABI userland rather than a
+> complete FreeBSD userland.
+
 A bootable **FreeBSD 15.2-derived port for the Raspberry Pi Pico 2 W**
 (RP2350A, dual Cortex-M33, 520 KiB SRAM, 4 MiB flash, CYW43439 Wi-Fi).
 
@@ -110,9 +117,12 @@ is a matter of rebuilding with `./build.sh` and running `task dist:build`.
 
 ## Real FreeBSD kernel port (`freebsd/`)
 
-**Milestones M1–M7c are working.** The staged port lives under `freebsd/`
-and builds unmodified FreeBSD 15.2-RELEASE sources from an external source
-tree together with Cortex-M33 port glue:
+**The port is functional and experimental.** Development was organized in
+milestones (M1–M9); those names are development history only and no longer
+appear in the boot console. Boot output uses descriptive FreeBSD-style
+messages (VM/UMA, ramfs mount, `lo0`/`et0`, DHCP, `sshd`). The staged port
+lives under `freebsd/` and builds unmodified FreeBSD 15.2-RELEASE sources from
+an external source tree together with Cortex-M33 port glue:
 
 - **M1–M4:** real SYSINIT boot; no-MMU VM/UMA/malloc; locks, sleepqueue,
   callouts and ULE scheduler; VFS ramfs (18 inodes, 1 KiB files), FreeBSD

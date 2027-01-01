@@ -52,12 +52,6 @@
 #define PICO2BSD_ROOT_PASSWORD "freebsd"
 #endif
 
-#ifdef RP2350_M6D_NET
-#define RP_M6_LABEL "M6d"
-#else
-#define RP_M6_LABEL "M6c"
-#endif
-
 #define SSH_SERVER_VERSION "SSH-2.0-pico2bsd_0.1"
 #define SSH_PKT_MAX 4096
 #define SSH_CLIENT_CHANNEL_MAX 4096
@@ -1062,7 +1056,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		ssh_out_append(out, cap, &len,
 		    "FreeBSD 15.2-RELEASE-p0 RP2350 (Cortex-M33) arm\n");
 		ssh_out_append(out, cap, &len,
-		    "core0=FreeBSD kernel+SSH core1=CYW43439 raw bridge (" RP_M6_LABEL ")\n");
+		    "core0=FreeBSD kernel+SSH core1=CYW43439 raw bridge\n");
 	} else if (strncmp(cmd, "cat ", 4) == 0) {
 		char *path = ssh_bufs->shell_path;
 		int n = rp_m4_read_file(cmd + 4, out, cap);
@@ -1164,7 +1158,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		ssh_out_append(out, cap, &len, "root\n");
 	} else if (strcmp(cmd, "help") == 0) {
 		ssh_out_append(out, cap, &len,
-		    "FreeBSD/RP2350 " RP_M6_LABEL " shell: uname, cat PATH, ls [PATH], "
+		    "FreeBSD/RP2350 shell: uname, cat PATH, ls [PATH], "
 		    "mkdir PATH, rm PATH, echo TEXT [> PATH], pwd, whoami, ifconfig, "
 		    "ps, vmstat, sysctl, arp, route, netstat, ntp, verbose, dmesg, trace, labs\n");
 	} else if (strncmp(cmd, "mkdir ", 6) == 0) {
@@ -1796,7 +1790,7 @@ static ssh_handle_connection(struct socket *so)
 	ssh_out.active = false;
 	bzero(&ssh_in, sizeof(ssh_in));
 	bzero(&ssh_out, sizeof(ssh_out));
-	printf("rp2350: " RP_M6_LABEL " sshd connection accepted\n");
+	printf("rp2350: sshd connection accepted\n");
 	if (ssh_do_kex())
 		ssh_session_data();
 	ssh_tcp_flush();
@@ -1804,7 +1798,7 @@ static ssh_handle_connection(struct socket *so)
 		ssh_so = NULL;
 		soclose(so);
 	}
-	printf("rp2350: " RP_M6_LABEL " sshd connection closed\n");
+	printf("rp2350: sshd connection closed\n");
 	ssh_in_session = false;
 	if (ssh_bufs != NULL) {
 		free(ssh_bufs, M_TEMP);
@@ -1823,14 +1817,14 @@ rp_m6c_sshd_thread(void *arg __unused)
 	curthread->td_realucred = thread0.td_realucred;
 	uma_reclaim(UMA_RECLAIM_DRAIN);
 	if (rp_m7c_auth_seed() != 0)
-		printf("rp2350: " RP_M6_LABEL " authorized key seed failed\n");
+		printf("rp2350: sshd: authorized key seed failed\n");
 
 	for (i = 0; i < 5000 && !rp_m6b_link_up(); i++) {
 		rp_m6b_net_poll();
 		DELAY(100);
 	}
 	if (!rp_m6b_link_up()) {
-		printf("rp2350: " RP_M6_LABEL " sshd FAILED: et0 link down\n");
+		printf("rp2350: sshd failed: et0 link down\n");
 		goto done;
 	}
 	for (i = 0; i < 20000 && !rp_m6b_dhcp_configured(); i++) {
@@ -1839,15 +1833,15 @@ rp_m6c_sshd_thread(void *arg __unused)
 		DELAY(100);
 	}
 	if (!ssh_crypto_ready && ssh_crypto_setup() != 0) {
-		printf("rp2350: " RP_M6_LABEL " sshd FAILED: crypto init\n");
+		printf("rp2350: sshd failed: crypto init\n");
 		goto done;
 	}
-	printf("rp2350: " RP_M6_LABEL " sshd crypto ready (%u-byte host key blob)\n",
+	printf("rp2350: sshd: crypto ready (%u-byte host key blob)\n",
 	    (unsigned)ssh_host_key_blob_len);
 	error = socreate(PF_INET, &lso, SOCK_STREAM, IPPROTO_TCP,
 	    curthread->td_ucred, curthread);
 	if (error != 0) {
-		printf("rp2350: " RP_M6_LABEL " sshd socreate failed: %d\n", error);
+		printf("rp2350: sshd: socreate failed: %d\n", error);
 		goto done;
 	}
 	bzero(&sin, sizeof(sin));
@@ -1859,10 +1853,10 @@ rp_m6c_sshd_thread(void *arg __unused)
 	if (error == 0)
 		error = solisten(lso, 2, curthread);
 	if (error != 0) {
-		printf("rp2350: " RP_M6_LABEL " sshd bind/listen failed: %d\n", error);
+		printf("rp2350: sshd: bind/listen failed: %d\n", error);
 		goto done;
 	}
-	printf("rp2350: " RP_M6_LABEL " sshd listening on 10.0.2.15:22 "
+	printf("rp2350: sshd listening on 10.0.2.15:22 "
 	    "(FreeBSD TCP sockets)\n");
 	for (;;) {
 		rp_m6b_net_poll();
@@ -1889,6 +1883,6 @@ rp_m6c_start(void *dummy __unused)
 {
 	if (kthread_add(rp_m6c_sshd_thread, NULL, NULL, NULL, 0, 0,
 	    "sshd") != 0)
-		panic(RP_M6_LABEL ": sshd kthread_add failed");
+		panic("sshd: kthread_add failed");
 }
 SYSINIT(rp2350_m6c_start, SI_SUB_LAST, SI_ORDER_SEVENTH, rp_m6c_start, NULL);

@@ -11,15 +11,15 @@ trap 'rm -f "$log"' EXIT
 timeout 15 "$sim" -fw "$root/build/freebsd-rp2350-m6.elf" \
 	-seconds 1 -wall-timeout 12s -log-format text \
 	-expect "FreeBSD 15.2-RELEASE-p0 RP2350 (Cortex-M33) arm" \
-	-expect "rp2350: FreeBSD M3 ULE scheduler + locks ready" \
-	-expect "rp2350: FreeBSD VM:" \
-	-expect "rp2350: FreeBSD UMA malloc/free selftest OK" \
-	-expect "rp2350: M4 VFS/ramfs/syscall/userland selftest OK" \
-	-expect "rp2350: M6 lo0 up (127.0.0.1/8, FreeBSD mbuf/netinet/socket)" \
-	-expect "rp2350: M6 TCP loopback send/recv/accept OK" \
-	-expect "rp2350: M6 UDP loopback send/recv OK" \
-	-expect "rp2350: M6 FreeBSD mbuf/socket/netinet loopback selftest OK" \
-	-expect "rp2350: M3 kthread/mutex/sx/sleepq/callout selftest OK" \
+	-expect "rp2350: ULE scheduler and locks initialized" \
+	-expect "rp2350: VM:" \
+	-expect "rp2350: UMA malloc/free self-test passed" \
+	-expect "rp2350: VFS/ramfs/syscall/userland self-test passed" \
+	-expect "rp2350: lo0: up, loopback 127.0.0.1/8 (FreeBSD mbuf/socket/netinet)" \
+	-expect "rp2350: TCP loopback self-test passed" \
+	-expect "rp2350: UDP loopback self-test passed" \
+	-expect "rp2350: mbuf/socket/netinet loopback self-test passed" \
+	-expect "rp2350: locking/sleepqueue/callout self-test passed" \
 	-stop-on-expect >"$log" 2>/dev/null
 cat "$log"
-echo "M6a OK (M1-M6)"
+echo "FreeBSD/RP2350 loopback network test OK"

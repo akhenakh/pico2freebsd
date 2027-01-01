@@ -84,14 +84,14 @@ def main():
         booted = False
         while time.monotonic() < deadline:
             data = LOG.read_bytes()
-            if b"M5 mailbox service ready" in data:
+            if b"rp2350: mailbox service ready" in data:
                 booted = True
                 break
             if proc.poll() is not None:
                 break
             time.sleep(0.05)
         if not booted:
-            print("FAIL: M5 mailbox service did not become ready", file=sys.stderr)
+            print("FAIL: mailbox service did not become ready", file=sys.stderr)
             ok = False
         else:
             time.sleep(0.2)
@@ -112,9 +112,9 @@ def main():
                     print(f"  detail: {detail}")
         console = LOG.read_text(errors="replace")
         for needle in [
-            "rp2350: M4 VFS/ramfs/syscall/userland selftest OK",
-            "rp2350: M3 kthread/mutex/sx/sleepq/callout selftest OK",
-            "rp2350: M5 mailbox service ready",
+            "rp2350: VFS/ramfs/syscall/userland self-test passed",
+            "rp2350: locking/sleepqueue/callout self-test passed",
+            "rp2350: mailbox service ready",
         ]:
             good = needle in console
             print(f"{'ok' if good else 'FAIL'}: console contains {needle!r}")
@@ -133,7 +133,7 @@ def main():
     if not ok:
         print(f"logs: {LOG} {ERRLOG}", file=sys.stderr)
         sys.exit(1)
-    print("M5 OK")
+    print("FreeBSD/RP2350 dual-core mailbox test OK")
 
 
 if __name__ == "__main__":

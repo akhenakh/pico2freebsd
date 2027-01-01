@@ -825,7 +825,7 @@ rp2350_m3_early_init(void)
 	sched_init();
 	rp_last_tick_us = rp2350_usec();
 	rp2350_systick_init();
-	printf("rp2350: FreeBSD M3 ULE scheduler + locks ready\n");
+	printf("rp2350: ULE scheduler and locks initialized\n");
 }
 
 /* ---- M3 self-test threads and completion probe ---- */
@@ -859,8 +859,8 @@ rp_m3_worker(void *arg)
 		rp_m3_done++;
 	}
 	if (rp_m3_done == 2) {
-		printf("rp2350: M3 kthread/mutex/sx/sleepq/callout selftest OK\n");
-		printf("rp2350: M7c SysTick/PendSV ticks=%u pendsv=%u\n",
+		printf("rp2350: locking/sleepqueue/callout self-test passed\n");
+		printf("rp2350: SysTick/PendSV ticks=%u pendsv=%u\n",
 		    (unsigned)rp2350_systick_ticks,
 		    (unsigned)rp2350_pendsv_count);
 	}

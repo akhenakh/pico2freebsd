@@ -964,7 +964,7 @@ rp_m6_net_init(void *arg __unused)
 	rp_lo_nhop.gw_sa.sa_family = AF_INET;
 	rp_lo_nhop.gw_sa.sa_len = sizeof(struct sockaddr_in);
 
-	printf("rp2350: M6 lo0 up (127.0.0.1/8, FreeBSD mbuf/netinet/socket)\n");
+	printf("rp2350: lo0: up, loopback 127.0.0.1/8 (FreeBSD mbuf/socket/netinet)\n");
 }
 SYSINIT(rp2350_m6_net, SI_SUB_PROTO_DOMAIN, SI_ORDER_FIFTH,
     rp_m6_net_init, NULL);
@@ -1027,11 +1027,11 @@ rp_m6_tcp_test(void)
 	uint16_t cport;
 	int error, i;
 
-	printf("rp2350: M6 TCP loopback selftest starting\n");
+	printf("rp2350: TCP loopback self-test starting\n");
 	error = socreate(PF_INET, &lso, SOCK_STREAM, IPPROTO_TCP,
 	    &rp_m6_cred, curthread);
 	if (error != 0) {
-		printf("rp2350: M6 TCP socreate(listen) failed: %d\n", error);
+		printf("rp2350: TCP socreate(listen) failed: %d\n", error);
 		return (error);
 	}
 	bzero(&sin, sizeof(sin));
@@ -1043,19 +1043,19 @@ rp_m6_tcp_test(void)
 	if (error == 0)
 		error = solisten(lso, 4, curthread);
 	if (error != 0) {
-		printf("rp2350: M6 TCP bind/listen failed: %d\n", error);
+		printf("rp2350: TCP bind/listen failed: %d\n", error);
 		goto done;
 	}
 
 	error = socreate(PF_INET, &cso, SOCK_STREAM, IPPROTO_TCP,
 	    &rp_m6_cred, curthread);
 	if (error != 0) {
-		printf("rp2350: M6 TCP socreate(client) failed: %d\n", error);
+		printf("rp2350: TCP socreate(client) failed: %d\n", error);
 		return (error);
 	}
 	error = soconnect(cso, (struct sockaddr *)&sin, curthread);
 	if (error != 0) {
-		printf("rp2350: M6 TCP connect failed: %d\n", error);
+		printf("rp2350: TCP connect failed: %d\n", error);
 		goto done;
 	}
 	rp_m6_netisr_drain();
@@ -1070,12 +1070,12 @@ rp_m6_tcp_test(void)
 		DELAY(100);
 	}
 	if (aso == NULL) {
-		printf("rp2350: M6 TCP accept queue empty\n");
+		printf("rp2350: TCP accept queue empty\n");
 		error = ETIMEDOUT;
 		goto done;
 	}
 	if (error != 0) {
-		printf("rp2350: M6 TCP solisten_dequeue failed: %d\n", error);
+		printf("rp2350: TCP solisten_dequeue failed: %d\n", error);
 		goto done;
 	}
 
@@ -1083,36 +1083,36 @@ rp_m6_tcp_test(void)
 	error = rp_m6_send(cso, rp_m6_tcp_msg, sizeof(rp_m6_tcp_msg),
 	    NULL, MSG_DONTWAIT);
 	if (error != 0) {
-		printf("rp2350: M6 TCP send failed: %d\n", error);
+		printf("rp2350: TCP send failed: %d\n", error);
 		goto done;
 	}
 	rp_m6_netisr_drain();
 	bzero(rbuf, sizeof(rbuf));
 	error = rp_m6_recv(aso, rbuf, sizeof(rbuf), MSG_DONTWAIT);
 	if (error != 0) {
-		printf("rp2350: M6 TCP server recv failed: %d\n", error);
+		printf("rp2350: TCP server recv failed: %d\n", error);
 		goto done;
 	}
 	if (strcmp(rbuf, rp_m6_tcp_msg) != 0) {
-		printf("rp2350: M6 TCP data mismatch: '%s'\n", rbuf);
+		printf("rp2350: TCP data mismatch: '%s'\n", rbuf);
 		error = EIO;
 		goto done;
 	}
 	error = rp_m6_send(aso, rp_m6_tcp_reply, sizeof(rp_m6_tcp_reply),
 	    NULL, MSG_DONTWAIT);
 	if (error != 0) {
-		printf("rp2350: M6 TCP reply send failed: %d\n", error);
+		printf("rp2350: TCP reply send failed: %d\n", error);
 		goto done;
 	}
 	rp_m6_netisr_drain();
 	bzero(rbuf, sizeof(rbuf));
 	error = rp_m6_recv(cso, rbuf, sizeof(rbuf), MSG_DONTWAIT);
 	if (error != 0) {
-		printf("rp2350: M6 TCP client recv failed: %d\n", error);
+		printf("rp2350: TCP client recv failed: %d\n", error);
 		goto done;
 	}
 	if (strcmp(rbuf, rp_m6_tcp_reply) != 0) {
-		printf("rp2350: M6 TCP reply mismatch: '%s'\n", rbuf);
+		printf("rp2350: TCP reply mismatch: '%s'\n", rbuf);
 		error = EIO;
 		goto done;
 	}
@@ -1123,12 +1123,12 @@ rp_m6_tcp_test(void)
 	if (error != 0 || peer.sin_family != AF_INET ||
 	    peer.sin_addr.s_addr != sin.sin_addr.s_addr ||
 	    peer.sin_port != cport) {
-		printf("rp2350: M6 TCP soaccept failed: %d family=%d port=%u\n",
+		printf("rp2350: TCP soaccept failed: %d family=%d port=%u\n",
 		    error, peer.sin_family, ntohs(peer.sin_port));
 		error = error != 0 ? error : EINVAL;
 		goto done;
 	}
-	printf("rp2350: M6 TCP loopback send/recv/accept OK (%u bytes)\n",
+	printf("rp2350: TCP loopback self-test passed (%u bytes)\n",
 	    (unsigned)sizeof(rp_m6_tcp_msg));
 	error = 0;
 done:
@@ -1149,11 +1149,11 @@ rp_m6_udp_test(void)
 	char rbuf[64];
 	int error;
 
-	printf("rp2350: M6 UDP loopback selftest starting\n");
+	printf("rp2350: UDP loopback self-test starting\n");
 	error = socreate(PF_INET, &sso, SOCK_DGRAM, IPPROTO_UDP,
 	    &rp_m6_cred, curthread);
 	if (error != 0) {
-		printf("rp2350: M6 UDP socreate(server) failed: %d\n", error);
+		printf("rp2350: UDP socreate(server) failed: %d\n", error);
 		return (error);
 	}
 	bzero(&sin, sizeof(sin));
@@ -1163,20 +1163,20 @@ rp_m6_udp_test(void)
 	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	error = sobind(sso, (struct sockaddr *)&sin, curthread);
 	if (error != 0) {
-		printf("rp2350: M6 UDP bind failed: %d\n", error);
+		printf("rp2350: UDP bind failed: %d\n", error);
 		goto done;
 	}
 	error = socreate(PF_INET, &cso, SOCK_DGRAM, IPPROTO_UDP,
 	    &rp_m6_cred, curthread);
 	if (error != 0) {
-		printf("rp2350: M6 UDP socreate(client) failed: %d\n", error);
+		printf("rp2350: UDP socreate(client) failed: %d\n", error);
 		return (error);
 	}
 
 	error = rp_m6_send(cso, rp_m6_udp_msg, sizeof(rp_m6_udp_msg),
 	    (struct sockaddr *)&sin, MSG_DONTWAIT);
 	if (error != 0) {
-		printf("rp2350: M6 UDP send failed: %d\n", error);
+		printf("rp2350: UDP send failed: %d\n", error);
 		goto done;
 	}
 	rp_m6_netisr_drain();
@@ -1190,15 +1190,15 @@ rp_m6_udp_test(void)
 		error = soreceive(sso, NULL, &uio, NULL, NULL, &flags);
 	}
 	if (error != 0) {
-		printf("rp2350: M6 UDP recv failed: %d\n", error);
+		printf("rp2350: UDP recv failed: %d\n", error);
 		goto done;
 	}
 	if (strcmp(rbuf, rp_m6_udp_msg) != 0) {
-		printf("rp2350: M6 UDP data mismatch: '%s'\n", rbuf);
+		printf("rp2350: UDP data mismatch: '%s'\n", rbuf);
 		error = EIO;
 		goto done;
 	}
-	printf("rp2350: M6 UDP loopback send/recv OK (%u bytes)\n",
+	printf("rp2350: UDP loopback self-test passed (%u bytes)\n",
 	    (unsigned)sizeof(rp_m6_udp_msg));
 	error = 0;
 done:
@@ -1222,10 +1222,9 @@ rp_m6_test_thread(void *arg __unused)
 	tcp_error = rp_m6_tcp_test();
 	udp_error = rp_m6_udp_test();
 	if (tcp_error == 0 && udp_error == 0) {
-		printf("rp2350: M6 FreeBSD mbuf/socket/netinet loopback "
-		    "selftest OK\n");
+		printf("rp2350: mbuf/socket/netinet loopback self-test passed\n");
 	} else {
-		printf("rp2350: M6 loopback selftest FAILED (tcp=%d udp=%d)\n",
+		printf("rp2350: loopback self-test failed (tcp=%d udp=%d)\n",
 		    tcp_error, udp_error);
 	}
 	for (;;)

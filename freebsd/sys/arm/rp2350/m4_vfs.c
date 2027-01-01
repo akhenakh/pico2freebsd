@@ -773,7 +773,7 @@ rp_ramfs_init(void)
 			    RPDEV_CONSOLE);
 		}
 	}
-	printf("rp2350: M4 ramfs mounted at / (FreeBSD vnode/VOP layer)\n");
+	printf("rp2350: ramfs mounted on / (vnode/VOP)\n");
 }
 
 /* ---- FreeBSD ABI path walk / fd / syscalls ---- */
@@ -1452,9 +1452,9 @@ rp_proc_terminate(struct thread *td, int sig)
 	if (p == rp_main_proc) {
 		rp_user_done = 1;
 		rp_user_exit_code = 128 + (sig & 0x7f);
-		printf("rp2350: M4 userland killed by signal %d\n", sig);
+		printf("rp2350: userland killed by signal %d\n", sig);
 	} else {
-		printf("rp2350: M4 child pid=%d killed by signal %d\n",
+		printf("rp2350: child pid=%d killed by signal %d\n",
 		    td->td_proc != NULL ? td->td_proc->p_pid : -1, sig);
 	}
 	for (;;)
@@ -1512,9 +1512,9 @@ rp_exit_sys(struct thread *td, void *uap)
 	if (p == rp_main_proc) {
 		rp_user_exit_code = code;
 		rp_user_done = 1;
-		printf("rp2350: M4 userland exit(%d)\n", code);
+		printf("rp2350: userland exit(%d)\n", code);
 		if (code == 0)
-			printf("rp2350: M4 VFS/ramfs/syscall/userland selftest OK\n");
+			printf("rp2350: VFS/ramfs/syscall/userland self-test passed\n");
 #ifdef RP2350_M5_NET
 		rp_exit_pending = 1;
 		return (0);
@@ -1524,7 +1524,7 @@ rp_exit_sys(struct thread *td, void *uap)
 			tsleep(&rp_wait_chan, PNOLOCK, "uexit", 0);
 #endif
 	} else {
-		printf("rp2350: M4 child pid=%d exit(%d)\n",
+		printf("rp2350: child pid=%d exit(%d)\n",
 		    td->td_proc != NULL ? td->td_proc->p_pid : -1, code);
 		for (;;)
 			tsleep(&rp_wait_chan, PNOLOCK, "uexit", 0);
@@ -2003,7 +2003,7 @@ rp_m4_user_thread(void *arg __unused)
 {
 	void (*entry)(void) = (void (*)(void))(RP_USER_ADDR | 1u);
 
-	printf("rp2350: M4 entering flat userland at 0x%x\n", RP_USER_ADDR);
+	printf("rp2350: entering userland at 0x%x\n", RP_USER_ADDR);
 #ifndef RP2350_M5_NET
 	{
 		extern void rp_user_enter(uint32_t entry, uint32_t stack_top);
@@ -2020,9 +2020,9 @@ rp_m4_user_thread(void *arg __unused)
 	entry();
 #endif
 	if (!rp_user_done)
-		printf("rp2350: M4 userland returned without exit\n");
+		printf("rp2350: userland returned without exit\n");
 	else if (rp_user_exit_code != 0)
-		printf("rp2350: M4 userland failed (exit %d)\n",
+		printf("rp2350: userland failed (exit %d)\n",
 		    rp_user_exit_code);
 	for (;;)
 		tsleep(&rp_user_done, PNOLOCK, "user", 0);
@@ -2039,7 +2039,7 @@ rp_m4_init(void *dummy __unused)
 	memset((void *)RP_USER_ADDR, 0, 0x3000);
 	memcpy((void *)RP_USER_ADDR, rp_user_blob_start, len);
 	__asm __volatile("dsb\n\tisb" : : : "memory");
-	printf("rp2350: M4 loaded %lu-byte userland image\n", (u_long)len);
+	printf("rp2350: loaded %lu-byte userland image\n", (u_long)len);
 }
 SYSINIT(rp2350_m4_init, SI_SUB_VFS, SI_ORDER_FIRST, rp_m4_init, NULL);
 
