@@ -305,7 +305,7 @@ static struct rp_kthread rp_kthreads[RP_KTHREAD_MAX] __attribute__((aligned(32))
 #ifdef RP2350_M5_NET
 #define	RP_KPROC_MAX	4
 #else
-#define	RP_KPROC_MAX	8
+#define	RP_KPROC_MAX	6
 #endif
 static struct proc rp_procs[RP_KPROC_MAX] __attribute__((aligned(16)));
 static struct pstats rp_pstats[RP_KPROC_MAX];

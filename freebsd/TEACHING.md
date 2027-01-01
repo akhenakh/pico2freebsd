@@ -129,7 +129,7 @@ The port stays honest about areas still under construction: userland runs
 unprivileged under MPU/PSP with per-process stack isolation and kernel-pointer
 validation, and SysTick/PendSV timer-preempts userland threads, but there is
 still no MMU/per-process address space (code/args are shared flat, `fork`
-copies the user stack, no `vfork`/full signal handlers); kernel threads switch
+copies the user stack, `vfork` emulates parent blocking); kernel threads switch
 cooperatively; ramfs is in-memory; and the Ethernet/ARP/route edge is a focused
 port layer rather than full `sys/net/if_ethersubr` + LLTABLE/route, though
 `netstat` reads real FreeBSD `ipstat`/`tcpstat`/`udpstat` counters. USB CDC

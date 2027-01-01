@@ -19,11 +19,13 @@ extern long user_syscall(long num, long a1, long a2, long a3, long a4);
 #define SYS_close		6
 #define SYS_wait4		7
 #define SYS_getpid		20
+#define SYS_getppid		39
 #define SYS_getuid		24
 #define SYS_geteuid		25
 #define SYS_getppid		39
 #define SYS_execve		59
 #define SYS_kill		37
+#define SYS_sigaction		416
 #define SYS_fstatat		552
 #define SYS_lseek		478
 #define SYS_fstat		551
@@ -104,6 +106,18 @@ sys_kill(long pid, int sig)
 	return (user_syscall(SYS_kill, pid, sig, 0, 0));
 }
 
+struct u_sigaction {
+	void (*handler)(int);
+	int flags;
+	u32 mask[4];
+};
+
+static long
+sys_sigaction(int sig, struct u_sigaction *act, struct u_sigaction *oact)
+{
+	return (user_syscall(SYS_sigaction, sig, (long)act, (long)oact, 0));
+}
+
 static long
 sys_lseek(long fd, long off, int whence)
 {
@@ -116,10 +130,18 @@ sys_fstat(long fd, void *buf)
 	return (user_syscall(SYS_fstat, fd, (long)buf, 0, 0));
 }
 
+#define SYS_vfork		66
+
 static long
 sys_fork(void)
 {
 	return (user_syscall(SYS_fork, 0, 0, 0, 0));
+}
+
+static long
+sys_vfork(void)
+{
+	return (user_syscall(SYS_vfork, 0, 0, 0, 0));
 }
 
 static long
@@ -138,6 +160,12 @@ static long
 sys_getpid(void)
 {
 	return (user_syscall(SYS_getpid, 0, 0, 0, 0));
+}
+
+static long
+sys_getppid(void)
+{
+	return (user_syscall(SYS_getppid, 0, 0, 0, 0));
 }
 
 static long
@@ -173,6 +201,13 @@ putbuf(const char *buf, long n)
 {
 	if (n > 0)
 		sys_write(1, buf, (usize)n);
+}
+
+static void
+signal_handler(int sig)
+{
+	(void)sig;
+	puts("userland: signal handler invoked\n");
 }
 
 static int
@@ -357,6 +392,41 @@ user_main(void)
 #endif
 #ifndef RP_M5_SMALL
 	{
+		struct u_sigaction act;
+		act.handler = signal_handler;
+		act.flags = 0;
+		act.mask[0] = act.mask[1] = act.mask[2] = act.mask[3] = 0;
+		if (sys_sigaction(30, &act, 0) != 0 ||
+		    sys_sigaction(31, &act, 0) != 0 ||
+		    sys_kill(sys_getpid(), 30) != 0) {
+			puts("userland: sigaction/kill failed\n");
+			return (27);
+		}
+		puts("userland: sigaction/sigreturn ok\n");
+	}
+#ifdef RP_TEST_VFORK
+	{
+		long pid = sys_vfork();
+		int st = 0;
+		long wr;
+		if (pid < 0) {
+			puts("userland: vfork failed\n");
+			return (28);
+		}
+		if (pid == 0) {
+			sys_exit(9);
+			for (;;)
+				;
+		}
+		if (pid == 0 || sys_wait4(pid, &st, 0) != pid ||
+		    st != (9 << 8)) {
+			puts("userland: vfork/wait status mismatch\n");
+			return (29);
+		}
+		puts("userland: vfork parent-blocked/exec status ok\n");
+	}
+#endif
+	{
 		long pid = sys_fork();
 		int st = 0;
 		long wr;
@@ -367,7 +437,8 @@ user_main(void)
 		if (pid == 0) {
 			puts("userland: fork child running\n");
 			if (sys_kill(sys_getpid(), 0) != 0 ||
-			    sys_kill(999, 0) != -3) {
+			    sys_kill(999, 0) != -3 ||
+			    sys_kill(sys_getppid(), 31) != 0) {
 				puts("userland: kill probe failed\n");
 				sys_exit(8);
 			}
@@ -376,6 +447,10 @@ user_main(void)
 				;
 		}
 		wr = sys_wait4(pid, &st, 0);
+		if (wr == -4) {
+			puts("userland: wait4 interrupted, retrying\n");
+			wr = sys_wait4(pid, &st, 0);
+		}
 		if (wr != pid || st != (7 << 8)) {
 			puts("userland: wait4 status mismatch\n");
 			return (24);

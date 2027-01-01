@@ -68,6 +68,12 @@ extern char rp_user_blob_start[], rp_user_blob_end[];
 extern char rp_hello_blob_start[], rp_hello_blob_end[];
 
 #define	RP_USER_ADDR	0x20078000u
+#ifndef RP2350_M5_NET
+#define	RP_SIG_RESTORER_ADDR	(RP_USER_ADDR + 0x1f80u)
+static const uint8_t rp_sig_restorer[] = {
+	0x68, 0x46, 0x40, 0xf2, 0xa1, 0x17, 0x00, 0xdf, 0xfe, 0xe7
+};
+#endif
 #ifdef RP2350_M5_NET
 /* Keep the legacy M5 0x20048000 image's SRAM budget intact. */
 #define	RP_RAMFS_INODES	12
@@ -97,7 +103,7 @@ struct rp_inode {
 
 static struct rp_inode rp_inodes[RP_RAMFS_INODES];
 static struct rp_inode *rp_root;
-#define	RP_NCACHE	8
+#define	RP_NCACHE	4
 struct rp_ncache_ent {
 	int valid;
 	struct rp_inode *dir;
@@ -318,13 +324,20 @@ struct rp_proc {
 	pid_t ppid;
 	int state;
 	int exit_status;
-	volatile int pending_sig;
-	struct rp_file files[RP_MAXFD];
-	struct rp_fork_resume resume;
+	volatile uint32_t sigpending;
+	uint32_t sigmask;
 #ifndef RP2350_M5_NET
+	struct {
+		uint32_t handler;
+		uint32_t flags;
+		uint32_t mask;
+	} sigact[32];
+	int vfork_wait;
 	uint8_t *ustack;
 	size_t ustack_size;
 #endif
+	struct rp_file files[RP_MAXFD];
+	struct rp_fork_resume resume;
 };
 static struct rp_proc rp_procs[RP_MAXPROC];
 static struct rp_proc *rp_main_proc;
@@ -1360,6 +1373,10 @@ rp_execve_flat(const char *path, char *const *argv, char *const *envp)
 		    (uint32_t)(area + rp_exec_envoff[i]);
 	}
 	((uint32_t *)(uintptr_t)rp_exec_envp)[rp_exec_envc] = 0;
+#ifndef RP2350_M5_NET
+	memcpy((void *)RP_SIG_RESTORER_ADDR, rp_sig_restorer,
+	    sizeof(rp_sig_restorer));
+#endif
 	__asm __volatile("dsb\n\tisb" : : : "memory");
 	rp_mpu_enable();
 	rp_exec_pending = entry | 1u;
@@ -1473,6 +1490,135 @@ static int rp_getppid_sys(struct thread *td, void *uap __unused)
 	return (0);
 }
 
+static uint32_t
+rp_sig_bit(int sig)
+{
+	return (1u << (sig - 1));
+}
+
+static int
+rp_sig_next(struct rp_proc *p, int include_masked)
+{
+	uint32_t pend, killb;
+	int i;
+
+	if (p == &rp_procs[0])
+		return (0);
+	killb = rp_sig_bit(9);	/* SIGKILL cannot be blocked */
+	pend = p->sigpending & (include_masked ? ~0u :
+#ifndef RP2350_M5_NET
+	    (~p->sigmask)
+#else
+	    ~0u
+#endif
+	    );
+	pend |= p->sigpending & killb;
+	for (i = 1; i <= 31; i++) {
+		if (pend & rp_sig_bit(i))
+			return (i);
+	}
+	return (0);
+}
+
+static int
+rp_sig_is_ignored(int sig)
+{
+	return (sig == 20 || sig == 19 || sig == 16 || sig == 28);
+}
+
+#ifndef RP2350_M5_NET
+struct rp_sigframe {
+	uint32_t magic;
+	uint32_t orig_sp;
+	uint32_t hw[8];
+	uint32_t r4[8];
+	uint32_t mask;
+};
+static int rp_sigreturn_active;
+static uint32_t rp_sigreturn_orig_sp;
+static uint32_t rp_sigreturn_hw[8];
+static uint32_t rp_sigreturn_r4[8];
+
+static void
+rp_sig_set_psp(uint32_t v)
+{
+	__asm __volatile("msr psp, %0\n\tisb" : : "r" (v) : "memory");
+}
+
+static void rp_proc_terminate(struct thread *td, int sig);
+
+static int
+rp_deliver_signal(uint32_t *saved, uint32_t *hw)
+{
+	struct rp_proc *p = rp_proc_of_thread(curthread);
+	struct rp_sigframe *sf;
+	uintptr_t orig_sp, frame_addr, base;
+	uint32_t bit, handler;
+	int sig;
+
+	if (p == &rp_procs[0])
+		return (0);
+	for (;;) {
+		sig = rp_sig_next(p, 0);
+		if (sig == 0)
+			return (0);
+		bit = rp_sig_bit(sig);
+		handler = p->sigact[sig].handler;
+		if (sig != 9 && handler == 1) {	/* SIG_IGN */
+			p->sigpending &= ~bit;
+			continue;
+		}
+		if (sig == 9 || handler == 0) {
+			if (sig != 9 && rp_sig_is_ignored(sig)) {
+				p->sigpending &= ~bit;
+				continue;
+			}
+			p->sigpending &= ~bit;
+			rp_proc_terminate(curthread, sig);
+		}
+		orig_sp = (uintptr_t)hw + 32 +
+		    ((hw[7] & 0x200) != 0 ? 4 : 0);
+		if ((handler & ~1u) < RP_USER_ADDR ||
+		    (handler & ~1u) >= RP_USER_ADDR + 0x2000u ||
+		    orig_sp < sizeof(struct rp_sigframe) ||
+		    rp_current_ustack == 0) {
+			p->sigpending &= ~bit;
+			rp_proc_terminate(curthread, 9);
+		}
+		frame_addr = (orig_sp - sizeof(struct rp_sigframe)) & ~7u;
+		if (frame_addr < rp_current_ustack ||
+		    frame_addr + sizeof(struct rp_sigframe) > orig_sp ||
+		    frame_addr - 32 < rp_current_ustack) {
+			p->sigpending &= ~bit;
+			rp_proc_terminate(curthread, 9);
+		}
+		sf = (struct rp_sigframe *)frame_addr;
+		sf->magic = 0x53494746u;
+		sf->orig_sp = (uint32_t)orig_sp;
+		memcpy(sf->hw, hw, sizeof(sf->hw));
+		memcpy(sf->r4, saved, sizeof(sf->r4));
+		sf->mask = p->sigmask;
+		p->sigpending &= ~bit;
+		if ((p->sigact[sig].flags & 0x10) == 0)	/* SA_NODEFER */
+			p->sigmask |= bit;
+		p->sigmask |= p->sigact[sig].mask;
+		if ((p->sigact[sig].flags & 0x4) != 0)	/* SA_RESETHAND */
+			p->sigact[sig].handler = 0;
+		base = frame_addr - 32;
+		((uint32_t *)base)[0] = (uint32_t)sig;
+		((uint32_t *)base)[1] = 0;
+		((uint32_t *)base)[2] = 0;
+		((uint32_t *)base)[3] = 0;
+		((uint32_t *)base)[4] = 0;
+		((uint32_t *)base)[5] = RP_SIG_RESTORER_ADDR | 1u;
+		((uint32_t *)base)[6] = handler;
+		((uint32_t *)base)[7] = 0x01000000u;	/* Thumb */
+		rp_sig_set_psp((uint32_t)base);
+		return (1);
+	}
+}
+#endif
+
 static void
 rp_proc_terminate(struct thread *td, int sig)
 {
@@ -1481,7 +1627,7 @@ rp_proc_terminate(struct thread *td, int sig)
 	if (p != &rp_procs[0]) {
 		p->state = RP_PS_EXITED;
 		p->exit_status = sig & 0x7f;
-		p->pending_sig = 0;
+		p->sigpending &= ~rp_sig_bit(sig);
 		wakeup(&rp_wait_chan);
 	}
 	if (p == rp_main_proc) {
@@ -1506,7 +1652,7 @@ rp_kill_sys(struct thread *td, void *uap)
 	int sig = (int)a->a[1];
 	int i;
 
-	if (sig < 0 || sig > 32)
+	if (sig < 0 || sig > 31)
 		return (EINVAL);
 	if (pid == 0)
 		target = cur;
@@ -1524,13 +1670,123 @@ rp_kill_sys(struct thread *td, void *uap)
 		return (ESRCH);
 	if (sig == 0)
 		return (0);
-	target->pending_sig = sig;
+	target->sigpending |= rp_sig_bit(sig);
 	if (target == cur)
 		return (0);
 	wakeup(&rp_wait_chan);
 	td->td_retval[0] = 0;
 	return (0);
 }
+
+#ifndef RP2350_M5_NET
+static int
+rp_sigaction_sys(struct thread *td, void *uap)
+{
+	struct rp_sys_args *a = uap;
+	struct rp_proc *p = rp_proc_of_thread(td);
+	uint8_t ubuf[24], obuf[24];
+	int sig = (int)a->a[0];
+	uint32_t handler, flags, mask;
+	int i;
+
+	if (sig < 1 || sig > 31)
+		return (EINVAL);
+	if (p == &rp_procs[0])
+		return (EINVAL);
+	if (a->a[1] != 0 &&
+	    !rp_user_range_ok((uintptr_t)a->a[1], sizeof(ubuf)))
+		return (EFAULT);
+	if (a->a[2] != 0 &&
+	    !rp_user_writable_ok((uintptr_t)a->a[2], sizeof(obuf)))
+		return (EFAULT);
+	if (a->a[2] != 0) {
+		bzero(obuf, sizeof(obuf));
+		memcpy(obuf + 0, &p->sigact[sig].handler, 4);
+		memcpy(obuf + 4, &p->sigact[sig].flags, 4);
+		memcpy(obuf + 8, &p->sigact[sig].mask, 4);
+		memcpy((void *)(uintptr_t)a->a[2], obuf, sizeof(obuf));
+	}
+	if (a->a[1] != 0) {
+		memcpy(ubuf, (const void *)(uintptr_t)a->a[1], sizeof(ubuf));
+		memcpy(&handler, ubuf + 0, 4);
+		memcpy(&flags, ubuf + 4, 4);
+		memcpy(&mask, ubuf + 8, 4);
+		if (handler != 0 && handler != 1 &&
+		    ((handler & ~1u) < RP_USER_ADDR ||
+		    (handler & ~1u) >= RP_USER_ADDR + 0x2000u))
+			return (EFAULT);
+		p->sigact[sig].handler = handler;
+		p->sigact[sig].flags = flags;
+		p->sigact[sig].mask = mask;
+		(void)i;
+	}
+	return (0);
+}
+
+static int
+rp_sigprocmask_sys(struct thread *td, void *uap)
+{
+	struct rp_sys_args *a = uap;
+	struct rp_proc *p = rp_proc_of_thread(td);
+	uint8_t buf[16];
+	uint32_t set = 0, old;
+	int how = (int)a->a[0];
+
+	if (p == &rp_procs[0])
+		return (EINVAL);
+	if (a->a[1] != 0 &&
+	    !rp_user_range_ok((uintptr_t)a->a[1], sizeof(buf)))
+		return (EFAULT);
+	if (a->a[2] != 0 &&
+	    !rp_user_writable_ok((uintptr_t)a->a[2], sizeof(buf)))
+		return (EFAULT);
+	old = p->sigmask;
+	if (a->a[2] != 0) {
+		bzero(buf, sizeof(buf));
+		memcpy(buf, &old, 4);
+		memcpy((void *)(uintptr_t)a->a[2], buf, sizeof(buf));
+	}
+	if (a->a[1] != 0) {
+		memcpy(buf, (const void *)(uintptr_t)a->a[1], sizeof(buf));
+		memcpy(&set, buf, 4);
+		set &= 0x7ffffffeu;	/* signals 1..31 */
+		if (how == 0)		/* SIG_BLOCK */
+			p->sigmask |= set;
+		else if (how == 1)	/* SIG_UNBLOCK */
+			p->sigmask &= ~set;
+		else if (how == 2)	/* SIG_SETMASK */
+			p->sigmask = set;
+		else
+			return (EINVAL);
+	}
+	return (0);
+}
+
+static int
+rp_sigreturn_sys(struct thread *td, void *uap)
+{
+	struct rp_sys_args *a = uap;
+	struct rp_proc *p = rp_proc_of_thread(td);
+	struct rp_sigframe sf;
+
+	if (p == &rp_procs[0] ||
+	    !rp_user_range_ok((uintptr_t)a->a[0], sizeof(sf)))
+		return (EFAULT);
+	memcpy(&sf, (const void *)(uintptr_t)a->a[0], sizeof(sf));
+	if (sf.magic != 0x53494746u)
+		return (EINVAL);
+	p->sigmask = sf.mask;
+	rp_sigreturn_orig_sp = sf.orig_sp;
+	memcpy(rp_sigreturn_hw, sf.hw, sizeof(rp_sigreturn_hw));
+	memcpy(rp_sigreturn_r4, sf.r4, sizeof(rp_sigreturn_r4));
+	rp_sigreturn_active = 1;
+	return (0);
+}
+#else
+static int rp_sigaction_sys(struct thread *td __unused, void *uap __unused) { return (ENOSYS); }
+static int rp_sigprocmask_sys(struct thread *td __unused, void *uap __unused) { return (ENOSYS); }
+static int rp_sigreturn_sys(struct thread *td __unused, void *uap __unused) { return (ENOSYS); }
+#endif
 
 static int
 rp_exit_sys(struct thread *td, void *uap)
@@ -1576,7 +1832,7 @@ rp_m4_fork_placeholder(void *arg __unused)
 }
 
 static int
-rp_fork_sys(struct thread *td, void *uap __unused)
+rp_fork_do(struct thread *td, int is_vfork)
 {
 	struct rp_proc *pp = rp_proc_of_thread(td);
 	struct rp_proc *cp = NULL;
@@ -1667,9 +1923,36 @@ rp_fork_sys(struct thread *td, void *uap __unused)
 	}
 	cp->resume.sp = (uint32_t)child_user_sp;
 #endif
+#ifndef RP2350_M5_NET
+	if (is_vfork)
+		cp->vfork_wait = 1;
+#endif
 	rp_kthread_schedule(newtd);
+#ifndef RP2350_M5_NET
+	if (is_vfork) {
+		while (cp->used && cp->state != RP_PS_EXITED &&
+		    cp->vfork_wait)
+			tsleep(&rp_wait_chan, PNOLOCK, "vfork", 0);
+	}
+#endif
 	td->td_retval[0] = cp->pid;
 	return (0);
+}
+
+static int
+rp_fork_sys(struct thread *td, void *uap __unused)
+{
+	return (rp_fork_do(td, 0));
+}
+
+static int
+rp_vfork_sys(struct thread *td, void *uap __unused)
+{
+#ifndef RP2350_M5_NET
+	return (rp_fork_do(td, 1));
+#else
+	return (rp_fork_do(td, 0));
+#endif
 }
 
 static int
@@ -1689,8 +1972,8 @@ rp_wait4_sys(struct thread *td, void *uap)
 	    !rp_user_writable_ok((uintptr_t)statusp, sizeof(*statusp)))
 		return (EFAULT);
 	for (;;) {
-		if (cur->pending_sig != 0)
-			rp_proc_terminate(td, cur->pending_sig);
+		if (rp_sig_next(cur, 0) != 0)
+			return (EINTR);
 		found = NULL;
 		for (i = 1; i < RP_MAXPROC; i++) {
 			if (!rp_procs[i].used ||
@@ -1848,6 +2131,15 @@ rp_execve_sys(struct thread *td __unused, void *uap)
 	    (char *const *)(uintptr_t)a->a[2]);
 	if (error != 0)
 		return (-error);
+#ifndef RP2350_M5_NET
+	{
+		struct rp_proc *p = rp_proc_of_thread(td);
+		if (p != &rp_procs[0] && p->vfork_wait) {
+			p->vfork_wait = 0;
+			wakeup(&rp_wait_chan);
+		}
+	}
+#endif
 	td->td_retval[0] = 0;
 	return (0);
 }
@@ -1858,6 +2150,10 @@ rp_execve_sys(struct thread *td __unused, void *uap)
 static struct sysent rp_sysent[SYS_MAXSYSCALL] = {
 	RP_SYSENT(SYS_exit, rp_exit_sys, 1),
 	RP_SYSENT(SYS_fork, rp_fork_sys, 0),
+	RP_SYSENT(SYS_vfork, rp_vfork_sys, 0),
+	RP_SYSENT(SYS_sigaction, rp_sigaction_sys, 3),
+	RP_SYSENT(SYS_sigprocmask, rp_sigprocmask_sys, 3),
+	RP_SYSENT(SYS_sigreturn, rp_sigreturn_sys, 1),
 	RP_SYSENT(SYS_wait4, rp_wait4_sys, 4),
 	RP_SYSENT(SYS_read, rp_read_sys, 3),
 	RP_SYSENT(SYS_write, rp_write_sys, 3),
@@ -1904,6 +2200,10 @@ rp_syscall_name(uint32_t nr)
 	switch (nr) {
 	case SYS_exit: return ("exit");
 	case SYS_fork: return ("fork");
+	case SYS_vfork: return ("vfork");
+	case SYS_sigaction: return ("sigaction");
+	case SYS_sigprocmask: return ("sigprocmask");
+	case SYS_sigreturn: return ("sigreturn");
 	case SYS_wait4: return ("wait4");
 	case SYS_read: return ("read");
 	case SYS_write: return ("write");
@@ -1971,11 +2271,6 @@ rp_svc_dispatch(uint32_t *saved, uint32_t *hw)
 	curthread->td_retval[0] = 0;
 	rp_svc_saved = saved;
 	rp_svc_hw = hw;
-	{
-		struct rp_proc *dp = rp_proc_of_thread(curthread);
-		if (dp != &rp_procs[0] && dp->pending_sig != 0)
-			rp_proc_terminate(curthread, dp->pending_sig);
-	}
 	bzero(&args, sizeof(args));
 	args.a[0] = hw[0];
 	args.a[1] = hw[1];
@@ -1988,11 +2283,24 @@ rp_svc_dispatch(uint32_t *saved, uint32_t *hw)
 		se = &rp_sysentvec.sv_table[nr];
 		error = se->sy_call(curthread, &args);
 	}
-	{
-		struct rp_proc *dp = rp_proc_of_thread(curthread);
-		if (dp != &rp_procs[0] && dp->pending_sig != 0)
-			rp_proc_terminate(curthread, dp->pending_sig);
+#ifndef RP2350_M5_NET
+	if (rp_sigreturn_active) {
+		uintptr_t base;
+		uint32_t pad;
+
+		rp_sigreturn_active = 0;
+		pad = (rp_sigreturn_hw[7] & 0x200) != 0 ? 4 : 0;
+		base = (rp_sigreturn_orig_sp - 32 - pad) & ~7u;
+		for (int si = 0; si < 8; si++)
+			((uint32_t *)base)[si] = rp_sigreturn_hw[si];
+		rp_sig_set_psp((uint32_t)base);
+		for (int si = 0; si < 8; si++)
+			saved[si] = rp_sigreturn_r4[si];
+		rp_svc_saved = NULL;
+		rp_svc_hw = NULL;
+		return;
 	}
+#endif
 	rp_svc_saved = NULL;
 	rp_svc_hw = NULL;
 	rp_trace_record(nr, error, error != 0 ? 0 :
@@ -2024,6 +2332,9 @@ rp_svc_dispatch(uint32_t *saved, uint32_t *hw)
 		hw[1] = 0;
 		hw[7] &= ~0x20000000u;
 	}
+#ifndef RP2350_M5_NET
+	rp_deliver_signal(saved, hw);
+#endif
 }
 
 static void
@@ -2074,6 +2385,10 @@ rp_m4_init(void *dummy __unused)
 		panic("M4: userland blob too large: %lu", (u_long)len);
 	memset((void *)RP_USER_ADDR, 0, 0x3000);
 	memcpy((void *)RP_USER_ADDR, rp_user_blob_start, len);
+#ifndef RP2350_M5_NET
+	memcpy((void *)RP_SIG_RESTORER_ADDR, rp_sig_restorer,
+	    sizeof(rp_sig_restorer));
+#endif
 	__asm __volatile("dsb\n\tisb" : : : "memory");
 	printf("rp2350: loaded %lu-byte userland image\n", (u_long)len);
 }

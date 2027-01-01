@@ -150,8 +150,10 @@ an external source tree together with Cortex-M33 port glue:
   with Cortex-M33 MPU restrictions and only the current process's stack region
   mapped; kernel/user copyin validation (`EFAULT`); PSP save/restore across
   context switches; SysTick -> PendSV timer preemption of userland threads;
-  fixed microsecond `bintime` conversion; basic `kill`/signal termination
-  state; `fstatat`; and real `net.inet` counters in `netstat`.
+  fixed microsecond `bintime` conversion; `sigaction`/`sigprocmask`/`sigreturn`
+  user signal handlers with `kill` delivery and `wait4` `EINTR` interruption;
+  `vfork` parent blocking until child exit/exec; `fstatat`; and real
+  `net.inet` counters in `netstat`.
 - **M8 teaching/fidelity pass:** FreeBSD `struct sysent`/`sysentvec` syscall
   dispatch, ELF32 exec loader with `argv`/`envp`, `fork`/`wait4` with copied
   user stacks and per-process fd tables, `lseek`/`fstat`, a VFS name cache,

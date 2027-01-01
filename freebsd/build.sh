@@ -85,6 +85,9 @@ if [ "${M5_NET:-0}" = 1 ]; then
 	# Legacy M5 image keeps its tight 0x20048000 SRAM budget; skip the
 	# fork/wait4 userland test so no extra kthread/proc slot is needed.
 	ul_flags+=(-DRP_M5_SMALL)
+elif [ "${M6_NET:-0}" = 0 ] && [ "${M6B_NET:-0}" = 0 ] &&      [ "${M6C_NET:-0}" = 0 ]; then
+	# Standalone M4 image has spare kthread slots: exercise vfork too.
+	ul_flags+=(-DRP_TEST_VFORK)
 fi
 mkdir -p "$out/userland"
 clang "${ul_flags[@]}" -c "$here/userland/user.c" -o "$out/userland/user.o"

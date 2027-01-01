@@ -293,14 +293,22 @@ working board image remains available as a test oracle.
     to build a real 64-bit fractional bintime (fixes callout/SSH timeouts),
     and gave SysTick higher priority than SVC so ticks keep firing while
     idle is entered from a parked syscall.
-  - Added basic `kill(pid, sig)` with `SIGKILL`/termination status encoding
-    (`wait4` low 7 bits), `fstatat` for path metadata, and real FreeBSD
-    `ipstat`/`tcpstat`/`udpstat` counters in the shell `netstat` output.
+  - Added `kill(pid, sig)` plus user signal handlers: `sigaction` installs
+    default/ignore/handler actions, `sigprocmask` manages the signal mask,
+    pending signals are delivered through a user-stack signal frame to the
+    handler with LR pointing at a small injected `sigreturn` restorer, and
+    `sigreturn` restores the interrupted register/stack context. `wait4`
+    returns `EINTR` when interrupted by a delivered signal (userland retries).
+    Termination wait status is encoded for `wait4`. Added `vfork` (parent
+    blocks until child exit/exec; child stack is copied like fork rather than
+    shared), `fstatat`, and real FreeBSD `ipstat`/`tcpstat`/`udpstat` counters
+    in shell `netstat`.
   - The legacy M5 build keeps its old privileged flat path and tight
     `0x20048000` memory split. Still no MMU/per-process page tables (MPU
-    isolation is per-stack over a shared flat image), no `vfork` or full
-    signal handlers, no full FreeBSD `if_ethersubr`/LLTABLE/route import, no
-    USB CDC console and no flash-backed persistent storage/keys.
+    isolation is per-stack over a shared flat image; `vfork` copies the stack
+    and only emulates parent blocking), no full FreeBSD
+    `if_ethersubr`/LLTABLE/route import, no USB CDC console and no
+    flash-backed persistent storage/keys.
 
 ## Current limitations
 
