@@ -140,7 +140,21 @@ Waveshare RP2350B-Plus-W.
   SSH). Core 1 joins Wi-Fi, sends raw frames with `cyw43_send_ethernet()`,
   receives them in `cyw43_cb_process_ethernet()`, and exposes a 4-slot TX/RX
   shared-SRAM ring (`struct rb_shared`, address extracted into
-  `build/generated/rawbridge_addrs.h` as `RP_RAWBRIDGE_ADDR`).
+  `build/generated/rawbridge_addrs.h` as `RP_RAWBRIDGE_ADDR`). The CYW43439 is
+  2.4 GHz-only: use a matching 2.4 GHz WPA2 (or open) AP. `WIFI_SSID`/
+  `WIFI_PASS` environment variables passed to `build_final.sh`,
+  `build_ethernet.sh`, `build_ssh.sh` or `build_plusw.sh` update the CMake
+  cache even when it already exists; the default `Test Network`/`secret123`
+  matches the simulator's virtual AP.
+- `cyw43_wifi_link_status()` reports `CYW43_LINK_JOIN` as soon as the join
+  request is accepted, so `cyw43_tcpip_link_status()` treats the rawbridge
+  link-up callback (`rb_shared.link_up`) as the only association-up signal.
+  Core 1 waits up to 8 s for the initial association before handing off core 0,
+  then keeps polling and retries the join (1 s backoff, 10 s join timeout) so
+  an AP that comes up later still works. After handoff `cyw43_delay_ms/us` are
+  wrapped to busy waits because the SDK's default alarm pool belongs to core 0
+  (now FreeBSD); the rawbridge status fields (`wifi_init_rc`, `wifi_join_rc`,
+  `wifi_status`, `ssid`) are reported by the `et0` selftest on link failure.
 - `ethernet.c` is now the driver edge only: it registers `et0` via FreeBSD
   `ether_ifattach()`, hands RX frames to `ether_input()`, connects
   `if_transmit` to the raw CYW43439 bridge rings, waits on real LLTABLE ARP
@@ -285,6 +299,7 @@ A second board target uses the same FreeBSD kernel with an RP2350B (QFN80,
 
 ```sh
 ./freebsd/build_plusw.sh   # build/freebsd-waveshare_rp2350b_plus_w.elf (+ pico2bsd alias)
+WIFI_SSID=My24GHzAP WIFI_PASS=secret ./freebsd/build_plusw.sh  # real hardware creds
 ./freebsd/run_plusw.sh     # boot on rp2350sim with plusw board description
 ./freebsd/test_plusw.sh    # full SSH/DHCP/VFS test on plusw
 task plusw:build/run/test

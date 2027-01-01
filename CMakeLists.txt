@@ -43,6 +43,8 @@ target_link_libraries(pico2bsd_netraw
     pico_multicore)
 target_link_options(pico2bsd_netraw PRIVATE
     "-Wl,--defsym=HEAP_LIMIT=0x20008000"
-    "-Wl,--wrap=sleep_ms")
+    "-Wl,--wrap=sleep_ms"
+    "-Wl,--wrap=cyw43_delay_ms"
+    "-Wl,--wrap=cyw43_delay_us")
 pico_enable_stdio_uart(pico2bsd_netraw 0)
 pico_enable_stdio_usb(pico2bsd_netraw 0)

@@ -11,6 +11,8 @@
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 #include "pico/cyw43_arch.h"
+#include "pico/time.h"
+#include "cyw43.h"
 
 #include "rawbridge.h"
 
@@ -22,43 +24,138 @@
 #endif
 
 #define FREEBSD_FLASH_BASE 0x10100000u
+#define WIFI_INITIAL_WAIT_US 8000000u
+#define WIFI_RETRY_US 1000000u
+#define WIFI_JOIN_TIMEOUT_US 10000000u
 
 static uint32_t core1_stack[2048] __attribute__((aligned(8)));
 
 /* Core 0 belongs to FreeBSD, so core 1 must not depend on Pico SDK's
- * core-0-owned default alarm pool/IRQ to implement sleep_ms(). */
+ * core-0-owned default alarm pool/IRQ to implement delays. */
 void
 __wrap_sleep_ms(uint32_t ms)
 {
 	busy_wait_us(ms * 1000u);
 }
 
+void __real_cyw43_delay_ms(uint32_t ms);
+void __real_cyw43_delay_us(uint32_t us);
+
+void
+__wrap_cyw43_delay_ms(uint32_t ms)
+{
+	/* During bring-up core 0 still owns the default alarm pool, so use the
+	 * SDK wait (which also advances cleanly in rp2350sim).  Once core 0 has
+	 * been handed to FreeBSD only core-1 busy waits are safe. */
+	if (!rb_shared.ready) {
+		__real_cyw43_delay_ms(ms);
+		return;
+	}
+	busy_wait_us(ms * 1000u);
+}
+
+void
+__wrap_cyw43_delay_us(uint32_t us)
+{
+	if (!rb_shared.ready) {
+		__real_cyw43_delay_us(us);
+		return;
+	}
+	busy_wait_us(us);
+}
+
+struct wifi_state {
+	int	init_rc;
+	int	join_rc;
+	int	joining;
+	uint32_t auth;
+	uint32_t join_time;
+};
+
+/* Keep a join request alive without the SDK's timeout helper, which waits on
+ * the default alarm pool and cannot be used after core 0 enters FreeBSD. */
+static void
+wifi_start_join(struct wifi_state *ws)
+{
+	ws->join_rc = cyw43_arch_wifi_connect_async(PICO2BSD_WIFI_SSID,
+	    PICO2BSD_WIFI_PASS, ws->auth);
+	ws->joining = (ws->join_rc == 0);
+	ws->join_time = time_us_32();
+	rawbridge_set_wifi_status(ws->init_rc, ws->join_rc);
+}
+
+static void
+wifi_tick(struct wifi_state *ws)
+{
+	int status;
+	uint32_t elapsed;
+
+	if (ws->init_rc != 0 || PICO2BSD_WIFI_SSID[0] == '\0')
+		return;
+	if (rb_shared.link_up) {
+		ws->joining = 0;
+		return;
+	}
+	status = cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA);
+	elapsed = time_us_32() - ws->join_time;
+	if (!ws->joining) {
+		if (status == CYW43_LINK_DOWN ||
+		    status == CYW43_LINK_NONET ||
+		    status == CYW43_LINK_FAIL ||
+		    status == CYW43_LINK_BADAUTH)
+			wifi_start_join(ws);
+		else if (status == CYW43_LINK_JOIN) {
+			ws->joining = 1;
+			ws->join_time = time_us_32();
+		}
+		return;
+	}
+	if (status == CYW43_LINK_NONET ||
+	    status == CYW43_LINK_FAIL ||
+	    status == CYW43_LINK_BADAUTH ||
+	    status == CYW43_LINK_DOWN) {
+		if (elapsed >= WIFI_RETRY_US)
+			wifi_start_join(ws);
+	} else if (status == CYW43_LINK_JOIN &&
+	    elapsed >= WIFI_JOIN_TIMEOUT_US) {
+		wifi_start_join(ws);
+	}
+}
+
 static void
 core1_main(void)
 {
-	int init_rc = cyw43_arch_init();
-	int join_rc = 0;
+	struct wifi_state ws = {0};
+	uint32_t start;
 
-	if (init_rc == 0) {
-		uint32_t auth = PICO2BSD_WIFI_PASS[0] != '\0' ?
+	ws.init_rc = cyw43_arch_init();
+	if (ws.init_rc == 0) {
+		ws.auth = PICO2BSD_WIFI_PASS[0] != '\0' ?
 		    CYW43_AUTH_WPA2_AES_PSK : CYW43_AUTH_OPEN;
-
 		cyw43_arch_enable_sta_mode();
 		rawbridge_init();
 		rawbridge_set_ssid(PICO2BSD_WIFI_SSID);
-		if (PICO2BSD_WIFI_SSID[0] != '\0') {
-			join_rc = cyw43_arch_wifi_connect_timeout_ms(
-			    PICO2BSD_WIFI_SSID, PICO2BSD_WIFI_PASS, auth, 15000);
-			if (join_rc == 0)
-				rawbridge_set_ssid(PICO2BSD_WIFI_SSID);
+		if (PICO2BSD_WIFI_SSID[0] != '\0' &&
+		    cyw43_arch_wifi_connect_async(PICO2BSD_WIFI_SSID,
+			    PICO2BSD_WIFI_PASS, ws.auth) == 0) {
+			ws.joining = 1;
+			ws.join_time = time_us_32();
+		}
+		start = time_us_32();
+		while (ws.joining && !rb_shared.link_up &&
+		    (uint32_t)(time_us_32() - start) < WIFI_INITIAL_WAIT_US) {
+			cyw43_arch_poll();
+			wifi_tick(&ws);
+			busy_wait_us(200);
 		}
 	}
-	rawbridge_set_wifi_status(init_rc, join_rc);
+	rawbridge_set_wifi_status(ws.init_rc, ws.join_rc);
 	rawbridge_set_ready();
 
 	for (;;) {
 		cyw43_arch_poll();
 		rawbridge_poll();
+		wifi_tick(&ws);
 		busy_wait_us(200);
 	}
 }

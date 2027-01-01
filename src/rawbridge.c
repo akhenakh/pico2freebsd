@@ -112,12 +112,13 @@ cyw43_cb_tcpip_set_link_down(cyw43_t *self __unused, int itf)
 int
 cyw43_tcpip_link_status(cyw43_t *self, int itf)
 {
-	int st = cyw43_wifi_link_status(self, itf);
-
-	/* This raw bridge has no IP address of its own to wait for. */
-	if (st == CYW43_LINK_JOIN)
+	/* wifi_link_status reports CYW43_LINK_JOIN as soon as the join request
+	 * is accepted, before association completes.  Only the rawbridge
+	 * link-up callback knows the association is really up; this bridge has
+	 * no IP stack of its own to wait for. */
+	if (itf == CYW43_ITF_STA && rb_shared.link_up)
 		return (CYW43_LINK_UP);
-	return (st);
+	return (cyw43_wifi_link_status(self, itf));
 }
 
 void

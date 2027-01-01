@@ -749,10 +749,21 @@ rp_eth_selftest_thread(void *arg __unused)
 		DELAY(100);
 	}
 	if (!rp_rb->link_up) {
+		const char *wifi_state;
+
+		switch ((int)rp_rb->wifi_status) {
+		case 0: wifi_state = "down"; break;
+		case 1: wifi_state = "joining"; break;
+		case -1: wifi_state = "failed"; break;
+		case -2: wifi_state = "no matching 2.4GHz SSID"; break;
+		case -3: wifi_state = "bad password/auth"; break;
+		default: wifi_state = "unknown"; break;
+		}
 		printf("rp2350: et0: self-test failed: link down (wifi init=%d "
-		    "join=%d status=%d ssid \"%s\")\n",
+		    "join=%d status=%d %s, ssid \"%s\")\n",
 		    (int)rp_rb->wifi_init_rc, (int)rp_rb->wifi_join_rc,
-		    (int)rp_rb->wifi_status, (const char *)rp_rb->ssid);
+		    (int)rp_rb->wifi_status, wifi_state,
+		    (const char *)rp_rb->ssid);
 		goto done;
 	}
 

@@ -71,7 +71,11 @@ task --list                   # all tasks
 
 The default build joins the simulator's virtual AP (`Test Network` /
 `secret123`) and gets `10.0.2.15` via DHCP. Override credentials with
-`WIFI_SSID=... WIFI_PASS=... ROOT_PASSWORD=... ./build.sh`. The board file
+`WIFI_SSID=... WIFI_PASS=... ROOT_PASSWORD=... ./build.sh` (or
+`./freebsd/build_plusw.sh`); setting any of these reconfigures the Pico CMake
+cache even if it already exists. For real hardware the SSID must match a
+**2.4 GHz WPA2** (or open) access point: the CYW43439 is 2.4 GHz-only, and a
+5 GHz-only or misspelled SSID reports `no matching 2.4GHz SSID`. The board file
 `boards/pico2bsd.yaml` forwards host `127.0.0.1:2222` to guest `10.0.2.15:22`:
 
 ```sh
@@ -293,7 +297,9 @@ src/                       core-1 raw bridge: main.c, rawbridge.c/.h,
   once a host enumerates the device and falls back to UART0 when it is not
   configured. The final image relies on the Pico SDK core-1 startup for RP2350
   PLL/clock setup; standalone base/loopback images are simulator/teaching
-  targets rather than hardware-validated clocks.
+  targets rather than hardware-validated clocks. On the Waveshare board, USB
+  CDC enumeration and FreeBSD boot through the VFS/userland selftests are
+  hardware-validated; the kernel still has no interactive `/dev/console` shell.
 - UF2 packages the code/data flash segments; pre-provisioned SSH keys live in
   separate flash sectors outside the UF2 image and require a raw flash image
   (or first-boot host-key generation).
