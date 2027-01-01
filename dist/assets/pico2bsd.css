@@ -1,0 +1,11 @@
+/* Pico2BSD site overrides layered on the freebsd-src-comment stylesheet. */
+.badge.port { color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-border); }
+.path-card .path-meta code { background: transparent; border: 0; padding: 0; color: var(--text-soft); }
+.trace-ref-upstream .trace-ref-path { color: #a0a0a0; }
+.trace-ref-upstream:hover .trace-ref-path { color: #fff; }
+.clang-chips .clang-chip code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; }
+.boot-callout .clang-chips { margin-top: 10px; }
+.hero-stats { gap: 22px; }
+@media (max-width: 760px) {
+  .boot-callout .clang-chips { gap: 5px; }
+}

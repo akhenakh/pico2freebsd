@@ -336,9 +336,11 @@ task plusw:build/run/test
 The Pico SDK board header is `boards/waveshare_rp2350b_plus_w.h`; the
 rp2350sim board definition is `boards/waveshare_rp2350b_plus_w.yaml`. Flash
 layout/FreeBSD SRAM split are unchanged; the larger 16 MB flash leaves the
-key-store sectors and firmware headroom untouched.  A WebAssembly build of the rp2350sim UI with this final
-firmware is published from `dist/` via GitHub Pages (`task dist:build` /
-`task dist:serve`; workflow `.github/workflows/pages.yml`).
+key-store sectors and firmware headroom untouched. The GitHub Pages site in
+`dist/` hosts the port-only source viewer and captured boot trace at the root
+and a WebAssembly build of the rp2350sim UI with this final firmware under
+`demo/` (`task dist:build` / `task dist:serve`; workflow
+`.github/workflows/pages.yml`).
 
 Expected standalone boot output on UART0:
 

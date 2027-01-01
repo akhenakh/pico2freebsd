@@ -5,8 +5,14 @@ on:
     branches: [main]
     paths:
       - "dist/**"
-      - "scripts/build_wasm_dist.sh"
-      - "scripts/rp2350sim-pico2bsd.patch"
+      - "build.sh"
+      - "run.sh"
+      - "CMakeLists.txt"
+      - "Taskfile.yml"
+      - "boards/**"
+      - "src/**"
+      - "freebsd/**"
+      - "scripts/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -38,13 +44,23 @@ jobs:
           go-version-file: .rp2350sim/cmd/simui/go.mod
           cache-dependency-path: .rp2350sim/go.work.sum
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Pygments for the static source viewer
+        run: python3 -m pip install pygments
+
       - name: Configure Pages
         id: pages
         uses: actions/configure-pages@v5
         with:
           enablement: true
 
-      - name: Build wasm rp2350sim UI with pico2bsd firmware
+      - name: Build static Pico2BSD source viewer
+        run: python3 scripts/build_site.py
+
+      - name: Build wasm rp2350sim UI with pico2bsd firmware into dist/demo
         env:
           RP2350SIM_SRC: .rp2350sim
           FIRMWARE: dist/firmware/pico2bsd.elf

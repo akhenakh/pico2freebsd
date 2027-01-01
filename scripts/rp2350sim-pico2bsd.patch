@@ -1,6 +1,106 @@
+diff --git a/cmd/simui/main.go b/cmd/simui/main.go
+index b02228f..ff01aa0 100644
+--- a/cmd/simui/main.go
++++ b/cmd/simui/main.go
+@@ -3818,7 +3818,7 @@ func consolePanel(snap MachineState) {
+ 		focused := HasFocus()
+ 		Container(Attrs(Row, CrossMid, Gap(8)), func() {
+ 			Label("Console", FontSize(16), FontWeight(700))
+-			Label("USB CDC + UART", FontSize(12))
++			Label("USB CDC", FontSize(12))
+ 			Filler(1)
+ 			if focused {
+ 				Label("typing · Enter sends CR", FontSize(11), TextColor(140, 60, 60, 1))
+@@ -3849,13 +3849,18 @@ func consolePanel(snap MachineState) {
+ 			LogView(console, TextStyle(Fonts(Monospace...), FontSize(12), TextColor(140, 12, 85, 1)))
+ 		})
+ 		if focused {
++			// Ask the browser host to focus its hidden text field so typed
++			// characters arrive as FrameInput.Text (beforeinput); the desktop
++			// host already delivers text without this.
++			WantKeyboard()
+ 			forwardConsoleInput()
+ 		}
+ 	})
+ }
+ 
+ // forwardConsoleInput sends this frame's typed text and editing keys to the
+-// firmware's USB CDC OUT endpoint and UART0.
++// firmware's USB CDC OUT endpoint. Firmware that also accepts UART0 input
++// would see the same keystroke twice if it were injected there as well.
+ func forwardConsoleInput() {
+ 	fi := GetFrameInput()
+ 	var out []byte
+@@ -3889,7 +3894,7 @@ func forwardConsoleInput() {
+ 	if len(out) == 0 {
+ 		return
+ 	}
+-	emu.SendInput(out)
++	emu.SendUSBInput(out)
+ 	RequestNextFrame()
+ }
+ 
+@@ -3900,7 +3905,18 @@ func updateConsole(snap MachineState) {
+ 	}
+ 	if snap.ConsolePos > seenPos {
+ 		n := min(int(snap.ConsolePos-seenPos), len(snap.Console))
+-		console.Append([]byte(snap.Console[len(snap.Console)-n:]))
++		chunk := snap.Console[len(snap.Console)-n:]
++		// Console firmware writes CRLF (and the console shell occasionally
++		// emits an extra CR). LogView splits on LF, and Shirei v0.11's bidi
++		// shaper panics on a line that is only CR bytes, so strip CR (and NUL
++		// padding) before feeding the display ring.
++		cleaned := make([]byte, 0, len(chunk))
++		for i := 0; i < len(chunk); i++ {
++			if chunk[i] != '\r' && chunk[i] != 0 {
++				cleaned = append(cleaned, chunk[i])
++			}
++		}
++		console.Append(cleaned)
+ 		seenPos = snap.ConsolePos
+ 	}
+ }
+diff --git a/cmd/simui/web_js.go b/cmd/simui/web_js.go
+index aa50113..5076a7e 100644
+--- a/cmd/simui/web_js.go
++++ b/cmd/simui/web_js.go
+@@ -165,15 +165,15 @@ func webBoot() (boardID, firmware, tab string, ok bool) {
+ 	}
+ 	boardID = q.Get("board")
+ 	if boardID == "" {
+-		boardID = "touch-lcd2"
++		boardID = "pico2bsd"
+ 	}
+ 	firmware = q.Get("fw")
+ 	if firmware == "" {
+-		firmware = "firmware/tinychess.elf"
++		firmware = "../firmware/pico2bsd.elf"
+ 	}
+ 	tab = q.Get("tab")
+ 	if tab == "" {
+-		tab = "lcd"
++		tab = "console"
+ 	}
+ 	webInstallDrop()
+ 	webInstallFilePicker()
+@@ -205,7 +205,11 @@ func webPrepareBoard(b *BoardDef) {
+ 	b.I2CTCP = nil
+ 	b.SPITCP = nil
+ 	b.Ethernet = nil
+-	b.Wifi = nil
++	// Keep the CYW43439 radio model in the browser: net_js.go provides a
++	// local DHCP/NTP/ARP responder so firmware can boot without host sockets.
++	if b.Wifi != nil && b.Wifi.Kind != "cyw43439" {
++		b.Wifi = nil
++	}
+ }
+ 
+ // webTurboDefault starts the browser demo unpaced: it cannot keep up with the
+diff --git a/internal/board/boards.yaml b/internal/board/boards.yaml
+index 8e00f49..1f8505b 100644
 --- a/internal/board/boards.yaml
 +++ b/internal/board/boards.yaml
-@@ -591,6 +591,22 @@
+@@ -591,6 +591,22 @@ boards:
        hosts:
          app.lan: 10.0.2.2
  
@@ -23,40 +123,8 @@
    - id: plusw
      name: Waveshare RP2350B-Plus-W
      description: RP2350B · CYW43439 on GP36–39 · 48 GPIOs · 16 MB flash
---- a/cmd/simui/web_js.go
-+++ b/cmd/simui/web_js.go
-@@ -161,15 +161,15 @@
- 	}
- 	boardID = q.Get("board")
- 	if boardID == "" {
--		boardID = "touch-lcd2"
-+		boardID = "pico2bsd"
- 	}
- 	firmware = q.Get("fw")
- 	if firmware == "" {
--		firmware = "firmware/tinychess.elf"
-+		firmware = "firmware/pico2bsd.elf"
- 	}
- 	tab = q.Get("tab")
- 	if tab == "" {
--		tab = "lcd"
-+		tab = "console"
- 	}
- 	webInstallDrop()
- 	webInstallFilePicker()
-@@ -201,7 +201,11 @@
- 	b.I2CTCP = nil
- 	b.SPITCP = nil
- 	b.Ethernet = nil
--	b.Wifi = nil
-+	// Keep the CYW43439 radio model in the browser: net_js.go provides a
-+	// local DHCP/NTP/ARP responder so firmware can boot without host sockets.
-+	if b.Wifi != nil && b.Wifi.Kind != "cyw43439" {
-+		b.Wifi = nil
-+	}
- }
- 
- // webTurboDefault starts the browser demo unpaced: it cannot keep up with the
+diff --git a/internal/devices/cyw43439/net_js.go b/internal/devices/cyw43439/net_js.go
+index 3b56812..1ab238f 100644
 --- a/internal/devices/cyw43439/net_js.go
 +++ b/internal/devices/cyw43439/net_js.go
 @@ -2,5 +2,275 @@
@@ -337,3 +405,50 @@
 +	}
 +	return 0xffff
 +}
+diff --git a/internal/sim/machine.go b/internal/sim/machine.go
+index 38c7d59..3b8063e 100644
+--- a/internal/sim/machine.go
++++ b/internal/sim/machine.go
+@@ -3899,11 +3899,25 @@ func (e *Machine) SendInput(data []byte) {
+ 	e.sendInputLocked(data)
+ }
+ 
+-// sendInputLocked is SendInput for callers that already hold e.mu.
+-func (e *Machine) sendInputLocked(data []byte) {
++// SendUSBInput forwards host bytes only to the USB CDC OUT endpoint, queued
++// until the emulated host has enumerated and armed it. Firmware whose console
++// reads both UART0 and USB CDC uses this so a keystroke is delivered once.
++func (e *Machine) SendUSBInput(data []byte) {
+ 	if len(data) == 0 {
+ 		return
+ 	}
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	if e.chip == nil {
++		return
++	}
++	e.queueUSBInputLocked(data)
++	e.flushUSBInputLocked()
++}
++
++// queueUSBInputLocked appends host bytes to the pending USB CDC OUT queue.
++// The caller holds e.mu.
++func (e *Machine) queueUSBInputLocked(data []byte) {
+ 	const maxQueued = 64 * 1024
+ 	if len(data) > maxQueued {
+ 		data = data[len(data)-maxQueued:]
+@@ -3912,6 +3926,14 @@ func (e *Machine) sendInputLocked(data []byte) {
+ 	if len(e.usbInput) > maxQueued {
+ 		e.usbInput = append([]byte(nil), e.usbInput[len(e.usbInput)-maxQueued:]...)
+ 	}
++}
++
++// sendInputLocked is SendInput for callers that already hold e.mu.
++func (e *Machine) sendInputLocked(data []byte) {
++	if len(data) == 0 {
++		return
++	}
++	e.queueUSBInputLocked(data)
+ 	e.chip.SendUART(0, data)
+ 	for _, b := range data {
+ 		e.addUART(0, e.chip.Cycles, true, b)

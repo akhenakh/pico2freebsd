@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Help · Pico2BSD (FreeBSD 15.2 on RP2350)</title>
+<meta name="description" content="How the Pico2BSD source viewer, boot trace and WASM demo work.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("theme");
+    if (saved !== "light" && saved !== "dark") {
+      saved = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) {
+    document.documentElement.setAttribute("data-theme", "dark");
+  }
+})();
+</script>
+<link rel="stylesheet" href="assets/chroma.css">
+<link rel="stylesheet" href="assets/chroma-light.css">
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/pico2bsd.css">
+</head>
+<body data-root="" data-search-src="data/search.js">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">P</span>
+      <span class="brand-text">Pico2BSD <small>RP2350 · FreeBSD 15.2</small></span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a class="" href="index.html">Home</a>
+      <a class="" href="boot-sequence.html">Boot Sequence</a>
+      <a class="" href="files.html">Source Files</a>
+      <a class="" href="demo/index.html">Web Demo</a>
+      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream FreeBSD ↗</a>
+      <a class="active" href="help.html">Help</a>
+    </nav>
+    <div class="topbar-actions">
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>
+      </button>
+      <button class="search-trigger" id="search-open" type="button" aria-label="Search files">
+        <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+        <span class="search-label">Search files</span>
+        <kbd>/</kbd>
+      </button>
+    </div>
+  </div>
+</header>
+<main id="main">
+
+<header class="page-head">
+  <div class="eyebrow">Help · Feature guide</div>
+  <h1>How this site works</h1>
+  <p class="page-lede">A static browser for the Pico2BSD port layer and the RP2350 changes to FreeBSD 15.2, a real captured boot trace, and a WebAssembly rp2350sim demo of the final image.</p>
+</header>
+
+<div class="help-layout">
+  <nav class="help-toc" aria-label="On this page">
+    <strong>On this page</strong>
+    <a href="#scope">Scope: port code only</a>
+    <a href="#map">Source map</a>
+    <a href="#boot">Follow the boot sequence</a>
+    <a href="#demo">Web Demo</a>
+    <a href="#search">Search, anchors &amp; theme</a>
+    <a href="#pipeline">How it is built</a>
+  </nav>
+  <div class="help-content">
+    <section id="scope" class="help-section help-why">
+      <h2>Scope: port-specific code only</h2>
+      <p>This viewer contains only the code that is new or changed for Pico2BSD: the RP2350 Cortex-M33 port layer, port headers and userland, the two patches applied to upstream FreeBSD 15.2, the core-1 CYW43439 raw bridge, board definitions, and the build/test tooling.</p>
+      <p>Unmodified FreeBSD kernel files are <strong>not copied here</strong>. Whenever a port file relates to upstream code, or a boot-trace line comes from upstream FreeBSD, the link opens the annotated upstream browser at <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">akhenakh.github.io/freebsd-commented ↗</a>. The two upstream files touched by <code>freebsd/patches/</code> are linked both from the patch page and from the upstream site.</p>
+      <p>This is an experimental / teaching port. It is not a supported FreeBSD architecture and is not suitable for production. Expected limitations are listed in <code>freebsd/README.md</code>.</p>
+    </section>
+
+    <section id="map" class="help-section">
+      <h2>Source map</h2>
+      <ul class="help-list">
+        <li><strong>Core 1 bridge</strong> (<code>src/</code>) — Pico SDK CYW43439 Wi-Fi join, raw Ethernet TX/RX bridge and shared-SRAM ring ABI (<code>CYW43_LWIP=0</code>, no lwIP/SSH on core 1).</li>
+        <li><strong>Port glue</strong> (<code>freebsd/sys/arm/rp2350/</code>) — <code>start.S</code>/<code>context.S</code>, <code>machdep.c</code>, <code>usb_cdc.c</code>, <code>trng.c</code>, <code>sched.c</code>, <code>vfs.c</code>, <code>net.c</code>, <code>ethernet.c</code>, <code>dhcp.c</code>, <code>dns.c</code>, <code>shell.c</code>, <code>console_shell.c</code>, <code>sshd.c</code>, <code>ssh_auth.c</code>, <code>rp_flash.c</code>, and the stub layers.</li>
+        <li><strong>Upstream patches</strong> (<code>freebsd/patches/</code>) — the only two edits made to FreeBSD 15.2 sources: proc0/init guards in <code>sys/kern/init_main.c</code> and direct ULE dispatchers replacing IFUNCs in <code>sys/kern/sched_shim.c</code>.</li>
+        <li><strong>Port headers</strong> (<code>freebsd/include/</code>) — no-MMU <code>pcpu.h</code>/<code>atomic.h</code>/<code>vmparam.h</code>/<code>sf_buf.h</code>, generated <code>opt_*.h</code> configuration, mbedTLS compatibility headers and the demo authorized-key fixture.</li>
+        <li><strong>Userland</strong> (<code>freebsd/userland/</code>) — flat FreeBSD-ABI Thumb test program, <code>/bin/hello</code> ELF32 payload, syscall stubs and linker script.</li>
+        <li><strong>Build &amp; tooling</strong> — <code>build.sh</code>, <code>run.sh</code>, <code>CMakeLists.txt</code>, <code>Taskfile.yml</code>, <code>freebsd/*.sh</code>, <code>merge_image.py</code>, <code>scripts/*</code> including the rp2350sim patch.</li>
+      </ul>
+    </section>
+
+    <section id="boot" class="help-section">
+      <h2>Follow the boot sequence</h2>
+      <p><strong>Follow Boot Sequence</strong> is a real console capture of the final <code>build/freebsd.elf</code> image booting on the rp2350sim <code>pico2bsd</code> board. Every line is collapsed by default; click a line to expand its explanation and source references.</p>
+      <ul class="help-list">
+        <li><strong>Stages</strong> — kernel entry/banner, SYSINIT subsystems, userland VFS tests, loopback/Ethernet/SSH startup, console prompt with concurrent fork tests, and self-test completion.</li>
+        <li><strong>Local references</strong> open the port source file at the exact line in this viewer.</li>
+        <li><strong>Upstream references</strong> (for example <code>sys/kern/init_main.c</code>, <code>sys/netinet/if_ether.c</code>, <code>sys/netinet/tcp_input.c</code>) open <code>freebsd-commented</code> externally at the matching line.</li>
+        <li><strong>Raw capture</strong> — the raw log is downloadable from the boot page. Two serial-buffer artifacts and blank prompt lines were normalized; no boot messages were invented, removed or reordered.</li>
+      </ul>
+    </section>
+
+    <section id="demo" class="help-section">
+      <h2>Web Demo</h2>
+      <p>The <a href="demo/index.html">Web Demo</a> tab runs the real rp2350sim Shirei UI compiled to WebAssembly with the final <code>pico2bsd</code> firmware. Everything runs locally in the browser: no host sockets, and the CYW43439 model answers DHCP/ARP/NTP in-page.</p>
+      <ol class="help-list">
+        <li>Open the <a href="demo/index.html">Web Demo</a> tab (or <a href="demo/index.html?tab=console">open it directly on the Console tab</a>).</li>
+        <li>Wait for the boot log to reach the <code>pico2bsd#</code> prompt. Boot output appears in the black Console panel.</li>
+        <li>Click the Console panel once so it shows <em>typing · Enter sends CR</em>; then type a command and press Enter.</li>
+        <li>Try <code>help</code>, <code>uname -a</code>, <code>ifconfig -a</code>, <code>ls</code>, <code>cat /hello.txt</code>, <code>ps</code>, <code>vmstat</code>, <code>sysctl</code>, <code>dns app.lan</code>, <code>usb</code> or <code>trace</code>.</li>
+      </ol>
+      <p>Console keystrokes are delivered only to the USB CDC OUT endpoint, which is the console path the firmware uses after enumeration, so characters are not duplicated by UART0. The command engine is the same <code>shell.c</code> used by kernel SSH.</p>
+    </section>
+
+    <section id="search" class="help-section">
+      <h2>Search, anchors &amp; theme</h2>
+      <ul class="help-list">
+        <li><strong>Quick search</strong> — press <kbd>/</kbd> or <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>K</kbd>, or click <em>Search files</em>, to jump to a port source file.</li>
+        <li><strong>Fuzzy files</strong> — <a href="files.html">Source Files</a> filters by full path, basename, tokens and subsequences; directory groups are collapsible.</li>
+        <li><strong>Line anchors</strong> — click a gutter number to copy a <code>#L&lt;n&gt;</code> link; hold <kbd>Shift</kbd> and click another gutter number to select and share a line range.</li>
+        <li><strong>Themes</strong> — the moon/sun button switches dark/light theme and stores the choice in <code>localStorage</code>.</li>
+      </ul>
+    </section>
+
+    <section id="pipeline" class="help-section">
+      <h2>How it is built</h2>
+      <ul class="help-list">
+        <li><code>scripts/build_site.py</code> collects the port-specific file set, highlights source with Pygments using Chroma-compatible token classes, renders pages and writes <code>data/search.js</code>. Static assets (CSS, JS, Iosevka font, Beastie) are vendored under <code>scripts/site/assets/</code> from the same design as <code>freebsd-src-comment</code>.</li>
+        <li><code>scripts/build_wasm_dist.sh</code> applies <code>scripts/rp2350sim-pico2bsd.patch</code> to the pinned rp2350sim snapshot and builds the Shirei UI into <code>dist/demo/</code>, preserving the viewer at the site root.</li>
+        <li>The GitHub Pages workflow checks out the pinned rp2350sim commit, rebuilds the viewer, rebuilds the WASM demo and deploys <code>dist/</code>.</li>
+      </ul>
+    </section>
+  </div>
+</div>
+
+</main>
+<footer class="footer">
+  <div class="footer-inner">
+    <span>Pico2BSD · FreeBSD 15.2 RP2350 port source viewer · port-specific and patched code only · unmodified upstream FreeBSD is on <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a></span>
+    <span>Generated by <code>scripts/build_site.py</code></span>
+  </div>
+</footer>
+<div class="search-overlay" id="search-overlay" hidden>
+  <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
+    <div class="search-input-row">
+      <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+      <input id="search-input" type="search" placeholder="Jump to a port file…" autocomplete="off" spellcheck="false">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="search-results" id="search-results"></div>
+    <div class="search-hint">Use <kbd>↑</kbd> <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open. Files are matched by path.</div>
+  </div>
+</div>
+<script src="assets/app.js" defer></script>
+</body>
+</html>

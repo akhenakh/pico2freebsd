@@ -78,10 +78,16 @@ tasks:
       - python3 scripts/test_freebsd_flash.py
 
   dist:build:
-    desc: Build final firmware and browser WASM rp2350sim UI into dist/
+    desc: Build final firmware, source viewer and browser WASM demo into dist/
     deps: [build]
     cmds:
+      - python3 scripts/build_site.py
       - ./scripts/build_wasm_dist.sh
+
+  site:build:
+    desc: Regenerate only the static source viewer in dist/
+    cmds:
+      - python3 scripts/build_site.py
 
   dist:serve:
     desc: Serve the GitHub Pages dist/ site locally on http://127.0.0.1:8789

@@ -1,60 +1,280 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>FreeBSD/RP2350 (Pico2BSD) — rp2350sim</title>
-  <style>
-    html, body { margin: 0; height: 100%; }
-    body { display: flex; flex-direction: column; }
-     
-    #shirei-root {
-      flex: 1;
-      min-height: 0;
-      position: relative;
-      overflow: hidden;
-      background: #fff;
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home · Pico2BSD (FreeBSD 15.2 on RP2350)</title>
+<meta name="description" content="Port-specific source viewer and boot trace for Pico2BSD (FreeBSD 15.2 on RP2350).">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("theme");
+    if (saved !== "light" && saved !== "dark") {
+      saved = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
     }
-    #shirei-canvas {
-      display: block;
-      width: 100%;
-      height: 100%;
-      outline: none;
-      touch-action: none;
-    }
-    #shirei-status {
-      position: fixed; left: 12px; bottom: 12px;
-      font: 12px/1.4 system-ui, sans-serif;
-      color: #888; pointer-events: none;
-    }
-  </style>
+    document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) {
+    document.documentElement.setAttribute("data-theme", "dark");
+  }
+})();
+</script>
+<link rel="stylesheet" href="assets/chroma.css">
+<link rel="stylesheet" href="assets/chroma-light.css">
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/pico2bsd.css">
 </head>
-<body>
-  <div id="shirei-root">
-    <canvas id="shirei-canvas" tabindex="0"></canvas>
+<body data-root="" data-search-src="data/search.js">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">P</span>
+      <span class="brand-text">Pico2BSD <small>RP2350 · FreeBSD 15.2</small></span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a class="active" href="index.html">Home</a>
+      <a class="" href="boot-sequence.html">Boot Sequence</a>
+      <a class="" href="files.html">Source Files</a>
+      <a class="" href="demo/index.html">Web Demo</a>
+      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream FreeBSD ↗</a>
+      <a class="" href="help.html">Help</a>
+    </nav>
+    <div class="topbar-actions">
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>
+      </button>
+      <button class="search-trigger" id="search-open" type="button" aria-label="Search files">
+        <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+        <span class="search-label">Search files</span>
+        <kbd>/</kbd>
+      </button>
+    </div>
   </div>
-  <div id="shirei-status">Loading…</div>
-  <script src="webframe.js"></script>
-  <script src="wasm_exec.js"></script>
-  <script>
-    (async () => {
-      const status = document.getElementById("shirei-status");
-      try {
-        const go = new Go();
-        if (!WebAssembly.instantiateStreaming) {
-          WebAssembly.instantiateStreaming = async (resp, importObject) => {
-            const source = await (await resp).arrayBuffer();
-            return await WebAssembly.instantiate(source, importObject);
-          };
-        }
-        const result = await WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject);
-        status.textContent = "";
-        go.run(result.instance);
-      } catch (err) {
-        console.error(err);
-        status.textContent = "Failed to start: " + err;
-      }
-    })();
-  </script>
+</header>
+<main id="main">
+
+<section class="hero">
+  <div class="hero-copy">
+    <div class="hero-kicker">FreeBSD 15.2 · RP2350 Cortex-M33 · port-specific source viewer</div>
+    <h1>Read the Pico2BSD port</h1>
+    <p class="hero-lede">A static source browser for the new and changed code that boots real FreeBSD 15.2 on the Raspberry Pi RP2350 — the Cortex-M33 machine layer, kernel SSH/VFS/networking glue, the core-1 CYW43439 raw bridge and the two upstream patches. Unmodified FreeBSD sources are not duplicated here; every upstream reference links to the annotated <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented</a> browser.</p>
+    <div class="hero-stats">
+      <div><strong>133</strong><span>port files</span></div>
+      <div><strong>17,930</strong><span>source lines</span></div>
+      <div><strong>2</strong><span>upstream patches</span></div>
+      <div><strong>64</strong><span>boot trace lines</span></div>
+      <div><strong>6</strong><span>boot stages</span></div>
+    </div>
+  </div>
+  <div class="hero-art beastie-hover" tabindex="0" role="group" aria-describedby="beastie-tip" aria-label="Beastie, the classic BSD Daemon mascot. Hover or focus for copyright and history.">
+    <img class="beastie" src="assets/beastie.png" alt="Beastie, the classic FreeBSD daemon mascot" width="172" height="191">
+    <span class="beastie-info" aria-hidden="true">i</span>
+    <div class="beastie-tip" id="beastie-tip" role="tooltip">
+      <div class="beastie-tip-head">Beastie · the old BSD Daemon</div>
+      <p><strong>Why we prefer the old logo.</strong> FreeBSD’s 2005 redesign was meant to be scalable, corporate-friendly and unique to FreeBSD, but this is a source-reading and BSD-history project, not a product brand. We keep John Lasseter’s classic red daemon of 1988 because it is the face generations of Unix and BSD readers grew up with.</p>
+      <p><strong>Copyright.</strong> All BSD Daemon artwork is copyright © Marshall Kirk McKusick, except as otherwise specified. Shown here with copyright notice and attribution for a BSD-history/source-browsing project; McKusick controls the image and reproduction in quantity requires his permission. See <a href="https://www.mckusick.com/beastie/" target="_blank" rel="noopener">mckusick.com/beastie ↗</a>.</p>
+    </div>
+  </div>
+</section>
+
+<div class="path-grid">
+  <div class="path-card path-card-primary">
+    <div class="path-tag">Path 01 · Guided</div>
+    <h2><a href="boot-sequence.html">Follow the boot sequence</a></h2>
+    <p>A real console capture of the final combined image booting on rp2350sim: kernel entry, FreeBSD SYSINITs, UMA/ramfs/userland tests, loopback TCP, DHCP/ARP/NTP, kernel SSH-2 and the interactive console shell. Click any line to expand its explanation and source references.</p>
+    <div class="path-meta">64 console lines <span>·</span> 6 boot stages <span>·</span> local port refs + upstream FreeBSD refs</div>
+    <a class="path-cta" href="boot-sequence.html">Open the captured boot trace →</a>
+  </div>
+  <div class="path-card">
+    <div class="path-tag">Path 02 · Reference</div>
+    <h2><a href="files.html">Browse the port source files</a></h2>
+    <p>Only the code that differs from upstream FreeBSD 15.2: port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling.</p>
+    <div class="path-meta">133 files across 12 directory groups</div>
+    <a class="path-cta" href="files.html">Open the file browser →</a>
+  </div>
+  <div class="path-card">
+    <div class="path-tag">Path 03 · Live</div>
+    <h2><a href="demo/index.html">Run the Web Demo</a></h2>
+    <p>The rp2350sim Shirei UI compiled to WebAssembly with this same <code>pico2bsd</code> firmware. Boots FreeBSD 15.2 on core 0 with the raw CYW43439 bridge on core 1, entirely in the browser. Open the Console tab, click the panel and type <code>help</code>, <code>uname -a</code> or <code>ifconfig -a</code>.</p>
+    <div class="path-meta">WASM rp2350sim · console shell · no host sockets</div>
+    <a class="path-cta" href="demo/index.html">Open the Web Demo →</a>
+  </div>
+  <div class="path-card">
+    <div class="path-tag">Path 04 · External</div>
+    <h2><a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream FreeBSD on freebsd-commented ↗</a></h2>
+    <p>The unmodified FreeBSD 15.2 kernel sources compiled by this port — <code>init_main.c</code>, <code>sched_ule.c</code>, VM/UMA, locks, VFS interfaces, mbuf/socket/netinet, Ethernet/ARP/route — live in the upstream source browser with line anchors and annotations.</p>
+    <div class="path-meta">External link · <code>https://akhenakh.github.io/freebsd-commented</code></div>
+    <a class="path-cta" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Open freebsd-commented ↗</a>
+  </div>
+</div>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <div class="eyebrow">Start here · Port highlights</div>
+      <h2>Eight key files from the port layer</h2>
+    </div>
+    <a class="link" href="files.html">Browse all 133 port files →</a>
+  </div>
+  <div class="annotated-grid interesting-grid">
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/start.S.html">
+      <div class="annotated-card-top">
+        <span class="badge annotated">Port glue</span>
+        <span class="pill">Assembly</span>
+      </div>
+      <strong class="interesting-title">Cortex-M33 reset, .data copy and mi_startup() call</strong>
+      <code class="annotated-path">freebsd/sys/arm/rp2350/start.S</code>
+      <div class="annotated-meta">64 lines</div>
+    </a>
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/machdep.c.html">
+      <div class="annotated-card-top">
+        <span class="badge annotated">Port glue</span>
+        <span class="pill">C</span>
+      </div>
+      <strong class="interesting-title">UART0/USB console, panic, dmesg and machine SYSINIT</strong>
+      <code class="annotated-path">freebsd/sys/arm/rp2350/machdep.c</code>
+      <div class="annotated-meta">216 lines</div>
+    </a>
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/sched.c.html">
+      <div class="annotated-card-top">
+        <span class="badge annotated">Port glue</span>
+        <span class="pill">C</span>
+      </div>
+      <strong class="interesting-title">RP2350 timer, DPCPU, kthreads, SysTick/PendSV and ULE glue</strong>
+      <code class="annotated-path">freebsd/sys/arm/rp2350/sched.c</code>
+      <div class="annotated-meta">927 lines</div>
+    </a>
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/vfs.c.html">
+      <div class="annotated-card-top">
+        <span class="badge annotated">Port glue</span>
+        <span class="pill">C</span>
+      </div>
+      <strong class="interesting-title">Ramfs, /dev vnodes, sysent table, MPU/PSP userland and ELF loader</strong>
+      <code class="annotated-path">freebsd/sys/arm/rp2350/vfs.c</code>
+      <div class="annotated-meta">2894 lines</div>
+    </a>
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/net.c.html">
+      <div class="annotated-card-top">
+        <span class="badge annotated">Port glue</span>
+        <span class="pill">C</span>
+      </div>
+      <strong class="interesting-title">Loopback ifnet/netisr around imported mbuf/socket/netinet</strong>
+      <code class="annotated-path">freebsd/sys/arm/rp2350/net.c</code>
+      <div class="annotated-meta">1549 lines</div>
+    </a>
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/ethernet.c.html">
+      <div class="annotated-card-top">
+        <span class="badge annotated">Port glue</span>
+        <span class="pill">C</span>
+      </div>
+      <strong class="interesting-title">et0 driver edge over core-1 raw CYW43439 rings and RIB/ARP</strong>
+      <code class="annotated-path">freebsd/sys/arm/rp2350/ethernet.c</code>
+      <div class="annotated-meta">871 lines</div>
+    </a>
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/sshd.c.html">
+      <div class="annotated-card-top">
+        <span class="badge annotated">Port glue</span>
+        <span class="pill">C</span>
+      </div>
+      <strong class="interesting-title">Kernel SSH-2 server with per-device ECDSA host key and shell</strong>
+      <code class="annotated-path">freebsd/sys/arm/rp2350/sshd.c</code>
+      <div class="annotated-meta">1811 lines</div>
+    </a>
+    <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/console_shell.c.html">
+      <div class="annotated-card-top">
+        <span class="badge annotated">Port glue</span>
+        <span class="pill">C</span>
+      </div>
+      <strong class="interesting-title">Interactive /dev/console shell kthread over UART0/USB RX</strong>
+      <code class="annotated-path">freebsd/sys/arm/rp2350/console_shell.c</code>
+      <div class="annotated-meta">123 lines</div>
+    </a>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <div class="eyebrow">External reference · Unmodified upstream FreeBSD 15.2</div>
+      <h2>Imported FreeBSD kernel sources</h2>
+    </div>
+    <a class="link" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Browse the full upstream tree ↗</a>
+  </div>
+  <p class="page-lede" style="font-size:14px;max-width:960px">The port compiles these real FreeBSD 15.2 files unmodified (except the two files under <code>freebsd/patches/</code>) and links them as upstream references throughout the boot trace and port file pages. They are not mirrored in this repository’s viewer.</p>
+  <div class="clang-chips">
+    <a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/init_main.c.html" target="_blank" rel="noopener"><code>sys/kern/init_main.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_prf.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_prf.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_sbuf.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_sbuf.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_msgbuf.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_msgbuf.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/sched_ule.c.html" target="_blank" rel="noopener"><code>sys/kern/sched_ule.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/sched_shim.c.html" target="_blank" rel="noopener"><code>sys/kern/sched_shim.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_mutex.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_mutex.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_rwlock.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_rwlock.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_rmlock.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_rmlock.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_sx.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_sx.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_condvar.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_condvar.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_sleepqueue.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_sleepqueue.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_turnstile.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_turnstile.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_timeout.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_timeout.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_uio.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_uio.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_malloc.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_malloc.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/uipc_mbuf.c.html" target="_blank" rel="noopener"><code>sys/kern/uipc_mbuf.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/uipc_socket.c.html" target="_blank" rel="noopener"><code>sys/kern/uipc_socket.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/uipc_sockbuf.c.html" target="_blank" rel="noopener"><code>sys/kern/uipc_sockbuf.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/uma_core.c.html" target="_blank" rel="noopener"><code>sys/vm/uma_core.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_phys.c.html" target="_blank" rel="noopener"><code>sys/vm/vm_phys.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_page.c.html" target="_blank" rel="noopener"><code>sys/vm/vm_page.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_domainset.c.html" target="_blank" rel="noopener"><code>sys/vm/vm_domainset.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_radix.c.html" target="_blank" rel="noopener"><code>sys/vm/vm_radix.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/if_llatbl.c.html" target="_blank" rel="noopener"><code>sys/net/if_llatbl.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/if_ethersubr.c.html" target="_blank" rel="noopener"><code>sys/net/if_ethersubr.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/radix.c.html" target="_blank" rel="noopener"><code>sys/net/radix.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/route.c.html" target="_blank" rel="noopener"><code>sys/net/route.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/route/route_ctl.c.html" target="_blank" rel="noopener"><code>sys/net/route/route_ctl.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/if_ether.c.html" target="_blank" rel="noopener"><code>sys/netinet/if_ether.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/in_fib.c.html" target="_blank" rel="noopener"><code>sys/netinet/in_fib.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/ip_input.c.html" target="_blank" rel="noopener"><code>sys/netinet/ip_input.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/ip_output.c.html" target="_blank" rel="noopener"><code>sys/netinet/ip_output.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_input.c.html" target="_blank" rel="noopener"><code>sys/netinet/tcp_input.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_output.c.html" target="_blank" rel="noopener"><code>sys/netinet/tcp_output.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_timer.c.html" target="_blank" rel="noopener"><code>sys/netinet/tcp_timer.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_usrreq.c.html" target="_blank" rel="noopener"><code>sys/netinet/tcp_usrreq.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/udp_usrreq.c.html" target="_blank" rel="noopener"><code>sys/netinet/udp_usrreq.c</code> ↗</a>
+<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/crypto/siphash/siphash.c.html" target="_blank" rel="noopener"><code>sys/crypto/siphash/siphash.c</code> ↗</a>
+  </div>
+</section>
+
+<section class="section how-section">
+  <div class="section-head">
+    <div><div class="eyebrow">How it is built</div><h2>A static site with no server required</h2></div>
+  </div>
+  <div class="feature-grid">
+    <div class="feature"><h3>Highlighted ahead of time</h3><p>Every port source file is tokenised by Pygments during the build and written with the same Chroma token classes and Iosevka font as the upstream browser. The page only loads HTML, CSS and a small progressive-enhancement script.</p></div>
+    <div class="feature"><h3>Honest scope boundary</h3><p>Only port-specific and patched code is rendered locally. Port pages carry chips for the upstream FreeBSD files they wrap, patches link the exact upstream files they modify, and boot-trace lines link upstream sources externally.</p></div>
+    <div class="feature"><h3>Real trace, real demo</h3><p>The boot trace is captured from a real rp2350sim console run of the final ELF image. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
+  </div>
+</section>
+
+</main>
+<footer class="footer">
+  <div class="footer-inner">
+    <span>Pico2BSD · FreeBSD 15.2 RP2350 port source viewer · port-specific and patched code only · unmodified upstream FreeBSD is on <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a></span>
+    <span>Generated by <code>scripts/build_site.py</code></span>
+  </div>
+</footer>
+<div class="search-overlay" id="search-overlay" hidden>
+  <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
+    <div class="search-input-row">
+      <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+      <input id="search-input" type="search" placeholder="Jump to a port file…" autocomplete="off" spellcheck="false">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="search-results" id="search-results"></div>
+    <div class="search-hint">Use <kbd>↑</kbd> <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open. Files are matched by path.</div>
+  </div>
+</div>
+<script src="assets/app.js" defer></script>
 </body>
 </html>

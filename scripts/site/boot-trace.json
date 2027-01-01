@@ -1,0 +1,998 @@
+{
+  "arch": "Cortex-M33 (RP2350)",
+  "version": "15.2-RELEASE-p0",
+  "title": "Follow the boot sequence",
+  "captured": "2027-01-01",
+  "machine": "FreeBSD 15.2-RELEASE-p0 RP2350 (Cortex-M33) arm",
+  "image": "build/freebsd.elf (final combined image: core-1 pico2bsd_netraw + core-0 FreeBSD 15.2 kernel)",
+  "firmware": "rp2350sim pico2bsd board (CYW43439 virtual AP with local DHCP/ARP/NTP responder)",
+  "command": "../rp2350sim/rp2350sim -boards boards/pico2bsd.yaml -board pico2bsd -fw build/freebsd.elf -seconds 4 -wall-timeout 20s -log-format text",
+  "log": "boot-trace.log",
+  "stages": [
+    {
+      "id": "kernel",
+      "label": "Kernel entry & banner",
+      "title": "Reset path, early scheduler and FreeBSD banner",
+      "start": 1,
+      "end": 8,
+      "summary": "RP2350 reset code in start.S copies .data from flash, zeros .bss and calls mi_startup(). The real FreeBSD SYSINIT list then prints the copyright, trademark, version and 32-bit warning through the port UART0/scheduler layer."
+    },
+    {
+      "id": "sinit",
+      "label": "SYSINIT subsystems",
+      "title": "VM, VFS, interfaces, scheduler, USB CDC and userland entry",
+      "start": 9,
+      "end": 23,
+      "summary": "Real FreeBSD SYSINIT handlers at SI_SUB_VM through SI_SUB_LAST bring up UMA, ramfs and the userland blob, loopback lo0, the raw CYW43439 et0 bridge, scheduler self-test threads, SysTick, user mode and the USB CDC console."
+    },
+    {
+      "id": "userland",
+      "label": "Userland VFS",
+      "title": "Unprivileged Thumb userland exercises VFS and syscalls",
+      "start": 24,
+      "end": 36,
+      "summary": "The flat userland image runs at 0x20078000 under PMSAv8 MPU/PSP and exercises ramfs open/read/write, rename/truncate/statfs, /etc/motd, getdirentries, /dev vnodes, signals and process groups through the port sysent table."
+    },
+    {
+      "id": "net",
+      "label": "Network & SSH",
+      "title": "Loopback TCP, DHCP/ARP/NTP and kernel SSH-2 startup",
+      "start": 37,
+      "end": 45,
+      "summary": "Imported FreeBSD mbuf/socket/netinet code runs loopback TCP, while the et0 selftest completes DHCP, ARP and UDP/NTP through the core-1 raw bridge. sshd generates or loads a host key, initializes mbedTLS and listens on 10.0.2.15:22."
+    },
+    {
+      "id": "console",
+      "label": "Console & fork",
+      "title": "Console prompt, concurrent fork/signal tests and TCP stress",
+      "start": 46,
+      "end": 55,
+      "summary": "The interactive /dev/console shell prints pico2bsd# while the userland fork/wait4 and signal tests and the TCP retransmit stress selftest continue on their kthreads and user thread. Output lines interleave because they share the console."
+    },
+    {
+      "id": "complete",
+      "label": "Self-tests complete",
+      "title": "Scheduler self-test, execve and boot completion",
+      "start": 56,
+      "end": 64,
+      "summary": "The sx contention worker finishes, SysTick/PendSV counters are reported, userland execve() loads /bin/hello, and the VFS/ramfs/syscall/userland self-test marks boot completion."
+    }
+  ],
+  "annotations": {
+    "1": {
+      "note": "Early RP2350 bootstrap finished: start.S copied the flash-loaded .data image into SRAM, zeroed .bss, initialized UART0 and the scheduler, then called FreeBSD mi_startup().",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/start.S",
+          "line": 63,
+          "label": "reset() \u2192 mi_startup()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/sched.c",
+          "line": 845,
+          "label": "rp2350_sched_early_init()"
+        },
+        {
+          "path": "sys/kern/init_main.c",
+          "line": 259,
+          "label": "mi_startup()"
+        }
+      ]
+    },
+    "2": {
+      "note": "FreeBSD copyright notice emitted by the SYSINIT announce handler from sys/sys/copyright.h through kprintf().",
+      "refs": [
+        {
+          "path": "sys/sys/copyright.h",
+          "line": 38,
+          "label": "copyright[]"
+        },
+        {
+          "path": "sys/kern/init_main.c",
+          "line": 371,
+          "label": "C_SYSINIT(announce)"
+        }
+      ]
+    },
+    "3": {
+      "note": "Regents of the University of California copyright notice (first line).",
+      "refs": [
+        {
+          "path": "sys/sys/copyright.h",
+          "line": 46,
+          "label": "copyright[]"
+        }
+      ]
+    },
+    "4": {
+      "note": "Continuation line of the Regents copyright string, printed by print_caddr_t() through the real FreeBSD printf path.",
+      "refs": [
+        {
+          "path": "sys/kern/init_main.c",
+          "line": 353,
+          "label": "print_caddr_t()"
+        },
+        {
+          "path": "sys/kern/subr_prf.c",
+          "line": 404,
+          "label": "vprintf()"
+        }
+      ]
+    },
+    "5": {
+      "note": "FreeBSD trademark notice printed by the SYSINIT trademark handler.",
+      "refs": [
+        {
+          "path": "sys/sys/copyright.h",
+          "line": 42,
+          "label": "trademark[]"
+        },
+        {
+          "path": "sys/kern/init_main.c",
+          "line": 373,
+          "label": "C_SYSINIT(trademark)"
+        }
+      ]
+    },
+    "6": {
+      "note": "Kernel version and machine string: the port's version[] is printed by the upstream print_version() SYSINIT.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/machdep.c",
+          "line": 25,
+          "label": "version[]"
+        },
+        {
+          "path": "sys/kern/init_main.c",
+          "line": 359,
+          "label": "print_version()"
+        }
+      ]
+    },
+    "7": {
+      "note": "Compiler version string compiler_version[] from the RP2350 machdep.c.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/machdep.c",
+          "line": 26,
+          "label": "compiler_version[]"
+        },
+        {
+          "path": "sys/kern/init_main.c",
+          "line": 368,
+          "label": "print_version()"
+        }
+      ]
+    },
+    "8": {
+      "note": "Upstream 32-bit (ILP32) deprecation warning; the RP2350 kernel is 32-bit so the __SIZEOF_LONG__ == 4 SYSINIT fires.",
+      "refs": [
+        {
+          "path": "sys/kern/init_main.c",
+          "line": 397,
+          "label": "ilp32_warn[]"
+        },
+        {
+          "path": "sys/kern/init_main.c",
+          "line": 399,
+          "label": "C_SYSINIT(ilp32warn)"
+        }
+      ]
+    },
+    "9": {
+      "note": "VM SYSINIT initialized FreeBSD vm_page/vm_phys and UMA over SRAM; 61 free pages remained in the final image: 61 * 4 KiB = 244 KiB.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/vm_stubs.c",
+          "line": 434,
+          "label": "rp2350_vm_init()"
+        },
+        {
+          "path": "sys/vm/vm_page.c",
+          "line": 2008,
+          "label": "vm_page_alloc()"
+        },
+        {
+          "path": "sys/vm/uma_core.c",
+          "line": 3756,
+          "label": "uma_zalloc_arg()"
+        }
+      ]
+    },
+    "10": {
+      "note": "UMA self-test allocated, corrupt-checked and freed buffers through the imported FreeBSD UMA kegs.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/vm_stubs.c",
+          "line": 479,
+          "label": "rp2350_vm_selftest()"
+        },
+        {
+          "path": "sys/vm/uma_core.c",
+          "line": 4608,
+          "label": "uma_zfree_arg()"
+        }
+      ]
+    },
+    "11": {
+      "note": "Ramfs mounted on / over genuine FreeBSD vnode, vop_vector and VOP_* interfaces.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 909,
+          "label": "rp_ramfs_init()"
+        }
+      ]
+    },
+    "12": {
+      "note": "VFS SYSINIT copied the flat FreeBSD-ABI Thumb userland blob from flash into reserved SRAM at 0x20078000.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 2855,
+          "label": "rp_vfs_init()"
+        }
+      ]
+    },
+    "13": {
+      "note": "Loopback ifnet lo0 brought up around the imported FreeBSD mbuf/socket/netinet stack.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/net.c",
+          "line": 1093,
+          "label": "rp_net_init()"
+        }
+      ]
+    },
+    "14": {
+      "note": "Ethernet MAC address announced by FreeBSD ether_ifattach() for the simulated CYW43439 device.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/ethernet.c",
+          "line": 662,
+          "label": "ether_ifattach()"
+        },
+        {
+          "path": "sys/net/if_ethersubr.c",
+          "line": 976,
+          "label": "ether_ifattach()"
+        }
+      ]
+    },
+    "15": {
+      "note": "et0 init found the core-1 shared-SRAM raw bridge ring, wired if_transmit to the CYW43439 rings, and logged the bootstrap IPv4 address.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/ethernet.c",
+          "line": 716,
+          "label": "rp_eth_init()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/ethernet.c",
+          "line": 657,
+          "label": "rp_eth_if.if_transmit = rp_eth_transmit"
+        },
+        {
+          "path": "sys/net/if.c",
+          "line": 774,
+          "label": "if_attach()"
+        }
+      ]
+    },
+    "16": {
+      "note": "Scheduler SYSINIT spawned two FreeBSD kthreads for the sx contention and callout wakeup self-test.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/sched.c",
+          "line": 925,
+          "label": "rp_sched_start()"
+        },
+        {
+          "path": "sys/kern/sched_ule.c",
+          "line": 1889,
+          "label": "sched_ule_init()"
+        }
+      ]
+    },
+    "17": {
+      "note": "The 32-bit warning is printed a second time: init_main.c registers ilp32warn2 at SI_SUB_LAST with SI_ORDER_FIFTH.",
+      "refs": [
+        {
+          "path": "sys/kern/init_main.c",
+          "line": 401,
+          "label": "C_SYSINIT(ilp32warn2)"
+        }
+      ]
+    },
+    "18": {
+      "note": "Machine-dependent SYSINIT reports the Cortex-M33 port layer initialized.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/machdep.c",
+          "line": 200,
+          "label": "rp2350_machdep_init()"
+        }
+      ]
+    },
+    "19": {
+      "note": "RP2350 TIMER0/SysTick configured as a 100 Hz kernel clock; PendSV handles userland preemption.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/machdep.c",
+          "line": 201,
+          "label": "rp2350_machdep_init()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/sched.c",
+          "line": 176,
+          "label": "rp2350_systick_init()"
+        }
+      ]
+    },
+    "20": {
+      "note": "Kernel thread 0 takes the scheduler self-test sx lock and sleeps on a 3-tick timeout.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/sched.c",
+          "line": 863,
+          "label": "rp_sched_worker()"
+        }
+      ]
+    },
+    "21": {
+      "note": "Kernel thread 1 contends for the held sx lock; FreeBSD turnstile and sleepqueue code handles the wait.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/sched.c",
+          "line": 872,
+          "label": "rp_sched_worker()"
+        },
+        {
+          "path": "sys/kern/kern_sx.c",
+          "line": 1,
+          "label": "sx lock implementation (see file view)"
+        }
+      ]
+    },
+    "22": {
+      "note": "The VFS start SYSINIT created the init/userland kproc and entered user mode at 0x20078000 on the PSP stack under PMSAv8 MPU.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 2820,
+          "label": "rp_vfs_user_thread()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 2860,
+          "label": "rp_vfs_start()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/context.S",
+          "line": 123,
+          "label": "rp_user_enter()"
+        }
+      ]
+    },
+    "23": {
+      "note": "The simulator enumerated the USB CDC ACM device; console output switches from UART0 to USB CDC while input still accepts both paths.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/machdep.c",
+          "line": 65,
+          "label": "rp_console_poll()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/usb_cdc.c",
+          "line": 659,
+          "label": "rp_usb_cdc_configured()"
+        },
+        {
+          "path": "sys/dev/usb/usb_device.c",
+          "line": 1,
+          "label": "upstream USB device stack (see file view)"
+        }
+      ]
+    },
+    "24": {
+      "note": "First output from the unprivileged flat Thumb userland program running at 0x20078000.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 319,
+          "label": "user_main()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/context.S",
+          "line": 123,
+          "label": "rp_user_enter()"
+        }
+      ]
+    },
+    "25": {
+      "note": "Userland read /hello.txt from ramfs through open/read/close syscalls dispatched by the FreeBSD struct sysent table.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 327,
+          "label": "user_main()"
+        },
+        {
+          "path": "sys/kern/sys_generic.c",
+          "line": 196,
+          "label": "sys_read()"
+        }
+      ]
+    },
+    "26": {
+      "note": "lseek, fstat and fstatat on a ramfs vnode returned consistent size and offset values.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 341,
+          "label": "user_main()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 1200,
+          "label": "rp_sys_fstat()"
+        }
+      ]
+    },
+    "27": {
+      "note": "Userland created /created.txt and wrote to it through write(2) and FreeBSD uiomove().",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 350,
+          "label": "user_main()"
+        },
+        {
+          "path": "sys/kern/sys_generic.c",
+          "line": 397,
+          "label": "sys_write()"
+        },
+        {
+          "path": "sys/kern/subr_uio.c",
+          "line": 190,
+          "label": "uiomove()"
+        }
+      ]
+    },
+    "28": {
+      "note": "Read-back of /created.txt confirmed the ramfs write/read round-trip.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 361,
+          "label": "user_main()"
+        }
+      ]
+    },
+    "29": {
+      "note": "VOP_RENAME, truncate/ftruncate and statfs VFS operations passed on the ramfs.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 429,
+          "label": "user_main()"
+        },
+        {
+          "path": "sys/kern/vfs_subr.c",
+          "line": 1,
+          "label": "upstream VFS layer (see file view)"
+        }
+      ]
+    },
+    "30": {
+      "note": "Userland created a 768-byte /etc/motd file over ramfs.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 455,
+          "label": "user_main()"
+        }
+      ]
+    },
+    "31": {
+      "note": "getdirentries(/) returned 240 bytes listing the ramfs root: . .. hello.txt bin dev created.txt etc.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 472,
+          "label": "user_main()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 1116,
+          "label": "rp_sys_getdirentries()"
+        }
+      ]
+    },
+    "32": {
+      "note": "Userland wrote to /dev/console through the console character vnode.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 539,
+          "label": "user_main()"
+        }
+      ]
+    },
+    "33": {
+      "note": "/dev/null, /dev/zero and /dev/console vnodes worked; the ramfs created them during mount.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 544,
+          "label": "user_main()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 903,
+          "label": "rp_inode_alloc_dev(/dev/null)"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 905,
+          "label": "rp_inode_alloc_dev(/dev/console)"
+        }
+      ]
+    },
+    "34": {
+      "note": "The userland signal handler ran after the program installed sigaction and raised a signal.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 309,
+          "label": "signal handler"
+        },
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 555,
+          "label": "sys_sigaction()"
+        }
+      ]
+    },
+    "35": {
+      "note": "sigaction and sigreturn round-trip through the SVC exception frame passed.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 561,
+          "label": "user_main()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 1859,
+          "label": "rp_deliver_signal()"
+        }
+      ]
+    },
+    "36": {
+      "note": "Process group and session syscalls (setpgid/getpgid/setsid/getsid) passed.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 593,
+          "label": "user_main()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 2620,
+          "label": "RP_SYSENT process-group syscalls"
+        }
+      ]
+    },
+    "37": {
+      "note": "Netinit kthread started the real FreeBSD TCP loopback self-test over the mbuf/socket/netinet stack.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/net.c",
+          "line": 1165,
+          "label": "rp_net_tcp_test()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/net.c",
+          "line": 1543,
+          "label": "rp_net_start()"
+        }
+      ]
+    },
+    "38": {
+      "note": "Loopback TCP send/receive passed with a 37-byte message through imported tcp_input()/tcp_output().",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/net.c",
+          "line": 1278,
+          "label": "rp_net_tcp_test()"
+        },
+        {
+          "path": "sys/netinet/tcp_input.c",
+          "line": 594,
+          "label": "tcp_input_with_port()"
+        },
+        {
+          "path": "sys/netinet/tcp_output.c",
+          "line": 1,
+          "label": "upstream TCP output (see file view)"
+        }
+      ]
+    },
+    "39": {
+      "note": "Ethernet selftest kthread began DHCP/ARP/NTP checks over the raw CYW43439 bridge rings.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/ethernet.c",
+          "line": 742,
+          "label": "rp_eth_selftest_thread()"
+        }
+      ]
+    },
+    "40": {
+      "note": "DHCPv4 client exchanged DISCOVER/REQUEST over a FreeBSD UDP socket and reconfigured et0 to 10.0.2.15/24 with gw 10.0.2.2 and DNS 10.0.2.3.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/dhcp.c",
+          "line": 346,
+          "label": "rp_dhcp_run()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/ethernet.c",
+          "line": 772,
+          "label": "rp_dhcp_run() call"
+        },
+        {
+          "path": "sys/kern/uipc_socket.c",
+          "line": 2641,
+          "label": "sosend()"
+        }
+      ]
+    },
+    "41": {
+      "note": "ARP resolved gateway 10.0.2.2 to 02:aa:bb:cc:dd:ee through the imported FreeBSD LLTABLE and if_ether.c arpresolve().",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/ethernet.c",
+          "line": 782,
+          "label": "rp_eth_selftest_thread()"
+        },
+        {
+          "path": "sys/netinet/if_ether.c",
+          "line": 461,
+          "label": "arpresolve_full()"
+        },
+        {
+          "path": "sys/net/if_llatbl.c",
+          "line": 881,
+          "label": "lltable_foreach_lle()"
+        }
+      ]
+    },
+    "42": {
+      "note": "UDP NTP query to 10.0.2.2:123 completed over the CYW43439 bridge and received a 48-byte reply.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/ethernet.c",
+          "line": 853,
+          "label": "rp_eth_selftest_thread()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/ethernet.c",
+          "line": 367,
+          "label": "rp_eth_ntp_query()"
+        },
+        {
+          "path": "sys/netinet/udp_usrreq.c",
+          "line": 1114,
+          "label": "udp_send()"
+        }
+      ]
+    },
+    "43": {
+      "note": "sshd generated a per-device ECDSA P-256 host key using the RP2350 hardware TRNG and persisted it in a reserved flash sector through the boot ROM flash_op service.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/sshd.c",
+          "line": 441,
+          "label": "sshd host key generation"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/trng.c",
+          "line": 29,
+          "label": "rp2350_trng_bytes()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/rp_flash.c",
+          "line": 142,
+          "label": "rp_flash_key_save()"
+        }
+      ]
+    },
+    "44": {
+      "note": "sshd loaded the 104-byte host key blob and initialized mbedTLS crypto for SSH-2.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/sshd.c",
+          "line": 1759,
+          "label": "sshd init"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/ssh_auth.c",
+          "line": 1,
+          "label": "SSH authenticator"
+        }
+      ]
+    },
+    "45": {
+      "note": "sshd bound a real FreeBSD TCP socket through the imported socket layer and is listening on 10.0.2.15:22.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/sshd.c",
+          "line": 1780,
+          "label": "sshd listening"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/sshd.c",
+          "line": 1729,
+          "label": "rp_sshd_thread()"
+        },
+        {
+          "path": "sys/kern/uipc_socket.c",
+          "line": 1412,
+          "label": "solisten()"
+        }
+      ]
+    },
+    "46": {
+      "note": "The /dev/console shell kthread started at SI_SUB_LAST SI_ORDER_EIGHTH and printed the pico2bsd# prompt. Its output interleaves here with the still-running userland fork test.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/console_shell.c",
+          "line": 38,
+          "label": "console_shell_prompt()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/console_shell.c",
+          "line": 44,
+          "label": "rp_console_shell_thread()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/console_shell.c",
+          "line": 122,
+          "label": "SYSINIT(rp2350_console_shell_start)"
+        }
+      ]
+    },
+    "47": {
+      "note": "The forked userland child exited with status 7; its parent observes the status through wait4().",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 2127,
+          "label": "rp_exit_sys() child exit report"
+        },
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 605,
+          "label": "fork child"
+        }
+      ]
+    },
+    "48": {
+      "note": "Kernel thread 0's tsleep timeout expired and returned EWOULDBLOCK (errno 35).",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/sched.c",
+          "line": 865,
+          "label": "rp_sched_worker()"
+        },
+        {
+          "path": "sys/kern/subr_sleepqueue.c",
+          "line": 652,
+          "label": "sleepq_wait()"
+        }
+      ]
+    },
+    "49": {
+      "note": "TCP retransmit/stress self-test streamed 4096 bytes over loopback, dropped one packet deterministically and recovered via the real FreeBSD TCP retransmit timer (1 retransmit counted).",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/net.c",
+          "line": 1428,
+          "label": "rp_net_tcp_test()"
+        },
+        {
+          "path": "sys/netinet/tcp_timer.c",
+          "line": 554,
+          "label": "tcp_timer_rexmt()"
+        }
+      ]
+    },
+    "50": {
+      "note": "UDP loopback self-test started after the TCP stress pass.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/net.c",
+          "line": 1460,
+          "label": "rp_net_udp_test()"
+        }
+      ]
+    },
+    "51": {
+      "note": "UDP loopback self-test passed a 37-byte datagram through FreeBSD UDP sockets.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/net.c",
+          "line": 1509,
+          "label": "rp_net_udp_test()"
+        }
+      ]
+    },
+    "52": {
+      "note": "Combined mbuf/socket/netinet loopback self-test passed.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/net.c",
+          "line": 1533,
+          "label": "rp_net_test_thread()"
+        },
+        {
+          "path": "sys/kern/uipc_socket.c",
+          "line": 915,
+          "label": "socreate()"
+        }
+      ]
+    },
+    "53": {
+      "note": "The second 'signal handler invoked' line comes from the forked child running the same handler.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 309,
+          "label": "signal handler"
+        }
+      ]
+    },
+    "54": {
+      "note": "The parent's wait4() was interrupted by the child's signal and retried.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 626,
+          "label": "wait4 retry"
+        }
+      ]
+    },
+    "55": {
+      "note": "fork/wait4 child exit status matched the expected 7 << 8 status.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 633,
+          "label": "user_main()"
+        },
+        {
+          "path": "sys/kern/kern_fork.c",
+          "line": 107,
+          "label": "sys_fork()"
+        }
+      ]
+    },
+    "56": {
+      "note": "Kernel thread 1 acquired the contested sx lock after thread 0 released it.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/sched.c",
+          "line": 874,
+          "label": "rp_sched_worker()"
+        }
+      ]
+    },
+    "57": {
+      "note": "Locking, sleepqueue and callout self-test passed.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/sched.c",
+          "line": 879,
+          "label": "rp_sched_worker()"
+        },
+        {
+          "path": "sys/kern/subr_sleepqueue.c",
+          "line": 307,
+          "label": "sleepq_add()"
+        }
+      ]
+    },
+    "58": {
+      "note": "SysTick and PendSV counters show the 100 Hz clock and userland preemption ran during boot.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/sched.c",
+          "line": 880,
+          "label": "rp_sched_worker()"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/context.S",
+          "line": 163,
+          "label": "pendsv_handler()"
+        }
+      ]
+    },
+    "59": {
+      "note": "Userland finished its syscall battery and called execve(/bin/hello) with argv and envp.",
+      "refs": [
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 642,
+          "label": "user_main()"
+        },
+        {
+          "path": "freebsd/userland/user.c",
+          "line": 650,
+          "label": "sys_execve()"
+        },
+        {
+          "path": "sys/kern/kern_exec.c",
+          "line": 351,
+          "label": "kern_execve()"
+        }
+      ]
+    },
+    "60": {
+      "note": "execve loaded /bin/hello (ELF32 EM_ARM PT_LOAD built from hello.S) via rp_elf_load() and started it.",
+      "refs": [
+        {
+          "path": "freebsd/userland/hello.S",
+          "line": 79,
+          "label": "hello message"
+        },
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 1565,
+          "label": "rp_elf_load()"
+        }
+      ]
+    },
+    "61": {
+      "note": "/bin/hello printed argv[1] passed by execve.",
+      "refs": [
+        {
+          "path": "freebsd/userland/hello.S",
+          "line": 81,
+          "label": "argv1 message"
+        }
+      ]
+    },
+    "62": {
+      "note": "/bin/hello printed envp[0] passed by execve.",
+      "refs": [
+        {
+          "path": "freebsd/userland/hello.S",
+          "line": 83,
+          "label": "envp0 message"
+        }
+      ]
+    },
+    "63": {
+      "note": "/bin/hello exit(0) reported by the kernel user-exit path.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 2120,
+          "label": "rp_exit_sys() main userland exit"
+        }
+      ]
+    },
+    "64": {
+      "note": "The VFS/ramfs/syscall/userland self-test passed, completing the simulator boot selftests.",
+      "refs": [
+        {
+          "path": "freebsd/sys/arm/rp2350/vfs.c",
+          "line": 2122,
+          "label": "rp_exit_sys() self-test passed"
+        }
+      ]
+    }
+  }
+}

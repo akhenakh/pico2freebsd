@@ -160,29 +160,45 @@ header, RP2350B/CYW pins/16 MB flash) and
 persistence uses the same reserved sectors within the first 4 MiB on both
 4 MB and 16 MB parts.
 
-## Browser demo (WebAssembly)
+## GitHub Pages: source viewer, boot trace and Web Demo
 
 The GitHub Pages site at
 [**akhenakh.github.io/pico2freebsd**](https://akhenakh.github.io/pico2freebsd/)
-is the real `rp2350sim` Shirei UI compiled to WebAssembly and placed in the
-`dist/` directory, preconfigured for the `pico2bsd` board and
-`firmware/pico2bsd.elf` on the **Console** tab. It runs the final
-FreeBSD/RP2350 image in the browser, including the DHCP lease, ARP/NTP
-selftests, TCP stress/retransmit selftest, SysTick/PendSV timer and kernel SSH
-daemon startup (the browser uses an in-page CYW43439 DHCP/ARP/DNS/NTP
-responder; host SSH ports and external networking are not available in the
-browser).
+is a static source viewer for the port-specific and changed code only:
+
+- **Home / Source Files** — the RP2350 machine layer, port headers/userland,
+  the two patches applied to upstream FreeBSD 15.2, the core-1 CYW43439 raw
+  bridge, board definitions and build/test tooling. Unmodified FreeBSD files
+  are not duplicated; related upstream references link to
+  [akhenakh.github.io/freebsd-commented](https://akhenakh.github.io/freebsd-commented/).
+- **Boot Sequence** — a real rp2350sim console capture of the final
+  `build/freebsd.elf` image, with collapsible lines, explanations and local
+  port / external upstream source references.
+- **Web Demo** (`dist/demo/`) — the real `rp2350sim` Shirei UI compiled to
+  WebAssembly with the final firmware, preconfigured for `pico2bsd` on the
+  **Console** tab. It runs FreeBSD 15.2 on core 0 with the raw CYW43439 bridge
+  on core 1 in the browser, including the DHCP lease, ARP/NTP selftests, TCP
+  stress/retransmit selftest, SysTick/PendSV timer, kernel SSH daemon startup
+  and the interactive `pico2bsd#` console shell. Click the Console panel and
+  type `help`, `uname -a` or `ifconfig -a`; console keystrokes are sent only
+  to USB CDC OUT so characters are not duplicated by UART0. The browser uses
+  an in-page CYW43439 DHCP/ARP/DNS/NTP responder; host SSH ports and external
+  networking are not available.
 
 ```sh
-task dist:build         # rebuild final firmware + WASM UI into dist/
+task dist:build         # rebuild final firmware + source viewer + WASM demo into dist/
+task site:build         # regenerate only the static source viewer
 task dist:serve         # serve dist/ at http://127.0.0.1:8789
 ```
 
-`dist/` is rebuilt and deployed to GitHub Pages by
-`.github/workflows/pages.yml`; the small rp2350sim patch that adds the
-`pico2bsd` board and browser CYW43439 responder lives in
-`scripts/rp2350sim-pico2bsd.patch`. Changing the firmware used by the demo is
-a matter of rebuilding with `./build.sh` and running `task dist:build`.
+`scripts/build_site.py` renders the viewer and boot trace (Pygments
+highlighting, vendored Chroma/Iosevka assets); `scripts/build_wasm_dist.sh`
+rebuilds the Shirei UI into `dist/demo/` from the pinned rp2350sim snapshot
+with `scripts/rp2350sim-pico2bsd.patch` (pico2bsd board, browser CYW43439
+responder, USB-only console input, hidden text-input focus for typing and
+console CR/NUL sanitization). `dist/` is rebuilt and deployed to GitHub Pages
+by `.github/workflows/pages.yml`. Changing the firmware used by the demo is a
+matter of rebuilding with `./build.sh` and running `task dist:build`.
 
 ## Real FreeBSD kernel port (`freebsd/`)
 
@@ -238,7 +254,8 @@ limitations are in `freebsd/README.md`.
 | Task | Description |
 |---|---|
 | `build`, `clean`, `rebuild` | final FreeBSD image lifecycle (`build/pico2bsd.elf`) |
-| `dist:build`, `dist:serve` | build browser WASM UI + firmware into `dist/`; serve locally |
+| `dist:build`, `dist:serve` | build source viewer + browser WASM demo + firmware into `dist/`; serve locally |
+| `site:build` | regenerate only the static source viewer and boot trace into `dist/` |
 | `run` | boot final image on `rp2350sim` until sshd listens |
 | `console` | boot final image with an interactive simulator console |
 | `uf2` | package final ELF as `build/pico2bsd.uf2` |
@@ -264,9 +281,11 @@ CMakeLists.txt             Pico SDK build for the core-1 raw CYW43439 bridge
 build.sh, run.sh           final FreeBSD image helpers (build/pico2bsd.elf)
 boards/pico2bsd.yaml       rp2350sim board: RP2350A, CYW43439 AP, :2222 -> :22 forward
 boards/waveshare_rp2350b_plus_w.{h,yaml}  RP2350B 16 MB board header + simulator board
-dist/                      GitHub Pages static site: WASM rp2350sim UI + firmware/pico2bsd.elf
-.github/workflows/pages.yml  rebuilds wasm UI and deploys dist/ to GitHub Pages
-scripts/                   fetch_freebsd.sh; WASM dist builder/patch; UF2 helper;
+dist/                      GitHub Pages site: source viewer + boot-sequence.html at root,
+                           demo/ WASM rp2350sim UI, firmware/pico2bsd.elf
+.github/workflows/pages.yml  rebuilds viewer + wasm UI and deploys dist/ to GitHub Pages
+scripts/                   build_site.py + site/ (viewer generator/assets/boot trace);
+                           fetch_freebsd.sh; build_wasm_dist.sh/patch; UF2 helper;
                            provision_keys.py; final SSH/flash tests
 
 src/                       core-1 raw bridge: main.c, rawbridge.c/.h,
@@ -313,7 +332,8 @@ src/                       core-1 raw bridge: main.c, rawbridge.c/.h,
   Ctrl-C, CR/LF) and the same commands as the SSH shell, but has no pipes,
   globbing, command history or TAB completion; `exit`/`logout` keep the
   console shell active. Since UART0 and USB input share one RX ring, driving
-  both sources simultaneously (as rp2350sim `-input` does) duplicates input.
+  both sources simultaneously (as rp2350sim `-input` does) duplicates input;
+  the browser Web Demo sends console keystrokes only to USB CDC OUT.
 - UF2 packages the code/data flash segments; pre-provisioned SSH keys live in
   separate flash sectors outside the UF2 image and require a raw flash image
   (or first-boot host-key generation).
