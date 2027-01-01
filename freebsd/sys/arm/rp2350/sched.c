@@ -299,7 +299,11 @@ struct rp_kthread {
 	void *arg;
 } __attribute__((aligned(32)));
 
+#ifdef RP2350_NET_ETHERNET
+#define	RP_KTHREAD_MAX	10
+#else
 #define	RP_KTHREAD_MAX	9
+#endif
 static struct rp_kthread rp_kthreads[RP_KTHREAD_MAX] __attribute__((aligned(32)));
 #define	RP_KPROC_MAX	6
 static struct proc rp_procs[RP_KPROC_MAX] __attribute__((aligned(16)));

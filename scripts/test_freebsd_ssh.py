@@ -123,7 +123,7 @@ def main():
         str(args.sim), "-boards", str(board_tmp), "-board", args.board,
         "-fw", str(args.fw), "-seconds", "120", "-wall-timeout", "120s",
         "-log-format", "text",
-        "-input", "usb-rx-probe\n", "-input-at", "200ms",
+        "-input", "uname\n", "-input-at", "200ms",
     ], stdout=logf, stderr=errf)
     ok = True
     try:
@@ -180,7 +180,7 @@ def main():
                 ("shell ramfs write/read", "test-file" in out, out),
                 ("shell mkdir/rm", "ok" in out and "cat: /tmp/f" in out, out),
                 ("usb CDC ACM console", "usb: cdc-acm configured=1" in out and
-                 "rx=13" in out, out),
+                 "rx=6" in out, out),
                 ("ssh interactive shell", rc_i == 0 and "interactive-ok" in out_i,
                  f"rc={rc_i} out={out_i[-300:]!r} err={err_i[-300:]!r}"),
                 ("shell teaching commands", rc_i == 0 and
@@ -221,6 +221,8 @@ def main():
             "rp2350: sshd listening on 10.0.2.15:22",
             "rp2350: usb: CDC ACM console attached",
             "rp2350: TCP retransmit/stress self-test passed",
+            "pico2bsd# uname",
+            "core0=FreeBSD kernel+SSH core1=CYW43439 raw bridge",
         ]:
             good = needle in console
             print(f"{'ok' if good else 'FAIL'}: console contains {needle!r}")

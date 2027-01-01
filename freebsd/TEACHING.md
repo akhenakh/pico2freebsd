@@ -56,6 +56,10 @@ source; the external 15.2-RELEASE tree itself is never edited.
   route dump helpers, on-demand UDP `ntp` query and TCP retransmit counters.
 - `dhcp.c`: UDP-socket DHCPv4 client and `et0` reconfiguration.
 - `dns.c`: A-record DNS resolver over a FreeBSD UDP socket to the DHCP server.
+- `shell.c`, `shell.h`: shared shell command engine used by `sshd.c` and
+  `console_shell.c` (VFS, network and observability commands).
+- `console_shell.c`: interactive `/dev/console` shell kthread over the shared
+  UART0/USB RX ring (line editing, prompt, `exit` stays active).
 - `sshd.c`, `ssh_auth.c`: kernel SSH-2 server, shell commands, password and
   RSA public-key authentication, per-device ECDSA P-256 host key generation,
   mbedTLS config in `include/mbedtls-compat/`.

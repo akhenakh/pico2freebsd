@@ -190,6 +190,8 @@ if [ "${RP2350_NET_LOOPBACK:-0}" = 1 ] || [ "${RP2350_NET_ETHERNET:-0}" = 1 ]; t
 		cc "$here/sys/arm/rp2350/ethernet.c" ethernet
 		cc "$here/sys/arm/rp2350/dhcp.c" dhcp
 		cc "$here/sys/arm/rp2350/dns.c" dns
+		cc "$here/sys/arm/rp2350/shell.c" shell
+		cc "$here/sys/arm/rp2350/console_shell.c" console_shell
 		cc "$SRC/sys/net/if_ethersubr.c" if_ethersubr
 		cc "$SRC/sys/netinet/if_ether.c" if_ether
 	fi

@@ -70,6 +70,7 @@
 #define	USB_CDC_DATA_EP			2
 
 #define	USB_TX_RING			8192
+#define	USB_CDC_DATA_MAXPACKET		64
 
 static int usb_inited;
 static int usb_configured;
@@ -286,8 +287,10 @@ usb_configure_endpoints(void)
 	usb_ep2_out_pid = 0;
 	usb_tx_active = 0;
 	usb_configured = 1;
-	/* Arm the bulk OUT endpoint for the first host packet (DATA0). */
+	/* Arm the bulk OUT endpoint for the first host packet (DATA0).  The
+	 * device OUT buffer control carries the receive capacity and LAST. */
 	usb_bufctrl_write(USB_CDC_DATA_EP, 0,
+	    USB_CDC_DATA_MAXPACKET | USB_BUF_CTRL_LAST |
 	    USB_BUF_CTRL_AVAIL | (usb_ep2_out_pid ? USB_BUF_CTRL_DATA1 : 0));
 }
 
@@ -408,9 +411,13 @@ usb_handle_setup(void)
 
 	/* Host-to-device transfer. */
 	if (len > 0) {
+		uint32_t cap = len > USB_CDC_DATA_MAXPACKET ?
+		    USB_CDC_DATA_MAXPACKET : len;
+
 		usb_ctrl_state = USB_CTRL_OUT_DATA;
 		usb_bufctrl_write(0, 0,
-		    USB_BUF_CTRL_AVAIL | USB_BUF_CTRL_DATA1);
+		    cap | USB_BUF_CTRL_LAST | USB_BUF_CTRL_AVAIL |
+		    USB_BUF_CTRL_DATA1);
 		return;
 	}
 
@@ -471,7 +478,8 @@ usb_ep0_in_complete(void)
 			/* Wait for the host's OUT zero-length status stage. */
 			usb_ctrl_state = USB_CTRL_OUT_STATUS;
 			usb_bufctrl_write(0, 0,
-			    USB_BUF_CTRL_AVAIL | USB_BUF_CTRL_DATA1);
+			    USB_BUF_CTRL_LAST | USB_BUF_CTRL_AVAIL |
+			    USB_BUF_CTRL_DATA1);
 		}
 		break;
 	case USB_CTRL_IN_STATUS:
@@ -531,6 +539,7 @@ usb_cdc_rx_complete(void)
 	}
 	usb_ep2_out_pid ^= 1;
 	usb_bufctrl_write(USB_CDC_DATA_EP, 0,
+	    USB_CDC_DATA_MAXPACKET | USB_BUF_CTRL_LAST |
 	    USB_BUF_CTRL_AVAIL | (usb_ep2_out_pid ? USB_BUF_CTRL_DATA1 : 0));
 }
 

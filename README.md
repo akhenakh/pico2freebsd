@@ -33,9 +33,11 @@ raw CYW43439 Ethernet bridge on core 1:
   (`CYW43_LWIP=0`); no lwIP, mbedTLS or SSH on core 1 in the final image.
 - **Console and boot:** USB CDC ACM console (USBCTRL IRQ with polled fallback) implemented directly on the
   RP2350 USB device controller in the FreeBSD core (UART0 is used until USB
-  enumerates, then output switches to USB CDC; input accepts both). The
-  kernel copies its initialized `.data` load image from flash at reset, so
-  the same merged image boots from rp2350sim ELF or a real RP2350 UF2.
+  enumerates, then output switches to USB CDC; input accepts both), plus an
+  interactive `/dev/console` shell (`pico2bsd#`) sharing the SSH shell command
+  set. The kernel copies its initialized `.data` load image from flash at
+  reset, so the same merged image boots from rp2350sim ELF or a real RP2350
+  UF2.
 - **SSH keys:** first boot generates a per-device ECDSA P-256 host key from
   the RP2350 hardware TRNG and persists it in flash; RSA host keys remain
   accepted if provisioned. `scripts/provision_keys.py` writes flash
@@ -192,9 +194,10 @@ from an external source tree together with Cortex-M33 port glue:
 - **Boot and kernel core:** real SYSINIT boot; no-MMU VM/UMA/malloc; locks,
   sleepqueue, callouts and ULE scheduler; SysTick/PendSV hardware tick and
   userland preemption; flash-to-RAM `.data` copy and zeroed `.bss`.
-- **Console:** UART0 early console and USB CDC ACM device driver (USBCTRL IRQ with polled fallback)
-  (`usb_cdc.c`) in the FreeBSD core; `/dev/console`, dmesg ring and `usb`
-  counters.
+- **Console and shell:** UART0 early console, USB CDC ACM device driver
+  (USBCTRL IRQ with polled fallback, `usb_cdc.c`) and an interactive
+  `/dev/console` shell (`console_shell.c` over the shared `shell.c` engine) in
+  the FreeBSD core; `/dev/console`, dmesg ring and `usb` counters.
 - **VFS and userland:** VFS ramfs (18 inodes, 1 KiB files) with rename,
   truncate/ftruncate, statfs/fstatfs and process-group/session syscalls;
   FreeBSD `sysent` syscall table, ELF32 loader for `/bin/hello`, `/dev`
@@ -301,8 +304,16 @@ src/                       core-1 raw bridge: main.c, rawbridge.c/.h,
   PLL/clock setup; standalone base/loopback images are simulator/teaching
   targets rather than hardware-validated clocks. On the Waveshare board, USB
   CDC enumeration, FreeBSD boot, 2.4 GHz WPA2 `et0` DHCP/ARP/DNS, kernel SSH
-  exec/shell, RAMFS writes and flash host-key persistence are
-  hardware-validated; the kernel still has no interactive `/dev/console` shell.
+  exec/shell, RAMFS writes, flash host-key persistence and the interactive
+  `/dev/console` shell over USB CDC input are hardware-validated. The
+  interactive `/dev/console` shell is built into the Ethernet/SSH image
+  variants (`RP2350_NET_ETHERNET`; final image and Plus-W); standalone
+  base/loopback teaching images omit it.
+- The interactive `/dev/console` shell supports line editing (backspace,
+  Ctrl-C, CR/LF) and the same commands as the SSH shell, but has no pipes,
+  globbing, command history or TAB completion; `exit`/`logout` keep the
+  console shell active. Since UART0 and USB input share one RX ring, driving
+  both sources simultaneously (as rp2350sim `-input` does) duplicates input.
 - UF2 packages the code/data flash segments; pre-provisioned SSH keys live in
   separate flash sectors outside the UF2 image and require a raw flash image
   (or first-boot host-key generation).

@@ -95,6 +95,10 @@ rp2350_console_init(void)
 	RP2350_UART0[0x28 / 4] = 24;
 	RP2350_UART0[0x2c / 4] = (3u << 5) | (1u << 4);
 	RP2350_UART0[0x30 / 4] = (1u << 0) | (1u << 8) | (1u << 9);
+	/* Drop any pre-console RX FIFO contents so stale bytes cannot become
+	 * the first console shell command. */
+	while ((RP2350_UART0[0x18 / 4] & (1u << 4)) == 0)
+		(void)RP2350_UART0[0];
 	rp_usb_cdc_init();
 }
 

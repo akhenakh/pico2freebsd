@@ -34,6 +34,15 @@ Waveshare RP2350B-Plus-W.
   feed the same console receive ring. Boot `.data` is stored in flash at its
   VMA/LMA pair (`__data_load_start`), so the merged image boots from both the
   simulator ELF loader and a standalone RP2350 UF2.
+- `shell.c` (`shell.h`) is the shared command engine used by both `sshd.c`
+  and the console shell; it executes `;`-separated commands with per-caller
+  `struct rp_shell_ctx` scratch buffers (kept off the 4 KiB kthread stacks).
+  `console_shell.c` runs the `console` kthread at `SI_SUB_LAST` in
+  `RP2350_NET_ETHERNET` images: it polls the shared UART0/USB RX ring, echoes
+  input, supports backspace/Ctrl-C/CR/LF, prints `pico2bsd# ` and writes
+  command output through `cnputs()` with LF-to-CRLF translation. `exit` and
+  `logout` keep the console shell active. The idle loop polls the console
+  ring, so input is not lost while the shell sleeps on a short timeout.
 
 ### VM, UMA and allocator
 
@@ -182,7 +191,9 @@ Waveshare RP2350B-Plus-W.
 - Memory layout: raw core 1 ends at SRAM `0x200062a8` and is bounded by
   `HEAP_LIMIT=0x20008000`; the FreeBSD combined kernel starts at `0x20008000`
   (`0x77000` aperture), userland loads at `0x20078000`, stack is
-  `0x2007b000-0x2007f000`. The kthread pool has 8 slots with 4 KiB stacks.
+  `0x2007b000-0x2007f000`. The kthread pool has 4 KiB stacks and 9 slots in
+  standalone/loopback builds or 10 slots in `RP2350_NET_ETHERNET` builds (the
+  extra slot runs the `console` shell kthread).
 
 ### Kernel SSH-2 and flash keys
 
@@ -190,12 +201,15 @@ Waveshare RP2350B-Plus-W.
   using the FreeBSD socket API (`socreate`/`sobind`/`solisten`/
   `solisten_dequeue`/`sosend`/`soreceive`): Curve25519-SHA256, per-device
   ECDSA P-256 host key (or a provisioned RSA host key), AES-128-CTR,
-  HMAC-SHA2-256, password auth, session/pty/exec/shell channels, and a local
-  ramfs/observability shell (`uname`, `cat`, `ls`, `mv`, `df`, `pwd`, `echo`,
-  `whoami`, `ifconfig`, `ps`, `vmstat`, `sysctl`, `route [add|del]`, `arp`,
-  `netstat`, `ntp`, `dns`, `usb`, `verbose`, `dmesg`, `trace`, `labs`). It
-  listens on port 22 of the DHCP-assigned `et0` address (the simulator leases
-  `10.0.2.15`, real LANs get their own lease).
+  HMAC-SHA2-256, password auth, session/pty/exec/shell channels, and the
+  shared ramfs/observability shell engine `shell.c` (`uname`, `cat`, `ls`,
+  `mv`, `df`, `pwd`, `echo`, `whoami`, `ifconfig`, `ps`, `vmstat`, `sysctl`,
+  `route [add|del]`, `arp`, `netstat`, `ntp`, `dns`, `usb`, `verbose`,
+  `dmesg`, `trace`, `labs`). It listens on port 22 of the DHCP-assigned `et0`
+  address (the simulator leases `10.0.2.15`, real LANs get their own lease).
+- `console_shell.c` exposes the same command engine interactively on
+  `/dev/console` (prompt `pico2bsd# `) over USB CDC or UART0 input; it is
+  included in Ethernet/SSH builds alongside `shell.c`.
 - mbedTLS is compiled into the kernel with allocator/platform hooks
   (`rp2350_mbedtls_config.h`, `freebsd/include/mbedtls-compat/`), AES ROM
   tables and reduced context/buffer sizes. Network tunables are sized for the
@@ -256,11 +270,18 @@ Waveshare RP2350B-Plus-W.
   `net/if.c`/`if_attach`/ifaddr management remains minimal port glue; DHCP is
   a custom client in `dhcp.c` over real FreeBSD UDP sockets.
 - The USB CDC console is an EP0/EP2 device driver serviced by the USBCTRL IRQ
-  (with polled fallback during early boot); no DMA. Output switches from UART0 to USB CDC when a host enumerates the
+  (with polled fallback during early boot); no DMA. Device OUT buffer controls
+  carry the receive capacity and `LAST` bit (the simulator ignored length 0
+  without `LAST`, but real RP2350 hardware delivered no bulk OUT bytes until
+  fixed). Output switches from UART0 to USB CDC when a host enumerates the
   device; input accepts both. The final image depends on the Pico SDK core-1
   startup for RP2350 PLL/clock setup; standalone base/loopback images are
   teaching/simulator targets. Pre-provisioned keys are in raw flash sectors
   outside the UF2 image.
+- The interactive `/dev/console` shell shares the SSH command set but has no
+  pipes, globbing, history or TAB completion; `exit`/`logout` keep it active.
+  UART0 and USB input feed the same RX ring, so if both sources carry the same
+  characters (rp2350sim `-input` drives both) commands appear twice.
 - The simulator loads ELF directly or boots a UF2 flash image; `task uf2`
   packages the merged ELF with `picotool` (the boot flow was verified by
   loading `build/pico2bsd.uf2` in rp2350sim).
