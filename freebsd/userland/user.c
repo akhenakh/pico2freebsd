@@ -32,6 +32,16 @@ extern long user_syscall(long num, long a1, long a2, long a3, long a4);
 #define SYS_unlink		10
 #define SYS_mkdir		136
 #define SYS_getdirentries	554
+#define SYS_rename		128
+#define SYS_truncate		479
+#define SYS_ftruncate		480
+#define SYS_statfs		555
+#define SYS_fstatfs		556
+#define SYS_getpgrp		81
+#define SYS_setpgid		82
+#define SYS_setsid		147
+#define SYS_getpgid		207
+#define SYS_getsid		310
 
 #define O_RDONLY	0x0000
 #define O_WRONLY	0x0001
@@ -123,6 +133,95 @@ sys_lseek(long fd, long off, int whence)
 {
 	return (user_syscall(SYS_lseek, fd, off, whence, 0));
 }
+
+static long
+sys_rename(const char *from, const char *to)
+{
+	return (user_syscall(SYS_rename, (long)from, (long)to, 0, 0));
+}
+
+static long
+sys_truncate(const char *path, long len)
+{
+	/* FreeBSD 32-bit ABI: path in r0, pad in r1, off_t in r2:r3. */
+	return (user_syscall(SYS_truncate, (long)path, 0, len, 0));
+}
+
+static long
+sys_ftruncate(long fd, long len)
+{
+	return (user_syscall(SYS_ftruncate, fd, 0, len, 0));
+}
+
+static long
+sys_statfs(const char *path, void *buf)
+{
+	return (user_syscall(SYS_statfs, (long)path, (long)buf, 0, 0));
+}
+
+static long
+sys_fstatfs(long fd, void *buf)
+{
+	return (user_syscall(SYS_fstatfs, fd, (long)buf, 0, 0));
+}
+
+static long
+sys_getpgrp(void)
+{
+	return (user_syscall(SYS_getpgrp, 0, 0, 0, 0));
+}
+
+static long
+sys_setpgid(long pid, long pgid)
+{
+	return (user_syscall(SYS_setpgid, pid, pgid, 0, 0));
+}
+
+static long
+sys_setsid(void)
+{
+	return (user_syscall(SYS_setsid, 0, 0, 0, 0));
+}
+
+static long
+sys_getpgid(long pid)
+{
+	return (user_syscall(SYS_getpgid, pid, 0, 0, 0));
+}
+
+static long
+sys_getsid(long pid)
+{
+	return (user_syscall(SYS_getsid, pid, 0, 0, 0));
+}
+
+struct u_statfs {
+	u32 f_version;
+	u32 f_type;
+	u64 f_flags;
+	u64 f_bsize;
+	u64 f_iosize;
+	u64 f_blocks;
+	u64 f_bfree;
+	i64 f_bavail;
+	u64 f_files;
+	i64 f_ffree;
+	u64 f_syncwrites;
+	u64 f_asyncwrites;
+	u64 f_syncreads;
+	u64 f_asyncreads;
+	u32 f_nvnodelistsize;
+	u32 f_spare0;
+	u64 f_spare[9];
+	u32 f_namemax;
+	u32 f_owner;
+	u32 f_fsid[2];
+	char f_charspare[80];
+	char f_fstypename[16];
+	char f_mntfromname[1024];
+	char f_mntonname[1024];
+};
+#define USER_STATFS_BUF 0x2007a000u
 
 static long
 sys_fstat(long fd, void *buf)
@@ -268,6 +367,66 @@ user_main(void)
 			puts("userland: mkdir /etc failed\n");
 			return (10);
 		}
+	}
+	{
+		long rfd;
+		char vbuf[16];
+		struct u_statfs *sb = (struct u_statfs *)USER_STATFS_BUF;
+
+		fd = sys_open("/trunc.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+		if (fd < 0 || sys_write(fd, "0123456789", 10) != 10) {
+			puts("userland: create /trunc.txt failed\n");
+			return (30);
+		}
+		sys_close(fd);
+		if (sys_truncate("/trunc.txt", 4) != 0) {
+			puts("userland: truncate failed\n");
+			return (31);
+		}
+		fd = sys_open("/trunc.txt", O_RDONLY, 0);
+		n = fd >= 0 ? sys_read(fd, vbuf, sizeof(vbuf)) : -1;
+		if (fd >= 0)
+			sys_close(fd);
+		if (n != 4 || vbuf[0] != '0' || vbuf[3] != '3') {
+			puts("userland: truncate readback failed\n");
+			return (32);
+		}
+		fd = sys_open("/trunc.txt", O_RDWR, 0);
+		if (fd < 0 || sys_ftruncate(fd, 6) != 0 ||
+		    sys_lseek(fd, 0, 0) != 0) {
+			puts("userland: ftruncate failed\n");
+			return (33);
+		}
+		n = sys_read(fd, vbuf, 6);
+		sys_close(fd);
+		if (n != 6 || vbuf[0] != '0' || vbuf[3] != '3' ||
+		    vbuf[4] != 0 || vbuf[5] != 0) {
+			puts("userland: ftruncate readback failed\n");
+			return (34);
+		}
+		if (sys_rename("/trunc.txt", "/trunc2.txt") != 0 ||
+		    sys_open("/trunc.txt", O_RDONLY, 0) != -2) {
+			puts("userland: rename failed\n");
+			return (35);
+		}
+		fd = sys_open("/trunc2.txt", O_RDONLY, 0);
+		n = fd >= 0 ? sys_read(fd, vbuf, sizeof(vbuf)) : -1;
+		if (fd < 0 || sys_statfs("/", sb) != 0 ||
+		    sys_fstatfs(fd, sb) != 0) {
+			puts("userland: statfs failed\n");
+			return (36);
+		}
+		if (fd >= 0)
+			sys_close(fd);
+		if (n != 6 || sb->f_bsize != 512 || sb->f_fstypename[0] != 'r' ||
+		    sb->f_mntonname[0] != '/' || sb->f_namemax != 255) {
+			puts("userland: rename/statfs vnode check failed\n");
+			return (37);
+		}
+		rfd = sys_open("/trunc2.txt", O_RDONLY, 0);
+		if (rfd >= 0)
+			sys_close(rfd);
+		puts("userland: rename/truncate/statfs ok\n");
 	}
 	{
 		char big[768];
@@ -424,6 +583,16 @@ user_main(void)
 	}
 #endif
 	{
+		long pid = sys_getpid();
+		if (pid <= 0 || sys_getpgrp() != pid ||
+		    sys_getpgid(0) != pid || sys_getsid(0) != pid ||
+		    sys_setpgid(0, 0) != 0 || sys_setsid() != -1) {
+			puts("userland: process group calls failed\n");
+			return (38);
+		}
+		puts("userland: process group/session calls ok\n");
+	}
+	{
 		long pid = sys_fork();
 		int st = 0;
 		long wr;
@@ -432,8 +601,17 @@ user_main(void)
 			return (23);
 		}
 		if (pid == 0) {
+			long cpid = sys_getpid();
 			puts("userland: fork child running\n");
-			if (sys_kill(sys_getpid(), 0) != 0 ||
+			if (sys_setsid() != cpid ||
+			    sys_getpgrp() != cpid ||
+			    sys_getpgid(0) != cpid ||
+			    sys_getsid(0) != cpid ||
+			    sys_kill(-cpid, 0) != 0) {
+				puts("userland: child setsid failed\n");
+				sys_exit(8);
+			}
+			if (sys_kill(cpid, 0) != 0 ||
 			    sys_kill(999, 0) != -3 ||
 			    sys_kill(sys_getppid(), 31) != 0) {
 				puts("userland: kill probe failed\n");

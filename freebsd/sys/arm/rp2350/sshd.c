@@ -212,6 +212,8 @@ extern int rp_vfs_list_dir(const char *path, char *out, size_t cap);
 extern int rp_vfs_write_file(const char *path, const char *data, size_t len);
 extern int rp_vfs_mkdir(const char *path);
 extern int rp_vfs_unlink(const char *path);
+extern int rp_vfs_rename(const char *from, const char *to);
+extern int rp_vfs_df(char *out, size_t cap);
 extern int rp_ssh_auth_seed(void);
 extern int rp_sched_list_threads(char *buf, size_t cap);
 extern uint32_t rp_vm_total_pages(void);
@@ -1335,7 +1337,7 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 		    "Teaching labs:\n"
 		    "  labs -> uname/ps/sysctl/vmstat/ifconfig/route/arp/netstat/ntp/usb\n"
 		    "  dmesg/trace/verbose -> boot log, syscall trace, SYSINIT verbose switch\n"
-		    "  cat, ls, mkdir, rm, echo > -> FreeBSD VFS syscalls\n"
+		    "  cat, ls, mkdir, rm, mv, df, echo > -> FreeBSD VFS syscalls\n"
 		    "  userland: unprivileged PSP + MPU + copyin checks\n"
 		    "  source map: freebsd/TEACHING.md\n");
 		len = strlen(out);
@@ -1346,9 +1348,9 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 	} else if (strcmp(cmd, "help") == 0) {
 		ssh_out_append(out, cap, &len,
 		    "FreeBSD/RP2350 shell: uname, cat PATH, ls [PATH], "
-		    "mkdir PATH, rm PATH, echo TEXT [> PATH], pwd, whoami, ifconfig, "
-		    "ps, vmstat, sysctl, arp, route, netstat, ntp, usb, verbose, "
-		    "dmesg, trace, labs\n");
+		    "mkdir PATH, rm PATH, mv FROM TO, echo TEXT [> PATH], df, "
+		    "pwd, whoami, ifconfig, ps, vmstat, sysctl, arp, route, "
+		    "netstat, ntp, usb, verbose, dmesg, trace, labs\n");
 	} else if (strncmp(cmd, "mkdir ", 6) == 0) {
 		int rc = rp_vfs_mkdir(cmd + 6);
 		if (rc != 0) {
@@ -1365,6 +1367,37 @@ ssh_shell_one(const char *cmd, char *out, size_t cap, size_t *out_len)
 			*out_len = len;
 			return (1);
 		}
+	} else if (strncmp(cmd, "mv ", 3) == 0) {
+		const char *from = cmd + 3;
+		const char *sp = strchr(from, ' ');
+		char frombuf[128];
+		size_t flen;
+		int rc;
+
+		if (sp == NULL) {
+			ssh_out_append(out, cap, &len, "mv: need FROM TO\n");
+			*out_len = len;
+			return (1);
+		}
+		flen = (size_t)(sp - from);
+		if (flen == 0 || flen >= sizeof(frombuf)) {
+			ssh_out_append(out, cap, &len, "mv: bad path\n");
+			*out_len = len;
+			return (1);
+		}
+		memcpy(frombuf, from, flen);
+		frombuf[flen] = '\0';
+		while (*sp == ' ')
+			sp++;
+		rc = rp_vfs_rename(frombuf, sp);
+		if (rc != 0) {
+			ssh_out_append(out, cap, &len, "mv: failed\n");
+			*out_len = len;
+			return (1);
+		}
+	} else if (strcmp(cmd, "df") == 0 || strcmp(cmd, "statfs") == 0) {
+		int n = rp_vfs_df(out, cap);
+		len = n > 0 ? (size_t)n : 0;
 	} else if (strncmp(cmd, "echo ", 5) == 0) {
 		const char *arg = cmd + 5;
 		const char *gt = strchr(arg, '>');

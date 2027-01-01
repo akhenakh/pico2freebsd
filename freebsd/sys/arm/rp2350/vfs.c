@@ -40,6 +40,10 @@ void vop_mkdir_pre(void *a __unused) {}
 void vop_mkdir_post(void *a __unused, int rc __unused) {}
 void vop_remove_pre(void *a __unused) {}
 void vop_remove_post(void *a __unused, int rc __unused) {}
+void vop_rename_pre(void *a __unused) {}
+void vop_rename_post(void *a __unused, int rc __unused) {}
+void vop_setattr_pre(void *a __unused) {}
+void vop_setattr_post(void *a __unused, int rc __unused) {}
 void vop_open_post(void *a __unused, int rc __unused) {}
 void vop_close_post(void *a __unused, int rc __unused) {}
 void vop_read_post(void *a __unused, int rc __unused) {}
@@ -300,6 +304,8 @@ struct rp_proc {
 	int used;
 	pid_t pid;
 	pid_t ppid;
+	pid_t pgid;
+	pid_t sid;
 	int state;
 	int exit_status;
 	volatile uint32_t sigpending;
@@ -339,6 +345,10 @@ rp_proc_of_thread(struct thread *td)
 					rp_procs[i].pid =
 					    td->td_proc->p_pid;
 					rp_procs[i].ppid = 0;
+					rp_procs[i].pgid =
+					    rp_procs[i].pid;
+					rp_procs[i].sid =
+					    rp_procs[i].pid;
 					rp_procs[i].state =
 					    RP_PS_RUNNING;
 					rp_procs[i].ustack =
@@ -358,6 +368,20 @@ static struct rp_file *
 rp_files_current(void)
 {
 	return (rp_proc_of_thread(curthread)->files);
+}
+
+static struct rp_proc *
+rp_proc_find(pid_t pid)
+{
+	int i;
+
+	for (i = 1; i < RP_MAXPROC; i++) {
+		if (rp_procs[i].used &&
+		    rp_procs[i].state == RP_PS_RUNNING &&
+		    rp_procs[i].pid == pid)
+			return (&rp_procs[i]);
+	}
+	return (NULL);
 }
 
 /* Called by cpu_switch before switching to a new thread. */
@@ -564,6 +588,93 @@ rp_vnode_remove(struct vop_remove_args *ap)
 }
 
 static int
+rp_vnode_setattr(struct vop_setattr_args *ap)
+{
+	struct vnode *vp = ap->a_vp;
+	struct rp_inode *ino = vp->v_data;
+	struct vattr *vap = ap->a_vap;
+
+	if (vap->va_size != (u_quad_t)VNOVAL) {
+		if (ino->type != VREG)
+			return (ino->type == VDIR ? EISDIR : EINVAL);
+		if (vap->va_size > RP_RAMFS_DATA)
+			return (EFBIG);
+		if (vap->va_size < ino->size)
+			ino->size = (size_t)vap->va_size;
+		else if (vap->va_size > ino->size) {
+			bzero(ino->data + ino->size,
+			    (size_t)vap->va_size - ino->size);
+			ino->size = (size_t)vap->va_size;
+		}
+	}
+	return (0);
+}
+
+static int
+rp_vnode_rename(struct vop_rename_args *ap)
+{
+	struct rp_inode *fdino = ap->a_fdvp->v_data;
+	struct rp_inode *fino = ap->a_fvp->v_data;
+	struct rp_inode *tdino = ap->a_tdvp->v_data;
+	struct rp_inode *tino = ap->a_tvp != NULL ?
+	    ap->a_tvp->v_data : NULL;
+	struct componentname *fcnp = ap->a_fcnp;
+	struct componentname *tcnp = ap->a_tcnp;
+	struct rp_inode *p;
+	size_t flen = (size_t)fcnp->cn_namelen;
+	size_t tlen = (size_t)tcnp->cn_namelen;
+	int i;
+
+	if (fdino->type != VDIR || tdino->type != VDIR)
+		return (ENOTDIR);
+	if (fino == NULL || fino == rp_root || fino->parent != fdino)
+		return (EINVAL);
+	if (strlen(fino->name) != flen ||
+	    memcmp(fino->name, fcnp->cn_nameptr, flen) != 0)
+		return (ENOENT);
+	if (tlen == 0 || tlen > NAME_MAX)
+		return (tlen == 0 ? ENOENT : ENAMETOOLONG);
+	if ((tlen == 1 && tcnp->cn_nameptr[0] == '.') ||
+	    (tlen == 2 && tcnp->cn_nameptr[0] == '.' &&
+	    tcnp->cn_nameptr[1] == '.'))
+		return (EINVAL);
+	/* Do not move a directory into itself or one of its descendants. */
+	for (p = tdino; ; p = p->parent) {
+		if (p == fino)
+			return (EINVAL);
+		if (p == rp_root || p == p->parent)
+			break;
+	}
+	if (tino == fino) {
+		if (tdino == fdino && tlen == flen &&
+		    memcmp(fino->name, tcnp->cn_nameptr, tlen) == 0)
+			return (0);
+		return (EINVAL);
+	}
+	if (tino != NULL) {
+		if (tino == rp_root || tino->parent != tdino)
+			return (EINVAL);
+		if (tino->type == VDIR && fino->type != VDIR)
+			return (EISDIR);
+		if (tino->type != VDIR && fino->type == VDIR)
+			return (ENOTDIR);
+		if (tino->type == VDIR) {
+			for (i = 0; i < RP_RAMFS_INODES; i++)
+				if (rp_inodes[i].used &&
+				    rp_inodes[i].parent == tino)
+					return (ENOTEMPTY);
+		}
+		tino->used = 0;
+	}
+	fino->parent = tdino;
+	bzero(fino->name, sizeof(fino->name));
+	memcpy(fino->name, tcnp->cn_nameptr, tlen);
+	fino->name[tlen] = '\0';
+	rp_ncache_flush();
+	return (0);
+}
+
+static int
 rp_vnode_read(struct vop_read_args *ap)
 {
 	struct rp_inode *ino = ap->a_vp->v_data;
@@ -747,6 +858,8 @@ rp_ramfs_init(void)
 		.vop_create = rp_vnode_create,
 		.vop_mkdir = rp_vnode_mkdir,
 		.vop_remove = rp_vnode_remove,
+		.vop_rename = rp_vnode_rename,
+		.vop_setattr = rp_vnode_setattr,
 		.vop_getattr = rp_vnode_getattr,
 		.vop_read = rp_vnode_read,
 		.vop_write = rp_vnode_write,
@@ -869,9 +982,9 @@ rp_path_lookup(const char *path, int create, int mkdir, int wantdir,
 			return (error);
 		cur = vp;
 	}
-	if (wantdir && cur->v_type != VDIR)
+	if (wantdir == 1 && cur->v_type != VDIR)
 		return (ENOTDIR);
-	if (!wantdir && cur->v_type == VDIR)
+	if (wantdir == 0 && cur->v_type == VDIR)
 		return (EISDIR);
 	*vpp = cur;
 	if (createdp != NULL)
@@ -1157,6 +1270,236 @@ rp_sys_unlink(const char *path, int mkdir)
 	if (error == 0)
 		rp_ncache_flush();
 	return (error != 0 ? -error : 0);
+}
+
+static int
+rp_split_parent(const char *path, struct vnode **dvpp, char *name,
+    size_t namecap)
+{
+	const char *slash = NULL;
+	const char *parent_path;
+	char parent_buf[128];
+	size_t len, plen, nlen;
+	int i, error;
+
+	if (path == NULL || path[0] == '\0')
+		return (ENOENT);
+	len = strlen(path);
+	while (len > 1 && path[len - 1] == '/')
+		len--;
+	if (len == 1 && path[0] == '/')
+		return (EINVAL);
+	for (i = 0; i < (int)len; i++) {
+		if (path[i] == '/')
+			slash = &path[i];
+	}
+	if (slash == NULL) {
+		parent_path = "/";
+		nlen = len;
+		if (nlen >= namecap)
+			return (ENAMETOOLONG);
+		memcpy(name, path, nlen);
+		name[nlen] = '\0';
+	} else {
+		plen = (size_t)(slash - path);
+		if (plen == 0)
+			parent_path = "/";
+		else {
+			if (plen >= sizeof(parent_buf))
+				return (ENAMETOOLONG);
+			memcpy(parent_buf, path, plen);
+			parent_buf[plen] = '\0';
+			parent_path = parent_buf;
+		}
+		nlen = len - plen - 1;
+		if (nlen >= namecap)
+			return (ENAMETOOLONG);
+		memcpy(name, slash + 1, nlen);
+		name[nlen] = '\0';
+	}
+	if (nlen == 0 || nlen > NAME_MAX)
+		return (nlen == 0 ? ENOENT : ENAMETOOLONG);
+	error = rp_path_lookup(parent_path, 0, 0, 1, dvpp, NULL);
+	if (error != 0)
+		return (error);
+	return (0);
+}
+
+static int
+rp_sys_rename(const char *from, const char *to)
+{
+	struct vnode *fdvp = NULL, *fvp = NULL, *tdvp = NULL, *tvp = NULL;
+	struct componentname fcnp, tcnp;
+	char fname[NAME_MAX + 1], tname[NAME_MAX + 1];
+	int error;
+
+	error = rp_split_parent(from, &fdvp, fname, sizeof(fname));
+	if (error != 0)
+		return (-error);
+	error = rp_split_parent(to, &tdvp, tname, sizeof(tname));
+	if (error != 0)
+		return (-error);
+	error = rp_path_lookup(from, 0, 0, -1, &fvp, NULL);
+	if (error != 0)
+		return (-error);
+	bzero(&fcnp, sizeof(fcnp));
+	fcnp.cn_nameptr = fname;
+	fcnp.cn_namelen = (long)strlen(fname);
+	fcnp.cn_nameiop = RENAME;
+	bzero(&tcnp, sizeof(tcnp));
+	tcnp.cn_nameptr = tname;
+	tcnp.cn_namelen = (long)strlen(tname);
+	tcnp.cn_nameiop = RENAME;
+	error = VOP_LOOKUP(tdvp, &tvp, &tcnp);
+	if (error == ENOENT) {
+		tvp = NULL;
+		error = 0;
+	}
+	if (error != 0)
+		return (-error);
+	error = VOP_RENAME(fdvp, fvp, &fcnp, tdvp, tvp, &tcnp, 0);
+	return (error != 0 ? -error : 0);
+}
+
+static void
+rp_fill_statfs(struct statfs *sbp)
+{
+	uint64_t used_blocks = 0;
+	int used_inodes = 0;
+	int i;
+
+	bzero(sbp, sizeof(*sbp));
+	for (i = 0; i < RP_RAMFS_INODES; i++) {
+		if (!rp_inodes[i].used)
+			continue;
+		used_inodes++;
+		if (rp_inodes[i].type == VREG)
+			used_blocks += (rp_inodes[i].size + 511) / 512;
+	}
+	sbp->f_version = STATFS_VERSION;
+	sbp->f_type = 0x52414d46;	/* "RAMF" */
+	sbp->f_flags = MNT_LOCAL;
+	sbp->f_bsize = 512;
+	sbp->f_iosize = 512;
+	sbp->f_blocks = ((uint64_t)RP_RAMFS_INODES * RP_RAMFS_DATA) / 512;
+	sbp->f_bfree = sbp->f_blocks > used_blocks ?
+	    sbp->f_blocks - used_blocks : 0;
+	sbp->f_bavail = sbp->f_bfree;
+	sbp->f_files = RP_RAMFS_INODES;
+	sbp->f_ffree = RP_RAMFS_INODES - used_inodes;
+	sbp->f_namemax = NAME_MAX;
+	sbp->f_owner = 0;
+	sbp->f_fsid.val[0] = 0x7069636f;
+	sbp->f_fsid.val[1] = 0x32787364;
+	strlcpy(sbp->f_fstypename, "ramfs", sizeof(sbp->f_fstypename));
+	strlcpy(sbp->f_mntfromname, "ramfs", sizeof(sbp->f_mntfromname));
+	strlcpy(sbp->f_mntonname, "/", sizeof(sbp->f_mntonname));
+}
+
+int
+rp_vfs_statfs(const char *path, struct statfs *sbp)
+{
+	struct vnode *vp;
+	int error;
+
+	error = rp_path_lookup(path, 0, 0, -1, &vp, NULL);
+	if (error != 0)
+		return (-error);
+	rp_fill_statfs(sbp);
+	return (0);
+}
+
+int
+rp_vfs_df(char *out, size_t cap)
+{
+	static struct statfs sb;
+	int n;
+
+	if (cap == 0)
+		return (0);
+	if (rp_vfs_statfs("/", &sb) != 0)
+		return (-1);
+	n = snprintf(out, cap,
+	    "ramfs: %llu blocks of %llu bytes (%llu free), "
+	    "%llu inodes (%llu free), namemax %u\n",
+	    (unsigned long long)sb.f_blocks,
+	    (unsigned long long)sb.f_bsize,
+	    (unsigned long long)sb.f_bfree,
+	    (unsigned long long)sb.f_files,
+	    (unsigned long long)sb.f_ffree, sb.f_namemax);
+	return (n);
+}
+
+int
+rp_vfs_rename(const char *from, const char *to)
+{
+	return (rp_sys_rename(from, to));
+}
+
+static int
+rp_sys_truncate_vnode(struct vnode *vp, off_t length)
+{
+	struct vattr vap;
+	int error;
+
+	if (length < 0)
+		return (-EINVAL);
+	if (vp->v_type == VDIR)
+		return (-EISDIR);
+	bzero(&vap, sizeof(vap));
+	vap.va_size = (u_quad_t)length;
+	error = VOP_SETATTR(vp, &vap, NULL);
+	return (error != 0 ? -error : 0);
+}
+
+static int
+rp_sys_truncate(const char *path, off_t length)
+{
+	struct vnode *vp;
+	int error;
+
+	error = rp_path_lookup(path, 0, 0, 0, &vp, NULL);
+	if (error != 0)
+		return (-error);
+	return (rp_sys_truncate_vnode(vp, length));
+}
+
+static int
+rp_sys_ftruncate(int fd, off_t length)
+{
+	struct rp_file *files = rp_files_current();
+	struct rp_file *f;
+
+	if (fd < 0 || fd >= RP_MAXFD || !files[fd].used)
+		return (-EBADF);
+	f = &files[fd];
+	if ((f->flags & O_ACCMODE) == O_RDONLY)
+		return (-EBADF);
+	return (rp_sys_truncate_vnode(f->vp, length));
+}
+
+static int
+rp_sys_statfs(const char *path, struct statfs *sbp)
+{
+	struct vnode *vp;
+	int error;
+
+	error = rp_path_lookup(path, 0, 0, -1, &vp, NULL);
+	if (error != 0)
+		return (-error);
+	rp_fill_statfs(sbp);
+	return (0);
+}
+
+static int
+rp_sys_fstatfs(int fd, struct statfs *sbp)
+{
+	struct rp_file *files = rp_files_current();
+
+	if (fd < 0 || fd >= RP_MAXFD || !files[fd].used)
+		return (-EBADF);
+	rp_fill_statfs(sbp);
+	return (0);
 }
 
 static int
@@ -1618,18 +1961,31 @@ rp_kill_sys(struct thread *td, void *uap)
 
 	if (sig < 0 || sig > 31)
 		return (EINVAL);
-	if (pid == 0)
-		target = cur;
-	else {
+	if (pid < 0) {
+		/* Send to the process group whose id is -pid. */
+		int found = 0;
+
 		for (i = 1; i < RP_MAXPROC; i++) {
 			if (rp_procs[i].used &&
 			    rp_procs[i].state == RP_PS_RUNNING &&
-			    rp_procs[i].pid == pid) {
-				target = &rp_procs[i];
-				break;
+			    rp_procs[i].pgid == -pid) {
+				if (sig != 0)
+					rp_procs[i].sigpending |=
+					    rp_sig_bit(sig);
+				found = 1;
 			}
 		}
+		if (!found)
+			return (ESRCH);
+		if (sig != 0)
+			wakeup(&rp_wait_chan);
+		td->td_retval[0] = 0;
+		return (0);
 	}
+	if (pid == 0)
+		target = cur;
+	else
+		target = rp_proc_find(pid);
 	if (target == NULL || target == &rp_procs[0])
 		return (ESRCH);
 	if (sig == 0)
@@ -1819,6 +2175,8 @@ rp_fork_do(struct thread *td, int is_vfork)
 	cp->used = 1;
 	cp->pid = newp->p_pid;
 	cp->ppid = td->td_proc != NULL ? td->td_proc->p_pid : 0;
+	cp->pgid = pp->pgid;
+	cp->sid = pp->sid;
 	cp->state = RP_PS_RUNNING;
 	memcpy(cp->files, pp->files, sizeof(cp->files));
 	bzero(&cp->resume, sizeof(cp->resume));
@@ -2047,6 +2405,172 @@ rp_unlink_sys(struct thread *td __unused, void *uap)
 }
 
 static int
+rp_rename_sys(struct thread *td __unused, void *uap)
+{
+	struct rp_sys_args *a = uap;
+
+	if (!rp_user_str_ok((const char *)(uintptr_t)a->a[0]) ||
+	    !rp_user_str_ok((const char *)(uintptr_t)a->a[1]))
+		return (EFAULT);
+	return (rp_sys_ret(rp_sys_rename(
+	    (const char *)(uintptr_t)a->a[0],
+	    (const char *)(uintptr_t)a->a[1])));
+}
+
+static off_t
+rp_sysarg_off64(struct rp_sys_args *a)
+{
+	uint64_t v = (uint64_t)(uint32_t)a->a[2] |
+	    ((uint64_t)(uint32_t)a->a[3] << 32);
+
+	return ((off_t)v);
+}
+
+static int
+rp_truncate_sys(struct thread *td __unused, void *uap)
+{
+	struct rp_sys_args *a = uap;
+
+	if (!rp_user_str_ok((const char *)(uintptr_t)a->a[0]))
+		return (EFAULT);
+	return (rp_sys_ret(rp_sys_truncate(
+	    (const char *)(uintptr_t)a->a[0], rp_sysarg_off64(a))));
+}
+
+static int
+rp_ftruncate_sys(struct thread *td __unused, void *uap)
+{
+	struct rp_sys_args *a = uap;
+
+	return (rp_sys_ret(rp_sys_ftruncate((int)a->a[0],
+	    rp_sysarg_off64(a))));
+}
+
+static int
+rp_statfs_sys(struct thread *td __unused, void *uap)
+{
+	struct rp_sys_args *a = uap;
+
+	if (!rp_user_str_ok((const char *)(uintptr_t)a->a[0]) ||
+	    !rp_user_writable_ok((uintptr_t)a->a[1], sizeof(struct statfs)))
+		return (EFAULT);
+	return (rp_sys_ret(rp_sys_statfs(
+	    (const char *)(uintptr_t)a->a[0],
+	    (struct statfs *)(uintptr_t)a->a[1])));
+}
+
+static int
+rp_fstatfs_sys(struct thread *td __unused, void *uap)
+{
+	struct rp_sys_args *a = uap;
+
+	if (!rp_user_writable_ok((uintptr_t)a->a[1], sizeof(struct statfs)))
+		return (EFAULT);
+	return (rp_sys_ret(rp_sys_fstatfs((int)a->a[0],
+	    (struct statfs *)(uintptr_t)a->a[1])));
+}
+
+static int
+rp_getpgrp_sys(struct thread *td, void *uap __unused)
+{
+	struct rp_proc *p = rp_proc_of_thread(td);
+
+	if (p == &rp_procs[0])
+		return (EINVAL);
+	td->td_retval[0] = (register_t)p->pgid;
+	return (0);
+}
+
+static int
+rp_getpgid_sys(struct thread *td, void *uap)
+{
+	struct rp_sys_args *a = uap;
+	struct rp_proc *cur = rp_proc_of_thread(td);
+	struct rp_proc *p;
+	pid_t pid = (pid_t)a->a[0];
+
+	if (cur == &rp_procs[0])
+		return (EINVAL);
+	p = pid == 0 ? cur : rp_proc_find(pid);
+	if (p == NULL)
+		return (ESRCH);
+	td->td_retval[0] = (register_t)p->pgid;
+	return (0);
+}
+
+static int
+rp_setpgid_sys(struct thread *td, void *uap)
+{
+	struct rp_sys_args *a = uap;
+	struct rp_proc *cur = rp_proc_of_thread(td);
+	struct rp_proc *target;
+	pid_t pid = (pid_t)a->a[0];
+	pid_t pgid = (pid_t)a->a[1];
+	pid_t newpgid;
+	int i, found;
+
+	if (cur == &rp_procs[0])
+		return (EINVAL);
+	if (pgid < 0)
+		return (EINVAL);
+	target = pid == 0 ? cur : rp_proc_find(pid);
+	if (target == NULL)
+		return (ESRCH);
+	if (target != cur && target->ppid != cur->pid)
+		return (EPERM);
+	if (target->sid != cur->sid)
+		return (EPERM);
+	newpgid = pgid == 0 ? target->pid : pgid;
+	if (newpgid != target->pid) {
+		found = 0;
+		for (i = 1; i < RP_MAXPROC; i++) {
+			if (rp_procs[i].used &&
+			    rp_procs[i].state == RP_PS_RUNNING &&
+			    rp_procs[i].sid == target->sid &&
+			    rp_procs[i].pgid == newpgid) {
+				found = 1;
+				break;
+			}
+		}
+		if (!found)
+			return (EPERM);
+	}
+	target->pgid = newpgid;
+	td->td_retval[0] = 0;
+	return (0);
+}
+
+static int
+rp_setsid_sys(struct thread *td, void *uap __unused)
+{
+	struct rp_proc *cur = rp_proc_of_thread(td);
+
+	if (cur == &rp_procs[0] || cur->pgid == cur->pid)
+		return (EPERM);
+	cur->sid = cur->pid;
+	cur->pgid = cur->pid;
+	td->td_retval[0] = (register_t)cur->sid;
+	return (0);
+}
+
+static int
+rp_getsid_sys(struct thread *td, void *uap)
+{
+	struct rp_sys_args *a = uap;
+	struct rp_proc *cur = rp_proc_of_thread(td);
+	struct rp_proc *p;
+	pid_t pid = (pid_t)a->a[0];
+
+	if (cur == &rp_procs[0])
+		return (EINVAL);
+	p = pid == 0 ? cur : rp_proc_find(pid);
+	if (p == NULL)
+		return (ESRCH);
+	td->td_retval[0] = (register_t)p->sid;
+	return (0);
+}
+
+static int
 rp_execve_sys(struct thread *td __unused, void *uap)
 {
 	struct rp_sys_args *a = uap;
@@ -2088,6 +2612,16 @@ static struct sysent rp_sysent[SYS_MAXSYSCALL] = {
 	RP_SYSENT(SYS_open, rp_open_sys, 3),
 	RP_SYSENT(SYS_close, rp_close_sys, 1),
 	RP_SYSENT(SYS_unlink, rp_unlink_sys, 1),
+	RP_SYSENT(SYS_rename, rp_rename_sys, 2),
+	RP_SYSENT(SYS_truncate, rp_truncate_sys, 4),
+	RP_SYSENT(SYS_ftruncate, rp_ftruncate_sys, 4),
+	RP_SYSENT(SYS_statfs, rp_statfs_sys, 2),
+	RP_SYSENT(SYS_fstatfs, rp_fstatfs_sys, 2),
+	RP_SYSENT(SYS_getpgrp, rp_getpgrp_sys, 0),
+	RP_SYSENT(SYS_getpgid, rp_getpgid_sys, 1),
+	RP_SYSENT(SYS_setpgid, rp_setpgid_sys, 2),
+	RP_SYSENT(SYS_setsid, rp_setsid_sys, 0),
+	RP_SYSENT(SYS_getsid, rp_getsid_sys, 1),
 	RP_SYSENT(SYS_getpid, rp_getpid_sys, 0),
 	RP_SYSENT(SYS_getuid, rp_getuid_sys, 0),
 	RP_SYSENT(SYS_geteuid, rp_geteuid_sys, 0),
@@ -2138,6 +2672,16 @@ rp_syscall_name(uint32_t nr)
 	case SYS_open: return ("open");
 	case SYS_close: return ("close");
 	case SYS_unlink: return ("unlink");
+	case SYS_rename: return ("rename");
+	case SYS_truncate: return ("truncate");
+	case SYS_ftruncate: return ("ftruncate");
+	case SYS_statfs: return ("statfs");
+	case SYS_fstatfs: return ("fstatfs");
+	case SYS_getpgrp: return ("getpgrp");
+	case SYS_getpgid: return ("getpgid");
+	case SYS_setpgid: return ("setpgid");
+	case SYS_setsid: return ("setsid");
+	case SYS_getsid: return ("getsid");
 	case SYS_getpid: return ("getpid");
 	case SYS_getuid: return ("getuid");
 	case SYS_geteuid: return ("geteuid");
