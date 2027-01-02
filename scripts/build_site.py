@@ -1226,7 +1226,12 @@ def render_boot_guide(
     return template
 
 
-def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -> tuple[str, str]:
+def render_home(
+    files: list[dict],
+    boot: dict,
+    upstream_highlights: list[str],
+    symbol_count: int = 0,
+) -> tuple[str, str]:
     root = ""
     port_files = [f for f in files if f["path"] not in UPSTREAM_MIRRORED]
     mirror_files = [f for f in files if f["path"] in UPSTREAM_MIRRORED]
@@ -1292,9 +1297,9 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
     body = f"""
 <section class="hero">
   <div class="hero-copy">
-    <div class="hero-kicker">FreeBSD 15.2 · RP2350 Cortex-M33 · port-specific source viewer</div>
+    <div class="hero-kicker">FreeBSD 15.2 · RP2350 Cortex-M33 · port + mirror source viewer</div>
     <h1>Read the Pico2BSD port</h1>
-    <p class="hero-lede">A static source browser for the new and changed code that boots real FreeBSD 15.2 on the Raspberry Pi RP2350 — the Cortex-M33 machine layer, kernel SSH/VFS/networking glue, the core-1 CYW43439 raw bridge and the two upstream patches — plus local mirrors of the 39 imported FreeBSD 15.2 kernel sources. Other unmodified FreeBSD references link to the annotated <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented</a> browser.</p>
+    <p class="hero-lede">A static source browser and developer guide for the code that boots real FreeBSD 15.2 on the Raspberry Pi RP2350 — the Cortex-M33 machine layer, kernel SSH/VFS/networking glue, the core-1 CYW43439 raw bridge and the two upstream patches — plus local mirrors of the 39 imported FreeBSD 15.2 kernel sources and the full RP2350 Boot Guide. Other unmodified FreeBSD references link to the annotated <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented</a> browser.</p>
     <div class="hero-stats">
       <div><strong>{len(port_files)}</strong><span>port files</span></div>
       <div><strong>{len(mirror_files)}</strong><span>upstream mirrors</span></div>
@@ -1318,9 +1323,9 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
 <div class="path-grid">
   <div class="path-card path-card-primary">
     <div class="path-tag">Path 01 · Guided reading</div>
-    <h2><a href="boot.html">How Pico2BSD boots on the RP2350</a></h2>
-    <p>The curated boot guide: RP2350 reset and two-core handoff, <code>mi_startup()</code> and the SYSINIT walk, no-MMU VM/UMA, ULE scheduler, MPU/PSP userland, imported FreeBSD networking, CYW43439 raw Ethernet, kernel SSH-2 and the interactive shell. A numbered sequence links every step to local port and mirrored upstream source, with annotated views where available.</p>
-    <div class="path-meta">Guided prose + ordered sequence <span>·</span> RP2350 · Cortex-M33 · no MMU</div>
+    <h2><a href="boot.html">How FreeBSD 15.2 runs on a RP2350 microcontroller</a></h2>
+    <p>The full developer Boot Guide: board diagrams for Pico 2 W and Waveshare RP2350B-Plus-W, the boot ROM and two-core handoff, <code>mi_startup()</code> and the SYSINIT walk, no-MMU VM/UMA, ULE scheduler, MPU/PSP userland, UART0/USB console, imported FreeBSD networking with an interactive packet-flow player, kernel SSH-2 (with SSH ladder), flash-backed keys, build/SSH commands and shell labs. A 28-step sequence links local port and mirrored upstream source through an in-page source drawer, with annotated views where available.</p>
+    <div class="path-meta">Guided prose + diagrams + packet player + 28-step sequence <span>·</span> RP2350 · Cortex-M33 · no MMU</div>
     <a class="path-cta" href="boot.html">Open the boot guide →</a>
   </div>
   <div class="path-card">
@@ -1333,8 +1338,8 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
   <div class="path-card">
     <div class="path-tag">Path 03 · Reference</div>
     <h2><a href="files.html">Browse the local source files</a></h2>
-    <p>The code that differs from upstream FreeBSD 15.2 — port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling — plus 39 mirrored unmodified FreeBSD 15.2 kernel files under <code>sys/</code>. {annotated_count} files carry side-by-side AI annotations generated with the local <code>Qwen4-35B-A3B</code> model.</p>
-    <div class="path-meta">{len(files)} files ({len(port_files)} port + {len(mirror_files)} upstream mirrors) across {len(groups)} directory groups <span>·</span> {annotated_count} annotated <span>·</span> {patch_count} upstream patches</div>
+    <p>The code that differs from upstream FreeBSD 15.2 — port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling — plus 39 mirrored unmodified FreeBSD 15.2 kernel files under <code>sys/</code>. {annotated_count} files carry side-by-side AI annotations. Source pages have clickable functions, types, typedefs, macros, fields and variables with hover signature popovers and same-variable highlighting.</p>
+    <div class="path-meta">{len(files)} files ({len(port_files)} port + {len(mirror_files)} upstream mirrors) across {len(groups)} directory groups <span>·</span> {annotated_count} annotated <span>·</span> {symbol_count:,} searchable symbols <span>·</span> {patch_count} upstream patches</div>
     <a class="path-cta" href="files.html">Open the file browser →</a>
     <a class="link" href="files.annotated.html">Browse annotated files only →</a>
   </div>
@@ -1348,7 +1353,7 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
   <div class="path-card">
     <div class="path-tag">Path 05 · External</div>
     <h2><a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">Full FreeBSD tree on freebsd-commented ↗</a></h2>
-    <p>The 39 imported FreeBSD 15.2 kernel sources compiled by this port — <code>init_main.c</code>, <code>sched_ule.c</code>, VM/UMA, locks, mbuf/socket/netinet, Ethernet/ARP/route — are mirrored locally under <code>sys/</code>, including the {mirror_annotated} upstream annotation sidecars available for them. The full upstream tree and the remaining upstream annotations stay in the external browser.</p>
+    <p>The 39 imported FreeBSD 15.2 kernel sources compiled by this port — <code>init_main.c</code>, <code>sched_ule.c</code>, VM/UMA, locks, mbuf/socket/netinet, Ethernet/ARP/route — are mirrored locally under <code>sys/</code> with all {mirror_annotated} existing upstream annotation sidecars. The full upstream tree and files outside this selected mirror stay in the external browser.</p>
     <div class="path-meta">Mirror in <code>sys/</code> · <code>{len(mirror_files)}</code> files · external <code>{UPSTREAM_BASE}</code></div>
     <a class="path-cta" href="files.html">Browse local upstream mirrors →</a>
   </div>
@@ -1360,7 +1365,7 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
       <div class="eyebrow">Start here · Port highlights</div>
       <h2>Eight key files from the port layer</h2>
     </div>
-    <a class="link" href="files.html">Browse all {len(files)} port files →</a>
+    <a class="link" href="files.html">Browse all {len(port_files)} port files →</a>
   </div>
   <div class="annotated-grid interesting-grid">
 {chr(10).join(cards)}
@@ -1375,7 +1380,7 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
     </div>
     <a class="link" href="{UPSTREAM_HOME}" target="_blank" rel="noopener">Browse the full upstream tree ↗</a>
   </div>
-  <p class="page-lede" style="font-size:14px;max-width:960px">The port compiles these 39 real FreeBSD 15.2 files unmodified (the two patched build copies live under <code>freebsd/patches/</code>) and mirrors them here under <code>sys/</code>, with the existing <code>Qwen4-35B-A3B</code> annotation sidecars where upstream provides them ({mirror_annotated} of 39). Boot-trace and port-page references to these files now open locally; other upstream files still open in <code>freebsd-commented</code>.</p>
+  <p class="page-lede" style="font-size:14px;max-width:960px">The port compiles these 39 real FreeBSD 15.2 files unmodified (the two patched build copies live under <code>freebsd/patches/</code>) and mirrors them here under <code>sys/</code>, with their existing <code>Qwen4-35B-A3B</code> annotation sidecars ({mirror_annotated} of 39). Boot-trace, Boot Guide and port-page references to these files open locally; other upstream files still open in <code>freebsd-commented</code>.</p>
   <div class="clang-chips">
     {upstream_chips}
   </div>
@@ -1386,13 +1391,13 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
     <div><div class="eyebrow">How it is built</div><h2>A static site with no server required</h2></div>
   </div>
   <div class="feature-grid">
-    <div class="feature"><h3>Annotated by local AI</h3><p>Port code is annotated with the same <code>freebsd-src-comment</code> annotator and local llama.cpp <code>Qwen4-35B-A3B</code> model used for the upstream browser. File pages offer side-by-side annotations aligned by line diff plus the full commented copy.</p></div>
-    <div class="feature"><h3>Honest scope boundary</h3><p>Port-specific and patched code is rendered locally together with the 39 mirrored imported FreeBSD 15.2 kernel files; the rest of upstream stays external. Port pages carry chips for the upstream files they wrap, and boot-trace references open local mirror pages when available, otherwise <code>freebsd-commented</code>.</p></div>
-    <div class="feature"><h3>Guided path + real trace</h3><p>The <a href="boot.html">Boot Guide</a> curates the reading order from reset to shell; <a href="boot-sequence.html">Follow Boot Sequence</a> shows the real captured rp2350sim console run, line by line. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
+    <div class="feature"><h3>Annotated &amp; clickable source</h3><p>Port code is annotated with the same <code>freebsd-src-comment</code> annotator and local llama.cpp <code>Qwen4-35B-A3B</code> model used for the upstream browser, and the 39 mirrored files carry their upstream sidecars. File pages offer side-by-side annotations plus clickable symbols, signature popovers, same-variable highlighting and symbol-aware quick search.</p></div>
+    <div class="feature"><h3>Honest scope boundary</h3><p>Port-specific and patched code is rendered locally together with the 39 mirrored imported FreeBSD 15.2 kernel files; the rest of upstream stays external. Port pages carry chips for the upstream files they wrap, and boot-trace, Boot Guide and annotation references open local mirror pages when available, otherwise <code>freebsd-commented</code>.</p></div>
+    <div class="feature"><h3>Boot Guide + real trace</h3><p>The <a href="boot.html">Boot Guide</a> explains the full RP2350 port with diagrams, board selector, source drawer, shell labs and a 28-step reading path; <a href="boot-sequence.html">Follow Boot Sequence</a> is the separate real captured rp2350sim console run. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
   </div>
 </section>
 """
-    return render_page("", "Home", "home", body, "Port-specific source viewer and boot trace for Pico2BSD (FreeBSD 15.2 on RP2350)."), body
+    return render_page("", "Home", "home", body, "Pico2BSD port source viewer, mirrored FreeBSD 15.2 sources, RP2350 Boot Guide and captured boot trace."), body
 
 
 def render_files(files: list[dict], only_annotated: bool = False) -> str:
@@ -2037,7 +2042,9 @@ def main() -> int:
     write_text(DIST / "assets" / "boot-trace-rp2350.log", log_text)
 
     # Render pages.
-    home_html, _ = render_home(files, boot, UPSTREAM_HIGHLIGHTS)
+    home_html, _ = render_home(
+        files, boot, UPSTREAM_HIGHLIGHTS, len(search_index["symbols"])
+    )
     write_text(DIST / "index.html", home_html)
     write_text(DIST / "files.html", render_files(files))
     write_text(DIST / "files.annotated.html", render_files(files, only_annotated=True))

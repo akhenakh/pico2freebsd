@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Home · Pico2BSD (FreeBSD 15.2 on RP2350)</title>
-<meta name="description" content="Port-specific source viewer and boot trace for Pico2BSD (FreeBSD 15.2 on RP2350).">
+<meta name="description" content="Pico2BSD port source viewer, mirrored FreeBSD 15.2 sources, RP2350 Boot Guide and captured boot trace.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <script>
 (function () {
@@ -58,13 +58,13 @@
 
 <section class="hero">
   <div class="hero-copy">
-    <div class="hero-kicker">FreeBSD 15.2 · RP2350 Cortex-M33 · port-specific source viewer</div>
+    <div class="hero-kicker">FreeBSD 15.2 · RP2350 Cortex-M33 · port + mirror source viewer</div>
     <h1>Read the Pico2BSD port</h1>
-    <p class="hero-lede">A static source browser for the new and changed code that boots real FreeBSD 15.2 on the Raspberry Pi RP2350 — the Cortex-M33 machine layer, kernel SSH/VFS/networking glue, the core-1 CYW43439 raw bridge and the two upstream patches — plus local mirrors of the 39 imported FreeBSD 15.2 kernel sources. Other unmodified FreeBSD references link to the annotated <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented</a> browser.</p>
+    <p class="hero-lede">A static source browser and developer guide for the code that boots real FreeBSD 15.2 on the Raspberry Pi RP2350 — the Cortex-M33 machine layer, kernel SSH/VFS/networking glue, the core-1 CYW43439 raw bridge and the two upstream patches — plus local mirrors of the 39 imported FreeBSD 15.2 kernel sources and the full RP2350 Boot Guide. Other unmodified FreeBSD references link to the annotated <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented</a> browser.</p>
     <div class="hero-stats">
       <div><strong>135</strong><span>port files</span></div>
       <div><strong>39</strong><span>upstream mirrors</span></div>
-      <div><strong>87,912</strong><span>source lines</span></div>
+      <div><strong>87,919</strong><span>source lines</span></div>
       <div><strong>83</strong><span>annotated files</span></div>
       <div><strong>64</strong><span>boot trace lines</span></div>
       <div><strong>6</strong><span>boot stages</span></div>
@@ -84,9 +84,9 @@
 <div class="path-grid">
   <div class="path-card path-card-primary">
     <div class="path-tag">Path 01 · Guided reading</div>
-    <h2><a href="boot.html">How Pico2BSD boots on the RP2350</a></h2>
-    <p>The curated boot guide: RP2350 reset and two-core handoff, <code>mi_startup()</code> and the SYSINIT walk, no-MMU VM/UMA, ULE scheduler, MPU/PSP userland, imported FreeBSD networking, CYW43439 raw Ethernet, kernel SSH-2 and the interactive shell. A numbered sequence links every step to local port and mirrored upstream source, with annotated views where available.</p>
-    <div class="path-meta">Guided prose + ordered sequence <span>·</span> RP2350 · Cortex-M33 · no MMU</div>
+    <h2><a href="boot.html">How FreeBSD 15.2 runs on a RP2350 microcontroller</a></h2>
+    <p>The full developer Boot Guide: board diagrams for Pico 2 W and Waveshare RP2350B-Plus-W, the boot ROM and two-core handoff, <code>mi_startup()</code> and the SYSINIT walk, no-MMU VM/UMA, ULE scheduler, MPU/PSP userland, UART0/USB console, imported FreeBSD networking with an interactive packet-flow player, kernel SSH-2 (with SSH ladder), flash-backed keys, build/SSH commands and shell labs. A 28-step sequence links local port and mirrored upstream source through an in-page source drawer, with annotated views where available.</p>
+    <div class="path-meta">Guided prose + diagrams + packet player + 28-step sequence <span>·</span> RP2350 · Cortex-M33 · no MMU</div>
     <a class="path-cta" href="boot.html">Open the boot guide →</a>
   </div>
   <div class="path-card">
@@ -99,8 +99,8 @@
   <div class="path-card">
     <div class="path-tag">Path 03 · Reference</div>
     <h2><a href="files.html">Browse the local source files</a></h2>
-    <p>The code that differs from upstream FreeBSD 15.2 — port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling — plus 39 mirrored unmodified FreeBSD 15.2 kernel files under <code>sys/</code>. 83 files carry side-by-side AI annotations generated with the local <code>Qwen4-35B-A3B</code> model.</p>
-    <div class="path-meta">174 files (135 port + 39 upstream mirrors) across 18 directory groups <span>·</span> 83 annotated <span>·</span> 2 upstream patches</div>
+    <p>The code that differs from upstream FreeBSD 15.2 — port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling — plus 39 mirrored unmodified FreeBSD 15.2 kernel files under <code>sys/</code>. 83 files carry side-by-side AI annotations. Source pages have clickable functions, types, typedefs, macros, fields and variables with hover signature popovers and same-variable highlighting.</p>
+    <div class="path-meta">174 files (135 port + 39 upstream mirrors) across 18 directory groups <span>·</span> 83 annotated <span>·</span> 2,354 searchable symbols <span>·</span> 2 upstream patches</div>
     <a class="path-cta" href="files.html">Open the file browser →</a>
     <a class="link" href="files.annotated.html">Browse annotated files only →</a>
   </div>
@@ -114,7 +114,7 @@
   <div class="path-card">
     <div class="path-tag">Path 05 · External</div>
     <h2><a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Full FreeBSD tree on freebsd-commented ↗</a></h2>
-    <p>The 39 imported FreeBSD 15.2 kernel sources compiled by this port — <code>init_main.c</code>, <code>sched_ule.c</code>, VM/UMA, locks, mbuf/socket/netinet, Ethernet/ARP/route — are mirrored locally under <code>sys/</code>, including the 39 upstream annotation sidecars available for them. The full upstream tree and the remaining upstream annotations stay in the external browser.</p>
+    <p>The 39 imported FreeBSD 15.2 kernel sources compiled by this port — <code>init_main.c</code>, <code>sched_ule.c</code>, VM/UMA, locks, mbuf/socket/netinet, Ethernet/ARP/route — are mirrored locally under <code>sys/</code> with all 39 existing upstream annotation sidecars. The full upstream tree and files outside this selected mirror stay in the external browser.</p>
     <div class="path-meta">Mirror in <code>sys/</code> · <code>39</code> files · external <code>https://akhenakh.github.io/freebsd-commented</code></div>
     <a class="path-cta" href="files.html">Browse local upstream mirrors →</a>
   </div>
@@ -126,7 +126,7 @@
       <div class="eyebrow">Start here · Port highlights</div>
       <h2>Eight key files from the port layer</h2>
     </div>
-    <a class="link" href="files.html">Browse all 174 port files →</a>
+    <a class="link" href="files.html">Browse all 135 port files →</a>
   </div>
   <div class="annotated-grid interesting-grid">
     <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/start.S.html#annotated">
@@ -212,7 +212,7 @@
     </div>
     <a class="link" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Browse the full upstream tree ↗</a>
   </div>
-  <p class="page-lede" style="font-size:14px;max-width:960px">The port compiles these 39 real FreeBSD 15.2 files unmodified (the two patched build copies live under <code>freebsd/patches/</code>) and mirrors them here under <code>sys/</code>, with the existing <code>Qwen4-35B-A3B</code> annotation sidecars where upstream provides them (39 of 39). Boot-trace and port-page references to these files now open locally; other upstream files still open in <code>freebsd-commented</code>.</p>
+  <p class="page-lede" style="font-size:14px;max-width:960px">The port compiles these 39 real FreeBSD 15.2 files unmodified (the two patched build copies live under <code>freebsd/patches/</code>) and mirrors them here under <code>sys/</code>, with their existing <code>Qwen4-35B-A3B</code> annotation sidecars (39 of 39). Boot-trace, Boot Guide and port-page references to these files open locally; other upstream files still open in <code>freebsd-commented</code>.</p>
   <div class="clang-chips">
     <a class="clang-chip" href="file/sys/kern/init_main.c.html"><code>sys/kern/init_main.c</code></a>
 <a class="clang-chip" href="file/sys/kern/subr_prf.c.html"><code>sys/kern/subr_prf.c</code></a>
@@ -261,9 +261,9 @@
     <div><div class="eyebrow">How it is built</div><h2>A static site with no server required</h2></div>
   </div>
   <div class="feature-grid">
-    <div class="feature"><h3>Annotated by local AI</h3><p>Port code is annotated with the same <code>freebsd-src-comment</code> annotator and local llama.cpp <code>Qwen4-35B-A3B</code> model used for the upstream browser. File pages offer side-by-side annotations aligned by line diff plus the full commented copy.</p></div>
-    <div class="feature"><h3>Honest scope boundary</h3><p>Port-specific and patched code is rendered locally together with the 39 mirrored imported FreeBSD 15.2 kernel files; the rest of upstream stays external. Port pages carry chips for the upstream files they wrap, and boot-trace references open local mirror pages when available, otherwise <code>freebsd-commented</code>.</p></div>
-    <div class="feature"><h3>Guided path + real trace</h3><p>The <a href="boot.html">Boot Guide</a> curates the reading order from reset to shell; <a href="boot-sequence.html">Follow Boot Sequence</a> shows the real captured rp2350sim console run, line by line. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
+    <div class="feature"><h3>Annotated &amp; clickable source</h3><p>Port code is annotated with the same <code>freebsd-src-comment</code> annotator and local llama.cpp <code>Qwen4-35B-A3B</code> model used for the upstream browser, and the 39 mirrored files carry their upstream sidecars. File pages offer side-by-side annotations plus clickable symbols, signature popovers, same-variable highlighting and symbol-aware quick search.</p></div>
+    <div class="feature"><h3>Honest scope boundary</h3><p>Port-specific and patched code is rendered locally together with the 39 mirrored imported FreeBSD 15.2 kernel files; the rest of upstream stays external. Port pages carry chips for the upstream files they wrap, and boot-trace, Boot Guide and annotation references open local mirror pages when available, otherwise <code>freebsd-commented</code>.</p></div>
+    <div class="feature"><h3>Boot Guide + real trace</h3><p>The <a href="boot.html">Boot Guide</a> explains the full RP2350 port with diagrams, board selector, source drawer, shell labs and a 28-step reading path; <a href="boot-sequence.html">Follow Boot Sequence</a> is the separate real captured rp2350sim console run. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
   </div>
 </section>
 
