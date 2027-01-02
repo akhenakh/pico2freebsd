@@ -75,11 +75,11 @@
 </header>
 
 <div class="boot-callout">
-  <div class="eyebrow">Upstream FreeBSD reference · external</div>
+  <div class="eyebrow">Upstream FreeBSD reference</div>
   <strong>Related unmodified FreeBSD 15.2 sources</strong>
-  <p>These upstream files live in the annotated <code>freebsd-commented</code> source browser, not in this port-only viewer.</p>
+  <p>Mirrored upstream files open locally in this viewer; the remaining upstream files live in the annotated <code>freebsd-commented</code> source browser.</p>
   <div class="clang-chips">
-    <a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/init_main.c.html" target="_blank" rel="noopener"><code>sys/kern/init_main.c</code> ↗</a>
+    <a class="clang-chip" href="../../../file/sys/kern/init_main.c.html" title="Mirrored upstream source in this viewer"><code>sys/kern/init_main.c</code></a>
   </div>
   <div style="margin-top:10px"><a class="link" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Browse all upstream FreeBSD sources ↗</a></div>
 </div>
@@ -91,7 +91,7 @@
 <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="gd">--- a/sys/kern/init_main.c</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="gi">+++ b/sys/kern/init_main.c</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="gu">@@ -452,6 +452,7 @@</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="w"> </span>	.sv_regset_end  = NULL,</span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="w"> </span>};</span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="w"> </span></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="gi">+#ifndef RP2350_INIT_NO_PROC0</span></span><span class="sl" id="L8"><a class="line-link" href="#L8" aria-label="Link to line 8" title="Link to line 8">8</a><span class="w"> </span>/*</span><span class="sl" id="L9"><a class="line-link" href="#L9" aria-label="Link to line 9" title="Link to line 9">9</a><span class="w"> </span> * The two following SYSINIT&#x27;s are proc0 specific glue code.  I am not</span><span class="sl" id="L10"><a class="line-link" href="#L10" aria-label="Link to line 10" title="Link to line 10">10</a><span class="w"> </span> * convinced that they can not be safely combined, but their order of</span><span class="sl" id="L11"><a class="line-link" href="#L11" aria-label="Link to line 11" title="Link to line 11">11</a><span class="gu">@@ -872,6 +873,7 @@</span></span><span class="sl" id="L12"><a class="line-link" href="#L12" aria-label="Link to line 12" title="Link to line 12">12</a><span class="w"> </span>	sched_add(td, SRQ_BORING);</span><span class="sl" id="L13"><a class="line-link" href="#L13" aria-label="Link to line 13" title="Link to line 13">13</a><span class="w"> </span>}</span><span class="sl" id="L14"><a class="line-link" href="#L14" aria-label="Link to line 14" title="Link to line 14">14</a><span class="w"> </span>SYSINIT(kickinit, SI_SUB_KTHREAD_INIT, SI_ORDER_MIDDLE, kick_init, NULL);</span><span class="sl" id="L15"><a class="line-link" href="#L15" aria-label="Link to line 15" title="Link to line 15">15</a><span class="gi">+#endif /* RP2350_INIT_NO_PROC0 */</span></span><span class="sl" id="L16"><a class="line-link" href="#L16" aria-label="Link to line 16" title="Link to line 16">16</a><span class="w"> </span></span><span class="sl" id="L17"><a class="line-link" href="#L17" aria-label="Link to line 17" title="Link to line 17">17</a><span class="w"> </span>/*</span><span class="sl" id="L18"><a class="line-link" href="#L18" aria-label="Link to line 18" title="Link to line 18">18</a><span class="w"> </span> * DDB(4).</span></code></pre>
 
 </div>
-<p class="muted page-note">Port-specific/changed code only · unmodified upstream FreeBSD 15.2 sources are linked externally to <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
+<p class="muted page-note">Port-specific/changed code · unmodified upstream FreeBSD 15.2 sources are mirrored under <code>sys/</code> or linked to <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
 
 </main>
 <footer class="footer">
@@ -104,7 +104,7 @@
   <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
     <div class="search-input-row">
       <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
-      <input id="search-input" type="search" placeholder="Jump to a port file…" autocomplete="off" spellcheck="false">
+      <input id="search-input" type="search" placeholder="Jump to a source file…" autocomplete="off" spellcheck="false">
       <kbd>Esc</kbd>
     </div>
     <div class="search-results" id="search-results"></div>

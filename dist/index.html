@@ -59,11 +59,12 @@
   <div class="hero-copy">
     <div class="hero-kicker">FreeBSD 15.2 · RP2350 Cortex-M33 · port-specific source viewer</div>
     <h1>Read the Pico2BSD port</h1>
-    <p class="hero-lede">A static source browser for the new and changed code that boots real FreeBSD 15.2 on the Raspberry Pi RP2350 — the Cortex-M33 machine layer, kernel SSH/VFS/networking glue, the core-1 CYW43439 raw bridge and the two upstream patches. Unmodified FreeBSD sources are not duplicated here; every upstream reference links to the annotated <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented</a> browser.</p>
+    <p class="hero-lede">A static source browser for the new and changed code that boots real FreeBSD 15.2 on the Raspberry Pi RP2350 — the Cortex-M33 machine layer, kernel SSH/VFS/networking glue, the core-1 CYW43439 raw bridge and the two upstream patches — plus local mirrors of the 39 imported FreeBSD 15.2 kernel sources. Other unmodified FreeBSD references link to the annotated <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented</a> browser.</p>
     <div class="hero-stats">
       <div><strong>134</strong><span>port files</span></div>
-      <div><strong>18,458</strong><span>source lines</span></div>
-      <div><strong>44</strong><span>annotated files</span></div>
+      <div><strong>39</strong><span>upstream mirrors</span></div>
+      <div><strong>86,495</strong><span>source lines</span></div>
+      <div><strong>48</strong><span>annotated files</span></div>
       <div><strong>64</strong><span>boot trace lines</span></div>
       <div><strong>6</strong><span>boot stages</span></div>
     </div>
@@ -89,9 +90,9 @@
   </div>
   <div class="path-card">
     <div class="path-tag">Path 02 · Reference</div>
-    <h2><a href="files.html">Browse the port source files</a></h2>
-    <p>Only the code that differs from upstream FreeBSD 15.2: port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling. 44 C, header and assembly files carry side-by-side AI annotations generated with the local <code>Qwen4-35B-A3B</code> model.</p>
-    <div class="path-meta">134 files across 12 directory groups <span>·</span> 44 annotated <span>·</span> 2 upstream patches</div>
+    <h2><a href="files.html">Browse the local source files</a></h2>
+    <p>The code that differs from upstream FreeBSD 15.2 — port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling — plus 39 mirrored unmodified FreeBSD 15.2 kernel files under <code>sys/</code>. 48 files carry side-by-side AI annotations generated with the local <code>Qwen4-35B-A3B</code> model.</p>
+    <div class="path-meta">173 files (134 port + 39 upstream mirrors) across 18 directory groups <span>·</span> 48 annotated <span>·</span> 2 upstream patches</div>
     <a class="path-cta" href="files.html">Open the file browser →</a>
     <a class="link" href="files.annotated.html">Browse annotated files only →</a>
   </div>
@@ -104,10 +105,10 @@
   </div>
   <div class="path-card">
     <div class="path-tag">Path 04 · External</div>
-    <h2><a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream FreeBSD on freebsd-commented ↗</a></h2>
-    <p>The unmodified FreeBSD 15.2 kernel sources compiled by this port — <code>init_main.c</code>, <code>sched_ule.c</code>, VM/UMA, locks, VFS interfaces, mbuf/socket/netinet, Ethernet/ARP/route — live in the upstream source browser with line anchors and annotations.</p>
-    <div class="path-meta">External link · <code>https://akhenakh.github.io/freebsd-commented</code></div>
-    <a class="path-cta" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Open freebsd-commented ↗</a>
+    <h2><a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Full FreeBSD tree on freebsd-commented ↗</a></h2>
+    <p>The 39 imported FreeBSD 15.2 kernel sources compiled by this port — <code>init_main.c</code>, <code>sched_ule.c</code>, VM/UMA, locks, mbuf/socket/netinet, Ethernet/ARP/route — are mirrored locally under <code>sys/</code>, including the 4 upstream annotation sidecars available for them. The full upstream tree and the remaining upstream annotations stay in the external browser.</p>
+    <div class="path-meta">Mirror in <code>sys/</code> · <code>39</code> files · external <code>https://akhenakh.github.io/freebsd-commented</code></div>
+    <a class="path-cta" href="files.html">Browse local upstream mirrors →</a>
   </div>
 </div>
 
@@ -117,7 +118,7 @@
       <div class="eyebrow">Start here · Port highlights</div>
       <h2>Eight key files from the port layer</h2>
     </div>
-    <a class="link" href="files.html">Browse all 134 port files →</a>
+    <a class="link" href="files.html">Browse all 173 port files →</a>
   </div>
   <div class="annotated-grid interesting-grid">
     <a class="annotated-card interesting-card" href="file/freebsd/sys/arm/rp2350/start.S.html#annotated">
@@ -198,52 +199,52 @@
 <section class="section">
   <div class="section-head">
     <div>
-      <div class="eyebrow">External reference · Unmodified upstream FreeBSD 15.2</div>
+      <div class="eyebrow">Mirrored upstream · Unmodified FreeBSD 15.2</div>
       <h2>Imported FreeBSD kernel sources</h2>
     </div>
     <a class="link" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Browse the full upstream tree ↗</a>
   </div>
-  <p class="page-lede" style="font-size:14px;max-width:960px">The port compiles these real FreeBSD 15.2 files unmodified (except the two files under <code>freebsd/patches/</code>) and links them as upstream references throughout the boot trace and port file pages. They are not mirrored in this repository’s viewer.</p>
+  <p class="page-lede" style="font-size:14px;max-width:960px">The port compiles these 39 real FreeBSD 15.2 files unmodified (the two patched build copies live under <code>freebsd/patches/</code>) and mirrors them here under <code>sys/</code>, with the existing <code>Qwen4-35B-A3B</code> annotation sidecars where upstream provides them (4 of 39). Boot-trace and port-page references to these files now open locally; other upstream files still open in <code>freebsd-commented</code>.</p>
   <div class="clang-chips">
-    <a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/init_main.c.html" target="_blank" rel="noopener"><code>sys/kern/init_main.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_prf.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_prf.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_sbuf.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_sbuf.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_msgbuf.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_msgbuf.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/sched_ule.c.html" target="_blank" rel="noopener"><code>sys/kern/sched_ule.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/sched_shim.c.html" target="_blank" rel="noopener"><code>sys/kern/sched_shim.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_mutex.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_mutex.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_rwlock.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_rwlock.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_rmlock.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_rmlock.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_sx.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_sx.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_condvar.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_condvar.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_sleepqueue.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_sleepqueue.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_turnstile.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_turnstile.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_timeout.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_timeout.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_uio.c.html" target="_blank" rel="noopener"><code>sys/kern/subr_uio.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_malloc.c.html" target="_blank" rel="noopener"><code>sys/kern/kern_malloc.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/uipc_mbuf.c.html" target="_blank" rel="noopener"><code>sys/kern/uipc_mbuf.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/uipc_socket.c.html" target="_blank" rel="noopener"><code>sys/kern/uipc_socket.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/uipc_sockbuf.c.html" target="_blank" rel="noopener"><code>sys/kern/uipc_sockbuf.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/uma_core.c.html" target="_blank" rel="noopener"><code>sys/vm/uma_core.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_phys.c.html" target="_blank" rel="noopener"><code>sys/vm/vm_phys.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_page.c.html" target="_blank" rel="noopener"><code>sys/vm/vm_page.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_domainset.c.html" target="_blank" rel="noopener"><code>sys/vm/vm_domainset.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_radix.c.html" target="_blank" rel="noopener"><code>sys/vm/vm_radix.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/if_llatbl.c.html" target="_blank" rel="noopener"><code>sys/net/if_llatbl.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/if_ethersubr.c.html" target="_blank" rel="noopener"><code>sys/net/if_ethersubr.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/radix.c.html" target="_blank" rel="noopener"><code>sys/net/radix.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/route.c.html" target="_blank" rel="noopener"><code>sys/net/route.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/route/route_ctl.c.html" target="_blank" rel="noopener"><code>sys/net/route/route_ctl.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/if_ether.c.html" target="_blank" rel="noopener"><code>sys/netinet/if_ether.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/in_fib.c.html" target="_blank" rel="noopener"><code>sys/netinet/in_fib.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/ip_input.c.html" target="_blank" rel="noopener"><code>sys/netinet/ip_input.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/ip_output.c.html" target="_blank" rel="noopener"><code>sys/netinet/ip_output.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_input.c.html" target="_blank" rel="noopener"><code>sys/netinet/tcp_input.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_output.c.html" target="_blank" rel="noopener"><code>sys/netinet/tcp_output.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_timer.c.html" target="_blank" rel="noopener"><code>sys/netinet/tcp_timer.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_usrreq.c.html" target="_blank" rel="noopener"><code>sys/netinet/tcp_usrreq.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/udp_usrreq.c.html" target="_blank" rel="noopener"><code>sys/netinet/udp_usrreq.c</code> ↗</a>
-<a class="clang-chip" href="https://akhenakh.github.io/freebsd-commented/file/sys/crypto/siphash/siphash.c.html" target="_blank" rel="noopener"><code>sys/crypto/siphash/siphash.c</code> ↗</a>
+    <a class="clang-chip" href="file/sys/kern/init_main.c.html"><code>sys/kern/init_main.c</code></a>
+<a class="clang-chip" href="file/sys/kern/subr_prf.c.html"><code>sys/kern/subr_prf.c</code></a>
+<a class="clang-chip" href="file/sys/kern/subr_sbuf.c.html"><code>sys/kern/subr_sbuf.c</code></a>
+<a class="clang-chip" href="file/sys/kern/subr_msgbuf.c.html"><code>sys/kern/subr_msgbuf.c</code></a>
+<a class="clang-chip" href="file/sys/kern/sched_ule.c.html"><code>sys/kern/sched_ule.c</code></a>
+<a class="clang-chip" href="file/sys/kern/sched_shim.c.html"><code>sys/kern/sched_shim.c</code></a>
+<a class="clang-chip" href="file/sys/kern/kern_mutex.c.html"><code>sys/kern/kern_mutex.c</code></a>
+<a class="clang-chip" href="file/sys/kern/kern_rwlock.c.html"><code>sys/kern/kern_rwlock.c</code></a>
+<a class="clang-chip" href="file/sys/kern/kern_rmlock.c.html"><code>sys/kern/kern_rmlock.c</code></a>
+<a class="clang-chip" href="file/sys/kern/kern_sx.c.html"><code>sys/kern/kern_sx.c</code></a>
+<a class="clang-chip" href="file/sys/kern/kern_condvar.c.html"><code>sys/kern/kern_condvar.c</code></a>
+<a class="clang-chip" href="file/sys/kern/subr_sleepqueue.c.html"><code>sys/kern/subr_sleepqueue.c</code></a>
+<a class="clang-chip" href="file/sys/kern/subr_turnstile.c.html"><code>sys/kern/subr_turnstile.c</code></a>
+<a class="clang-chip" href="file/sys/kern/kern_timeout.c.html"><code>sys/kern/kern_timeout.c</code></a>
+<a class="clang-chip" href="file/sys/kern/subr_uio.c.html"><code>sys/kern/subr_uio.c</code></a>
+<a class="clang-chip" href="file/sys/kern/kern_malloc.c.html"><code>sys/kern/kern_malloc.c</code></a>
+<a class="clang-chip" href="file/sys/kern/uipc_mbuf.c.html"><code>sys/kern/uipc_mbuf.c</code></a>
+<a class="clang-chip" href="file/sys/kern/uipc_socket.c.html"><code>sys/kern/uipc_socket.c</code></a>
+<a class="clang-chip" href="file/sys/kern/uipc_sockbuf.c.html"><code>sys/kern/uipc_sockbuf.c</code></a>
+<a class="clang-chip" href="file/sys/vm/uma_core.c.html"><code>sys/vm/uma_core.c</code></a>
+<a class="clang-chip" href="file/sys/vm/vm_phys.c.html"><code>sys/vm/vm_phys.c</code></a>
+<a class="clang-chip" href="file/sys/vm/vm_page.c.html"><code>sys/vm/vm_page.c</code></a>
+<a class="clang-chip" href="file/sys/vm/vm_domainset.c.html"><code>sys/vm/vm_domainset.c</code></a>
+<a class="clang-chip" href="file/sys/vm/vm_radix.c.html"><code>sys/vm/vm_radix.c</code></a>
+<a class="clang-chip" href="file/sys/net/if_llatbl.c.html"><code>sys/net/if_llatbl.c</code></a>
+<a class="clang-chip" href="file/sys/net/if_ethersubr.c.html"><code>sys/net/if_ethersubr.c</code></a>
+<a class="clang-chip" href="file/sys/net/radix.c.html"><code>sys/net/radix.c</code></a>
+<a class="clang-chip" href="file/sys/net/route.c.html"><code>sys/net/route.c</code></a>
+<a class="clang-chip" href="file/sys/net/route/route_ctl.c.html"><code>sys/net/route/route_ctl.c</code></a>
+<a class="clang-chip" href="file/sys/netinet/if_ether.c.html"><code>sys/netinet/if_ether.c</code></a>
+<a class="clang-chip" href="file/sys/netinet/in_fib.c.html"><code>sys/netinet/in_fib.c</code></a>
+<a class="clang-chip" href="file/sys/netinet/ip_input.c.html"><code>sys/netinet/ip_input.c</code></a>
+<a class="clang-chip" href="file/sys/netinet/ip_output.c.html"><code>sys/netinet/ip_output.c</code></a>
+<a class="clang-chip" href="file/sys/netinet/tcp_input.c.html"><code>sys/netinet/tcp_input.c</code></a>
+<a class="clang-chip" href="file/sys/netinet/tcp_output.c.html"><code>sys/netinet/tcp_output.c</code></a>
+<a class="clang-chip" href="file/sys/netinet/tcp_timer.c.html"><code>sys/netinet/tcp_timer.c</code></a>
+<a class="clang-chip" href="file/sys/netinet/tcp_usrreq.c.html"><code>sys/netinet/tcp_usrreq.c</code></a>
+<a class="clang-chip" href="file/sys/netinet/udp_usrreq.c.html"><code>sys/netinet/udp_usrreq.c</code></a>
+<a class="clang-chip" href="file/sys/crypto/siphash/siphash.c.html"><code>sys/crypto/siphash/siphash.c</code></a>
   </div>
 </section>
 
@@ -253,7 +254,7 @@
   </div>
   <div class="feature-grid">
     <div class="feature"><h3>Annotated by local AI</h3><p>Port code is annotated with the same <code>freebsd-src-comment</code> annotator and local llama.cpp <code>Qwen4-35B-A3B</code> model used for the upstream browser. File pages offer side-by-side annotations aligned by line diff plus the full commented copy.</p></div>
-    <div class="feature"><h3>Honest scope boundary</h3><p>Only port-specific and patched code is rendered locally. Port pages carry chips for the upstream FreeBSD files they wrap, patches link the exact upstream files they modify, and boot-trace lines link upstream sources externally.</p></div>
+    <div class="feature"><h3>Honest scope boundary</h3><p>Port-specific and patched code is rendered locally together with the 39 mirrored imported FreeBSD 15.2 kernel files; the rest of upstream stays external. Port pages carry chips for the upstream files they wrap, and boot-trace references open local mirror pages when available, otherwise <code>freebsd-commented</code>.</p></div>
     <div class="feature"><h3>Real trace, real demo</h3><p>The boot trace is captured from a real rp2350sim console run of the final ELF image. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
   </div>
 </section>
@@ -269,7 +270,7 @@
   <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
     <div class="search-input-row">
       <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
-      <input id="search-input" type="search" placeholder="Jump to a port file…" autocomplete="off" spellcheck="false">
+      <input id="search-input" type="search" placeholder="Jump to a source file…" autocomplete="off" spellcheck="false">
       <kbd>Esc</kbd>
     </div>
     <div class="search-results" id="search-results"></div>

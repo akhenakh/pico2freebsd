@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sys/kern/ · Pico2BSD (FreeBSD 15.2 on RP2350)</title>
+<meta name="description" content="Source directory sys/kern/ in the Pico2BSD viewer.">
+<link rel="icon" href="../../../assets/favicon.svg" type="image/svg+xml">
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("theme");
+    if (saved !== "light" && saved !== "dark") {
+      saved = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) {
+    document.documentElement.setAttribute("data-theme", "dark");
+  }
+})();
+</script>
+<link rel="stylesheet" href="../../../assets/chroma.css">
+<link rel="stylesheet" href="../../../assets/chroma-light.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<link rel="stylesheet" href="../../../assets/pico2bsd.css">
+</head>
+<body data-root="../../../" data-search-src="../../../data/search.js">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="../../../index.html">
+      <span class="brand-mark">P</span>
+      <span class="brand-text">Pico2BSD <small>RP2350 · FreeBSD 15.2</small></span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a class="" href="../../../index.html">Home</a>
+      <a class="" href="../../../boot-sequence.html">Boot Sequence</a>
+      <a class="active" href="../../../files.html">Source Files</a>
+      <a class="" href="../../../demo/index.html">Web Demo</a>
+      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream FreeBSD ↗</a>
+      <a class="" href="../../../help.html">Help</a>
+    </nav>
+    <div class="topbar-actions">
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>
+      </button>
+      <button class="search-trigger" id="search-open" type="button" aria-label="Search files">
+        <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+        <span class="search-label">Search files</span>
+        <kbd>/</kbd>
+      </button>
+    </div>
+  </div>
+</header>
+<main id="main">
+
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="../../../index.html">Home</a><span class="sep">/</span><a href="../../../files.html">Source Files</a><span class="sep">/</span><a href="../../../file/sys/index.html">sys</a><span class="sep">/</span><span>kern</span>
+</nav>
+<header class="page-head">
+  <div class="eyebrow">Path 02 · Source directory</div>
+  <h1>sys/kern/</h1>
+  <p class="page-lede">19 files and 0 subdirectories in this directory.</p>
+</header>
+<p class="dir-parent-wrap"><a class="dir-entry dir-parent-link" href="../../../file/sys/index.html">↑ Parent directory sys/</a></p>
+<section class="dir-listing">
+<h2 class="dir-listing-title">Files</h2>
+<ul class="dir-list">
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/init_main.c.html">
+        <span class="dir-entry-name">init_main.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        <span class="badge annotated">Annotated</span>
+        <span class="dir-entry-meta">927 lines · 25.3 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/kern_condvar.c.html">
+        <span class="dir-entry-name">kern_condvar.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">530 lines · 12.7 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/kern_malloc.c.html">
+        <span class="dir-entry-name">kern_malloc.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">1592 lines · 40.1 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/kern_mutex.c.html">
+        <span class="dir-entry-name">kern_mutex.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">1376 lines · 34.3 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/kern_rmlock.c.html">
+        <span class="dir-entry-name">kern_rmlock.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">1275 lines · 28.8 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/kern_rwlock.c.html">
+        <span class="dir-entry-name">kern_rwlock.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">1582 lines · 41.1 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/kern_sx.c.html">
+        <span class="dir-entry-name">kern_sx.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">1563 lines · 40.8 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/kern_timeout.c.html">
+        <span class="dir-entry-name">kern_timeout.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">1563 lines · 44.1 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/sched_shim.c.html">
+        <span class="dir-entry-name">sched_shim.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">262 lines · 6.7 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/sched_ule.c.html">
+        <span class="dir-entry-name">sched_ule.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        <span class="badge annotated">Annotated</span>
+        <span class="dir-entry-meta">3508 lines · 93.9 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/subr_msgbuf.c.html">
+        <span class="dir-entry-name">subr_msgbuf.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">432 lines · 11.1 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/subr_prf.c.html">
+        <span class="dir-entry-name">subr_prf.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">1360 lines · 28.4 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/subr_sbuf.c.html">
+        <span class="dir-entry-name">subr_sbuf.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">974 lines · 21.1 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/subr_sleepqueue.c.html">
+        <span class="dir-entry-name">subr_sleepqueue.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">1508 lines · 40.0 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/subr_turnstile.c.html">
+        <span class="dir-entry-name">subr_turnstile.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">1328 lines · 35.6 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/subr_uio.c.html">
+        <span class="dir-entry-name">subr_uio.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">573 lines · 12.3 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/uipc_mbuf.c.html">
+        <span class="dir-entry-name">uipc_mbuf.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">2390 lines · 57.8 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/uipc_sockbuf.c.html">
+        <span class="dir-entry-name">uipc_sockbuf.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">1891 lines · 45.0 KiB</span>
+      </a>
+    </li>
+    <li>
+      <a class="dir-entry dir-file-entry" href="../../../file/sys/kern/uipc_socket.c.html">
+        <span class="dir-entry-name">uipc_socket.c</span>
+        <span class="badge port">Upstream FreeBSD</span>
+        
+        <span class="dir-entry-meta">5145 lines · 129.7 KiB</span>
+      </a>
+    </li>
+</ul>
+
+</section>
+
+</main>
+<footer class="footer">
+  <div class="footer-inner">
+    <span>Pico2BSD · FreeBSD 15.2 RP2350 port source viewer · port-specific and patched code only · unmodified upstream FreeBSD is on <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a></span>
+    <span>Generated by <code>scripts/build_site.py</code></span>
+  </div>
+</footer>
+<div class="search-overlay" id="search-overlay" hidden>
+  <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
+    <div class="search-input-row">
+      <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+      <input id="search-input" type="search" placeholder="Jump to a source file…" autocomplete="off" spellcheck="false">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="search-results" id="search-results"></div>
+    <div class="search-hint">Use <kbd>↑</kbd> <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open. Files are matched by path.</div>
+  </div>
+</div>
+<script src="../../../assets/app.js" defer></script>
+</body>
+</html>

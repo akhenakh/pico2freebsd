@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Generate the Pico2BSD GitHub Pages source viewer into dist/.
 
-Only port-specific and changed code is rendered here; unmodified upstream
-FreeBSD sources are linked to https://akhenakh.github.io/freebsd-commented/.
+Renders port-specific/changed code plus the mirrored imported FreeBSD 15.2
+kernel sources under sys/; other unmodified upstream FreeBSD sources are
+linked to https://akhenakh.github.io/freebsd-commented/.
 The WASM demo under dist/demo/ and firmware under dist/firmware/ are managed
 by scripts/build_wasm_dist.sh and are left untouched by this script.
 """
@@ -257,6 +258,7 @@ UPSTREAM_HIGHLIGHTS = [
     "sys/netinet/udp_usrreq.c",
     "sys/crypto/siphash/siphash.c",
 ]
+UPSTREAM_MIRRORED = set(UPSTREAM_HIGHLIGHTS)
 
 CATEGORY_LABELS = {
     "Core 1 bridge": "core-1 bridge",
@@ -266,6 +268,7 @@ CATEGORY_LABELS = {
     "Port header": "port header",
     "Generated config": "opt header",
     "Upstream patch": "upstream patch",
+    "Upstream FreeBSD": "upstream mirror",
     "Build & test": "build/test",
     "Tooling": "tooling",
     "Build & tooling": "build/tooling",
@@ -378,6 +381,9 @@ def collect_files() -> list[str]:
         add_tree(d)
     for f in FREEDBSD_TOP_SCRIPTS + SCRIPT_FILES:
         add_file(f)
+    # Mirrored unmodified upstream FreeBSD 15.2 files (canonical paths).
+    for f in UPSTREAM_HIGHLIGHTS:
+        add_file(f)
     # Deduplicate while preserving sorted order.
     seen = set()
     out = []
@@ -389,6 +395,8 @@ def collect_files() -> list[str]:
 
 
 def category_for(path: str) -> str:
+    if path in UPSTREAM_MIRRORED:
+        return "Upstream FreeBSD"
     if path.startswith("src/"):
         return "Core 1 bridge"
     if path.startswith("boards/"):
@@ -418,6 +426,8 @@ def group_for(path: str) -> str:
 
 
 def group_sort_key(g: str) -> tuple[int, str]:
+    if g == "sys" or g.startswith("sys/"):
+        return (len(GROUP_ORDER) + 1, g)
     try:
         return (GROUP_ORDER.index(g), g)
     except ValueError:
@@ -864,7 +874,7 @@ def _local_path_re(port_paths: tuple[str, ...]) -> re.Pattern | None:
         pat = re.compile(
             r"(?<![\w./-])("
             + "|".join(re.escape(p) for p in local_paths)
-            + r")(?![\w./-])"
+            + r")(?::(\d+))?(?![\w./-])"
         )
     else:
         pat = None
@@ -872,8 +882,10 @@ def _local_path_re(port_paths: tuple[str, ...]) -> re.Pattern | None:
     return pat
 
 
-def _linkify_annotation_text(text: str, root: str, port_paths: tuple[str, ...]) -> str:
-    """Escape annotation prose and turn port/upstream source paths into links."""
+def _linkify_annotation_text(
+    text: str, root: str, port_paths: tuple[str, ...], file_lines: dict[str, int]
+) -> str:
+    """Escape annotation prose and turn local/upstream source paths into links."""
     local_re = _local_path_re(port_paths)
     parts: list[str] = []
     pos = 0
@@ -896,9 +908,14 @@ def _linkify_annotation_text(text: str, root: str, port_paths: tuple[str, ...]) 
             parts.append(html.escape(text[pos : next_match.start()]))
         if next_kind == "local":
             path = next_match.group(1)
-            href = root + local_file_rel(path)
+            line = int(next_match.group(2)) if next_match.group(2) else 0
+            page = file_page_for_line(file_lines.get(path, 1), line)
+            href = root + local_page_rel(path, page)
+            if line:
+                href += f"#L{line}"
+            label = next_match.group(0)
             parts.append(
-                f'<a class="ref file-ref" href="{href}">{html.escape(path)}</a>'
+                f'<a class="ref file-ref" href="{href}">{html.escape(label)}</a>'
             )
         else:
             path = next_match.group(1)
@@ -913,7 +930,10 @@ def _linkify_annotation_text(text: str, root: str, port_paths: tuple[str, ...]) 
 
 
 def render_annotation_html(
-    comments: list[str], root: str, port_paths: tuple[str, ...]
+    comments: list[str],
+    root: str,
+    port_paths: tuple[str, ...],
+    file_lines: dict[str, int],
 ) -> str:
     text = "\n\n".join(c.strip() for c in comments if c.strip())
     if not text:
@@ -924,7 +944,7 @@ def render_annotation_html(
         para = para.strip()
         if not para:
             continue
-        rendered = _linkify_annotation_text(para, root, port_paths)
+        rendered = _linkify_annotation_text(para, root, port_paths, file_lines)
         rendered = rendered.replace("\n", "<br>\n")
         out.append(f"<p>{rendered}</p>")
     return "\n".join(out)
@@ -1012,7 +1032,7 @@ def render_page(root: str, title: str, active: str, body: str, description: str)
   <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
     <div class="search-input-row">
       <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
-      <input id="search-input" type="search" placeholder="Jump to a port file…" autocomplete="off" spellcheck="false">
+      <input id="search-input" type="search" placeholder="Jump to a source file…" autocomplete="off" spellcheck="false">
       <kbd>Esc</kbd>
     </div>
     <div class="search-results" id="search-results"></div>
@@ -1037,7 +1057,7 @@ def render_help(home: dict) -> str:
 <div class="help-layout">
   <nav class="help-toc" aria-label="On this page">
     <strong>On this page</strong>
-    <a href="#scope">Scope: port code only</a>
+    <a href="#scope">Scope: port code + mirrors</a>
     <a href="#map">Source map</a>
     <a href="#ai">AI annotations</a>
     <a href="#boot">Follow the boot sequence</a>
@@ -1047,9 +1067,9 @@ def render_help(home: dict) -> str:
   </nav>
   <div class="help-content">
     <section id="scope" class="help-section help-why">
-      <h2>Scope: port-specific code only</h2>
-      <p>This viewer contains only the code that is new or changed for Pico2BSD: the RP2350 Cortex-M33 port layer, port headers and userland, the two patches applied to upstream FreeBSD 15.2, the core-1 CYW43439 raw bridge, board definitions, and the build/test tooling. The C, header and assembly code is annotated with educational comments generated by the local <code>Qwen4-35B-A3B</code> model using the same <code>freebsd-src-comment</code> annotator as the upstream browser.</p>
-      <p>Unmodified FreeBSD kernel files are <strong>not copied here</strong>. Whenever a port file relates to upstream code, or a boot-trace line comes from upstream FreeBSD, the link opens the annotated upstream browser at <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">akhenakh.github.io/freebsd-commented ↗</a>. The two upstream files touched by <code>freebsd/patches/</code> are linked both from the patch page and from the upstream site.</p>
+      <h2>Scope: port-specific code plus upstream mirrors</h2>
+      <p>This viewer contains the code that is new or changed for Pico2BSD — the RP2350 Cortex-M33 port layer, port headers and userland, the two patches applied to upstream FreeBSD 15.2, the core-1 CYW43439 raw bridge, board definitions, and the build/test tooling — plus 39 unmodified imported FreeBSD 15.2 kernel files mirrored under <code>sys/</code>. Port code is annotated with educational comments generated by the local <code>Qwen4-35B-A3B</code> model using the same <code>freebsd-src-comment</code> annotator as the upstream browser; the mirrored upstream files carry the existing upstream <code>Qwen4-35B-A3B</code> sidecars where available.</p>
+      <p>References to those 39 files — from port pages, annotation prose and the boot trace — open the local mirror page at the exact line. The rest of unmodified upstream FreeBSD 15.2 opens in the annotated upstream browser at <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">akhenakh.github.io/freebsd-commented ↗</a>. The two upstream files touched by <code>freebsd/patches/</code> link both to the patched port copy and to the unmodified mirror.</p>
       <p>This is an experimental / teaching port. It is not a supported FreeBSD architecture and is not suitable for production. Expected limitations are listed in <code>freebsd/README.md</code>.</p>
     </section>
 
@@ -1059,6 +1079,7 @@ def render_help(home: dict) -> str:
         <li><strong>Core 1 bridge</strong> (<code>src/</code>) — Pico SDK CYW43439 Wi-Fi join, raw Ethernet TX/RX bridge and shared-SRAM ring ABI (<code>CYW43_LWIP=0</code>, no lwIP/SSH on core 1).</li>
         <li><strong>Port glue</strong> (<code>freebsd/sys/arm/rp2350/</code>) — <code>start.S</code>/<code>context.S</code>, <code>machdep.c</code>, <code>usb_cdc.c</code>, <code>trng.c</code>, <code>sched.c</code>, <code>vfs.c</code>, <code>net.c</code>, <code>ethernet.c</code>, <code>dhcp.c</code>, <code>dns.c</code>, <code>shell.c</code>, <code>console_shell.c</code>, <code>sshd.c</code>, <code>ssh_auth.c</code>, <code>rp_flash.c</code>, and the stub layers.</li>
         <li><strong>Upstream patches</strong> (<code>freebsd/patches/</code>) — the only two edits made to FreeBSD 15.2 sources: proc0/init guards in <code>sys/kern/init_main.c</code> and direct ULE dispatchers replacing IFUNCs in <code>sys/kern/sched_shim.c</code>.</li>
+        <li><strong>Mirrored upstream</strong> (<code>sys/</code>) — 39 unmodified FreeBSD 15.2 kernel sources imported by the port (kern, vm, net, netinet, crypto/siphash) mirrored for local browsing, with their existing upstream annotation sidecars under <code>annotations/sys/</code>; the port build still compiles from the external FreeBSD 15.2 source tree.</li>
         <li><strong>Port headers</strong> (<code>freebsd/include/</code>) — no-MMU <code>pcpu.h</code>/<code>atomic.h</code>/<code>vmparam.h</code>/<code>sf_buf.h</code>, generated <code>opt_*.h</code> configuration, mbedTLS compatibility headers and the demo authorized-key fixture.</li>
         <li><strong>Userland</strong> (<code>freebsd/userland/</code>) — flat FreeBSD-ABI Thumb test program, <code>/bin/hello</code> ELF32 payload, syscall stubs and linker script.</li>
         <li><strong>Build &amp; tooling</strong> — <code>build.sh</code>, <code>run.sh</code>, <code>CMakeLists.txt</code>, <code>Taskfile.yml</code>, <code>freebsd/*.sh</code>, <code>merge_image.py</code>, <code>scripts/*</code> including the rp2350sim patch.</li>
@@ -1075,8 +1096,8 @@ def render_help(home: dict) -> str:
       <p><strong>Follow Boot Sequence</strong> is a real console capture of the final <code>build/freebsd.elf</code> image booting on the rp2350sim <code>pico2bsd</code> board. Every line is collapsed by default; click a line to expand its explanation and source references.</p>
       <ul class="help-list">
         <li><strong>Stages</strong> — kernel entry/banner, SYSINIT subsystems, userland VFS tests, loopback/Ethernet/SSH startup, console prompt with concurrent fork tests, and self-test completion.</li>
-        <li><strong>Local references</strong> open the port source file at the exact line in this viewer.</li>
-        <li><strong>Upstream references</strong> (for example <code>sys/kern/init_main.c</code>, <code>sys/netinet/if_ether.c</code>, <code>sys/netinet/tcp_input.c</code>) open <code>freebsd-commented</code> externally at the matching line.</li>
+        <li><strong>Local references</strong> open the port source file or mirrored upstream file (for example <code>sys/kern/init_main.c</code>, <code>sys/netinet/if_ether.c</code>, <code>sys/netinet/tcp_input.c</code>) at the exact line in this viewer.</li>
+        <li><strong>Other upstream references</strong> (files not among the 39 mirrors) open <code>freebsd-commented</code> externally at the matching line.</li>
         <li><strong>Raw capture</strong> — the raw log is downloadable from the boot page. Two serial-buffer artifacts and blank prompt lines were normalized; no boot messages were invented, removed or reordered.</li>
       </ul>
     </section>
@@ -1096,7 +1117,7 @@ def render_help(home: dict) -> str:
     <section id="search" class="help-section">
       <h2>Search, anchors &amp; theme</h2>
       <ul class="help-list">
-        <li><strong>Quick search</strong> — press <kbd>/</kbd> or <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>K</kbd>, or click <em>Search files</em>, to jump to a port source file.</li>
+        <li><strong>Quick search</strong> — press <kbd>/</kbd> or <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>K</kbd>, or click <em>Search files</em>, to jump to a local source file (port or mirrored upstream).</li>
         <li><strong>Fuzzy files</strong> — <a href="{root}files.html">Source Files</a> filters by full path, basename, tokens and subsequences; directory groups are collapsible.</li>
         <li><strong>Line anchors</strong> — click a gutter number to copy a <code>#L&lt;n&gt;</code> link; hold <kbd>Shift</kbd> and click another gutter number to select and share a line range.</li>
         <li><strong>Themes</strong> — the moon/sun button switches dark/light theme and stores the choice in <code>localStorage</code>.</li>
@@ -1120,9 +1141,12 @@ def render_help(home: dict) -> str:
 
 def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -> tuple[str, str]:
     root = ""
+    port_files = [f for f in files if f["path"] not in UPSTREAM_MIRRORED]
+    mirror_files = [f for f in files if f["path"] in UPSTREAM_MIRRORED]
     total_lines = sum(f["lines"] for f in files)
-    patch_count = sum(1 for f in files if f["path"].startswith("freebsd/patches/"))
+    patch_count = sum(1 for f in port_files if f["path"].startswith("freebsd/patches/"))
     annotated_count = sum(1 for f in files if f.get("has_annotation"))
+    mirror_annotated = sum(1 for f in mirror_files if f.get("has_annotation"))
     stage_count = len(boot["stages"])
     line_count = len(boot["lines"])
     groups = {group_for(f["path"]) for f in files}
@@ -1170,7 +1194,11 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
         )
 
     upstream_chips = "\n".join(
-        f'<a class="clang-chip" href="{upstream_file_url(p)}" target="_blank" rel="noopener"><code>{esc(p)}</code> ↗</a>'
+        (
+            f'<a class="clang-chip" href="{local_file_rel(p)}"><code>{esc(p)}</code></a>'
+            if p in UPSTREAM_MIRRORED
+            else f'<a class="clang-chip" href="{upstream_file_url(p)}" target="_blank" rel="noopener"><code>{esc(p)}</code> ↗</a>'
+        )
         for p in upstream_highlights
     )
 
@@ -1179,9 +1207,10 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
   <div class="hero-copy">
     <div class="hero-kicker">FreeBSD 15.2 · RP2350 Cortex-M33 · port-specific source viewer</div>
     <h1>Read the Pico2BSD port</h1>
-    <p class="hero-lede">A static source browser for the new and changed code that boots real FreeBSD 15.2 on the Raspberry Pi RP2350 — the Cortex-M33 machine layer, kernel SSH/VFS/networking glue, the core-1 CYW43439 raw bridge and the two upstream patches. Unmodified FreeBSD sources are not duplicated here; every upstream reference links to the annotated <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented</a> browser.</p>
+    <p class="hero-lede">A static source browser for the new and changed code that boots real FreeBSD 15.2 on the Raspberry Pi RP2350 — the Cortex-M33 machine layer, kernel SSH/VFS/networking glue, the core-1 CYW43439 raw bridge and the two upstream patches — plus local mirrors of the 39 imported FreeBSD 15.2 kernel sources. Other unmodified FreeBSD references link to the annotated <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented</a> browser.</p>
     <div class="hero-stats">
-      <div><strong>{len(files)}</strong><span>port files</span></div>
+      <div><strong>{len(port_files)}</strong><span>port files</span></div>
+      <div><strong>{len(mirror_files)}</strong><span>upstream mirrors</span></div>
       <div><strong>{total_lines:,}</strong><span>source lines</span></div>
       <div><strong>{annotated_count}</strong><span>annotated files</span></div>
       <div><strong>{line_count}</strong><span>boot trace lines</span></div>
@@ -1209,9 +1238,9 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
   </div>
   <div class="path-card">
     <div class="path-tag">Path 02 · Reference</div>
-    <h2><a href="files.html">Browse the port source files</a></h2>
-    <p>Only the code that differs from upstream FreeBSD 15.2: port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling. {annotated_count} C, header and assembly files carry side-by-side AI annotations generated with the local <code>Qwen4-35B-A3B</code> model.</p>
-    <div class="path-meta">{len(files)} files across {len(groups)} directory groups <span>·</span> {annotated_count} annotated <span>·</span> {patch_count} upstream patches</div>
+    <h2><a href="files.html">Browse the local source files</a></h2>
+    <p>The code that differs from upstream FreeBSD 15.2 — port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling — plus 39 mirrored unmodified FreeBSD 15.2 kernel files under <code>sys/</code>. {annotated_count} files carry side-by-side AI annotations generated with the local <code>Qwen4-35B-A3B</code> model.</p>
+    <div class="path-meta">{len(files)} files ({len(port_files)} port + {len(mirror_files)} upstream mirrors) across {len(groups)} directory groups <span>·</span> {annotated_count} annotated <span>·</span> {patch_count} upstream patches</div>
     <a class="path-cta" href="files.html">Open the file browser →</a>
     <a class="link" href="files.annotated.html">Browse annotated files only →</a>
   </div>
@@ -1224,10 +1253,10 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
   </div>
   <div class="path-card">
     <div class="path-tag">Path 04 · External</div>
-    <h2><a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">Upstream FreeBSD on freebsd-commented ↗</a></h2>
-    <p>The unmodified FreeBSD 15.2 kernel sources compiled by this port — <code>init_main.c</code>, <code>sched_ule.c</code>, VM/UMA, locks, VFS interfaces, mbuf/socket/netinet, Ethernet/ARP/route — live in the upstream source browser with line anchors and annotations.</p>
-    <div class="path-meta">External link · <code>{UPSTREAM_BASE}</code></div>
-    <a class="path-cta" href="{UPSTREAM_HOME}" target="_blank" rel="noopener">Open freebsd-commented ↗</a>
+    <h2><a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">Full FreeBSD tree on freebsd-commented ↗</a></h2>
+    <p>The 39 imported FreeBSD 15.2 kernel sources compiled by this port — <code>init_main.c</code>, <code>sched_ule.c</code>, VM/UMA, locks, mbuf/socket/netinet, Ethernet/ARP/route — are mirrored locally under <code>sys/</code>, including the {mirror_annotated} upstream annotation sidecars available for them. The full upstream tree and the remaining upstream annotations stay in the external browser.</p>
+    <div class="path-meta">Mirror in <code>sys/</code> · <code>{len(mirror_files)}</code> files · external <code>{UPSTREAM_BASE}</code></div>
+    <a class="path-cta" href="files.html">Browse local upstream mirrors →</a>
   </div>
 </div>
 
@@ -1247,12 +1276,12 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
 <section class="section">
   <div class="section-head">
     <div>
-      <div class="eyebrow">External reference · Unmodified upstream FreeBSD 15.2</div>
+      <div class="eyebrow">Mirrored upstream · Unmodified FreeBSD 15.2</div>
       <h2>Imported FreeBSD kernel sources</h2>
     </div>
     <a class="link" href="{UPSTREAM_HOME}" target="_blank" rel="noopener">Browse the full upstream tree ↗</a>
   </div>
-  <p class="page-lede" style="font-size:14px;max-width:960px">The port compiles these real FreeBSD 15.2 files unmodified (except the two files under <code>freebsd/patches/</code>) and links them as upstream references throughout the boot trace and port file pages. They are not mirrored in this repository’s viewer.</p>
+  <p class="page-lede" style="font-size:14px;max-width:960px">The port compiles these 39 real FreeBSD 15.2 files unmodified (the two patched build copies live under <code>freebsd/patches/</code>) and mirrors them here under <code>sys/</code>, with the existing <code>Qwen4-35B-A3B</code> annotation sidecars where upstream provides them ({mirror_annotated} of 39). Boot-trace and port-page references to these files now open locally; other upstream files still open in <code>freebsd-commented</code>.</p>
   <div class="clang-chips">
     {upstream_chips}
   </div>
@@ -1264,7 +1293,7 @@ def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -
   </div>
   <div class="feature-grid">
     <div class="feature"><h3>Annotated by local AI</h3><p>Port code is annotated with the same <code>freebsd-src-comment</code> annotator and local llama.cpp <code>Qwen4-35B-A3B</code> model used for the upstream browser. File pages offer side-by-side annotations aligned by line diff plus the full commented copy.</p></div>
-    <div class="feature"><h3>Honest scope boundary</h3><p>Only port-specific and patched code is rendered locally. Port pages carry chips for the upstream FreeBSD files they wrap, patches link the exact upstream files they modify, and boot-trace lines link upstream sources externally.</p></div>
+    <div class="feature"><h3>Honest scope boundary</h3><p>Port-specific and patched code is rendered locally together with the 39 mirrored imported FreeBSD 15.2 kernel files; the rest of upstream stays external. Port pages carry chips for the upstream files they wrap, and boot-trace references open local mirror pages when available, otherwise <code>freebsd-commented</code>.</p></div>
     <div class="feature"><h3>Real trace, real demo</h3><p>The boot trace is captured from a real rp2350sim console run of the final ELF image. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
   </div>
 </section>
@@ -1324,32 +1353,34 @@ def render_files(files: list[dict], only_annotated: bool = False) -> str:
     mode = "annotated" if only_annotated else "all"
     title = "Source Files — Annotated" if only_annotated else "Source files"
     eyebrow = "Path 02 · Annotated source reference" if only_annotated else "Path 02 · Source reference"
+    port_total = sum(1 for f in all_files if f["path"] not in UPSTREAM_MIRRORED)
+    mirror_total = len(all_files) - port_total
     lede_scope = (
-        f"{len(files)} annotated port files out of {len(all_files)} total ({annotated_total} with Qwen4-35B-A3B side-by-side annotations)."
+        f"{len(files)} annotated files out of {len(all_files)} total ({annotated_total} with Qwen4-35B-A3B side-by-side annotations)."
         if only_annotated
-        else f"Port-specific and changed code for Pico2BSD: {len(files)} files across {len(groups)} directory groups, {annotated_total} of them annotated with AI explanations generated by the local Qwen4-35B-A3B model using the same annotator as freebsd-src-comment."
+        else f"Port-specific and changed code for Pico2BSD plus mirrored unmodified FreeBSD 15.2 kernel sources: {len(files)} files across {len(groups)} directory groups ({port_total} port files, {mirror_total} upstream mirrors), {annotated_total} annotated with AI explanations generated by the local Qwen4-35B-A3B model using the same annotator as freebsd-src-comment."
     )
     checkbox = " checked" if only_annotated else ""
     other_href = "files.html" if only_annotated else "files.annotated.html"
-    other_label = "Show all port files" if only_annotated else "Annotated files only"
+    other_label = "Show all source files" if only_annotated else "Annotated files only"
     body = f"""
 <header class="page-head">
   <div class="eyebrow">{eyebrow}</div>
   <h1>{esc(title)}</h1>
-  <p class="page-lede">{lede_scope} Unmodified FreeBSD 15.2 files are linked to <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a> instead of being copied here.</p>
+  <p class="page-lede">{lede_scope} Mirrored files under <code>sys/</code> are unmodified FreeBSD 15.2 sources shown locally; other upstream files link to <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
 </header>
 
 <div class="filter-bar">
   <div class="filter-input">
     <span aria-hidden="true">⌕</span>
-    <input id="file-filter" type="search" placeholder="Fuzzy search port files: vfs, ethernet, sshd, console…" autocomplete="off" spellcheck="false" aria-label="Fuzzy search port source files">
+    <input id="file-filter" type="search" placeholder="Fuzzy search source files: vfs, ethernet, sshd, tcp_input…" autocomplete="off" spellcheck="false" aria-label="Fuzzy search local source files">
   </div>
   <label class="filter-check"><input id="annotated-only" type="checkbox"{checkbox}> Annotated only</label>
   <button class="btn" id="expand-all" type="button">Expand all</button>
   <button class="btn" id="collapse-all" type="button">Collapse all</button>
   <span class="muted" id="filter-count" aria-live="polite"></span>
 </div>
-<p class="muted page-note" id="file-search-note">Fuzzy search matches {len(files)} port files by full path, basename or tokens (case-insensitive). Clear the box to browse directory groups; directory paths open their own listing page. <a href="{other_href}">{other_label} →</a></p>
+<p class="muted page-note" id="file-search-note">Fuzzy search matches {len(files)} local files by full path, basename or tokens (case-insensitive). Clear the box to browse directory groups; directory paths open their own listing page. <a href="{other_href}">{other_label} →</a></p>
 
 <div class="fuzzy-results" id="fuzzy-results" hidden></div>
 
@@ -1360,7 +1391,7 @@ def render_files(files: list[dict], only_annotated: bool = False) -> str:
 <div class="empty-state" id="no-files-match" hidden>No files match the current filter.</div>
 </div>
 """
-    return render_page(root, title, "files", body, "Browse the port-specific and patched source files of Pico2BSD.")
+    return render_page(root, title, "files", body, "Browse the port source files and mirrored FreeBSD 15.2 kernel sources of Pico2BSD.")
 
 
 def render_dir_pages(files: list[dict]) -> dict[str, str]:
@@ -1463,12 +1494,13 @@ def render_dir_pages(files: list[dict]) -> dict[str, str]:
 {listing}
 </section>
 """
-        out[rel] = render_page(root, d + "/", "files", body, f"Port source directory {d}/ in Pico2BSD.")
+        out[rel] = render_page(root, d + "/", "files", body, f"Source directory {d}/ in the Pico2BSD viewer.")
     return out
 
 
 def render_file_pages(files: list[dict]) -> dict[str, str]:
-    port_paths = tuple(f["path"] for f in files)
+    local_paths = tuple(f["path"] for f in files)
+    file_lines = {f["path"]: f["lines"] for f in files}
     out: dict[str, str] = {}
     for f in files:
         p = f["path"]
@@ -1487,45 +1519,74 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
             f'<span>{esc(label)}</span>' if cur else f'<a href="{href}">{esc(label)}</a>'
             for label, href, cur in crumbs
         )
+        has_annotation = bool(f.get("has_annotation"))
         upstream_refs: list[str] = []
-        if p.startswith("freebsd/patches/") and p.endswith(".patch"):
-            for line in f["text"].splitlines():
-                if line.startswith("+++ b/"):
-                    up = line[len("+++ b/"):].strip()
-                    if up and up not in upstream_refs:
-                        upstream_refs.append(up)
-        if p in UPSTREAM_RELATED:
-            for up in UPSTREAM_RELATED[p]:
-                if up not in upstream_refs:
-                    upstream_refs.append(up)
-        if upstream_refs:
-            chips = "\n".join(
-                f'<a class="clang-chip" href="{upstream_file_url(u)}" target="_blank" rel="noopener"><code>{esc(u)}</code> ↗</a>'
-                for u in upstream_refs
-            )
+        is_mirror = p in UPSTREAM_MIRRORED
+        if is_mirror:
+            if has_annotation:
+                sidecar = f"annotations/{p}.annotated.{f.get('annotation_version', ANNOTATION_VERSION_PREF)}"
+                mirror_ann = (
+                    "The side-by-side annotations are the existing upstream Qwen4 sidecar "
+                    f"mirrored at <code>{esc(sidecar)}</code>."
+                )
+            else:
+                mirror_ann = (
+                    "No upstream Qwen4-35B-A3B annotation sidecar exists for this file, "
+                    "so it is shown as plain source."
+                )
             upstream_html = f"""
 <div class="boot-callout">
-  <div class="eyebrow">Upstream FreeBSD reference · external</div>
+  <div class="eyebrow">Mirrored upstream FreeBSD 15.2 · unmodified</div>
+  <strong>Imported FreeBSD kernel source</strong>
+  <p>Copied unmodified from FreeBSD 15.2 into this repository at <code>{esc(p)}</code> for local browsing. {mirror_ann}</p>
+  <div style="margin-top:10px"><a class="link" href="{upstream_file_url(p)}" target="_blank" rel="noopener">Open this file on freebsd-commented ↗</a></div>
+</div>
+"""
+        else:
+            if p.startswith("freebsd/patches/") and p.endswith(".patch"):
+                for line in f["text"].splitlines():
+                    if line.startswith("+++ b/"):
+                        up = line[len("+++ b/"):].strip()
+                        if up and up not in upstream_refs:
+                            upstream_refs.append(up)
+            if p in UPSTREAM_RELATED:
+                for up in UPSTREAM_RELATED[p]:
+                    if up not in upstream_refs:
+                        upstream_refs.append(up)
+            if upstream_refs:
+                chips_parts = []
+                for u in upstream_refs:
+                    if u in UPSTREAM_MIRRORED:
+                        chips_parts.append(
+                            f'<a class="clang-chip" href="{root + local_file_rel(u)}" title="Mirrored upstream source in this viewer"><code>{esc(u)}</code></a>'
+                        )
+                    else:
+                        chips_parts.append(
+                            f'<a class="clang-chip" href="{upstream_file_url(u)}" target="_blank" rel="noopener"><code>{esc(u)}</code> ↗</a>'
+                        )
+                chips = "\n".join(chips_parts)
+                upstream_html = f"""
+<div class="boot-callout">
+  <div class="eyebrow">Upstream FreeBSD reference</div>
   <strong>Related unmodified FreeBSD 15.2 sources</strong>
-  <p>These upstream files live in the annotated <code>freebsd-commented</code> source browser, not in this port-only viewer.</p>
+  <p>Mirrored upstream files open locally in this viewer; the remaining upstream files live in the annotated <code>freebsd-commented</code> source browser.</p>
   <div class="clang-chips">
     {chips}
   </div>
   <div style="margin-top:10px"><a class="link" href="{UPSTREAM_HOME}" target="_blank" rel="noopener">Browse all upstream FreeBSD sources ↗</a></div>
 </div>
 """
-        else:
-            upstream_html = f"""
+            else:
+                upstream_html = f"""
 <div class="boot-callout">
   <div class="eyebrow">Scope · upstream FreeBSD is external</div>
-  <p>This is port-specific or changed code. Unmodified FreeBSD 15.2 sources compiled by this port are not mirrored here; browse them in the annotated upstream source browser.</p>
+  <p>This is port-specific or changed code. Unmodified FreeBSD 15.2 sources not mirrored under <code>sys/</code> are linked to the annotated upstream source browser.</p>
   <div style="margin-top:6px"><a class="link" href="{UPSTREAM_HOME}" target="_blank" rel="noopener">Open freebsd-commented ↗</a></div>
 </div>
 """
         patch_note = ""
         if p.endswith(".patch"):
             patch_note = '<p class="muted page-note">This diff is applied to the external FreeBSD 15.2 source tree by <code>freebsd/build.sh</code>. The upstream files are never edited in place in this repository.</p>'
-        has_annotation = bool(f.get("has_annotation"))
         ann_version = f.get("annotation_version", ANNOTATION_VERSION_PREF)
         ann_badge = ' <span class="badge annotated">Annotated</span>' if has_annotation else ""
         ann_pill = f' <span class="pill">{esc(ann_version)}</span>' if has_annotation else ""
@@ -1552,7 +1613,7 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
                     line_no = idx + 1
                     inner = source_inner[idx]
                     cs = comments.get(idx, [])
-                    ann_html = render_annotation_html(cs, page_root, port_paths) if cs else ""
+                    ann_html = render_annotation_html(cs, page_root, local_paths, file_lines) if cs else ""
                     row_cls = "diff-row has-annotation" if cs else "diff-row"
                     rows.append(
                         f"""      <div class="{row_cls}" id="S{line_no}">
@@ -1568,7 +1629,7 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
                             f"""      <div class="diff-row has-annotation annotation-only">
         <div class="diff-ln"></div>
         <div class="diff-code"><span class="diff-spacer"></span></div>
-        <div class="diff-ann">{render_annotation_html(trailing, page_root, port_paths)}</div>
+        <div class="diff-ann">{render_annotation_html(trailing, page_root, local_paths, file_lines)}</div>
       </div>"""
                         )
                 a_start, a_end = annotated_range(f["text"], f["annotation_text"], start, end)
@@ -1619,6 +1680,11 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
 {pager_src}
 </div>"""
 
+            footer_note = (
+                f'Unmodified upstream FreeBSD 15.2 source mirrored in this repository · full upstream tree at <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a>.'
+                if is_mirror
+                else f'Port-specific/changed code · unmodified upstream FreeBSD 15.2 sources are mirrored under <code>sys/</code> or linked to <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a>.'
+            )
             body = f"""
 <nav class="breadcrumbs" aria-label="Breadcrumb">
   {crumb_html}
@@ -1642,15 +1708,20 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
 {patch_note}
 {tabs_html}
 {panels_html}
-<p class="muted page-note">Port-specific/changed code only · unmodified upstream FreeBSD 15.2 sources are linked externally to <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
+<p class="muted page-note">{footer_note}</p>
 """
             title = Path(p).name + (f" (page {page})" if page > 1 else "")
-            out[page_rel] = render_page(page_root, title, "", body, f"{p} — port-specific source file in the Pico2BSD viewer.")
+            desc = (
+                f"{p} — mirrored unmodified FreeBSD 15.2 source file in the Pico2BSD viewer."
+                if is_mirror
+                else f"{p} — port-specific source file in the Pico2BSD viewer."
+            )
+            out[page_rel] = render_page(page_root, title, "", body, desc)
     return out
 
 
 def render_boot_page(
-    boot: dict, port_paths: set[str], port_file_lines: dict[str, int]
+    boot: dict, local_paths: set[str], local_file_lines: dict[str, int]
 ) -> tuple[str, dict]:
     root = ""
     stages = boot["stages"]
@@ -1665,12 +1736,16 @@ def render_boot_page(
         path = ref["path"]
         line = int(ref.get("line", 0))
         label = ref["label"]
-        if path in port_paths:
-            page = file_page_for_line(port_file_lines.get(path, 1), line)
+        if path in local_paths:
+            page = file_page_for_line(local_file_lines.get(path, 1), line)
             href = root_prefix(from_rel) + local_page_rel(path, page)
             if line:
                 href += f"#L{line}"
-            title = f"{path}:{line} (port source in this viewer)"
+            title = (
+                f"{path}:{line} (mirrored upstream source in this viewer)"
+                if path in UPSTREAM_MIRRORED
+                else f"{path}:{line} (port source in this viewer)"
+            )
             extra = ""
             cls = "trace-ref"
             external = False
@@ -1699,7 +1774,7 @@ def render_boot_page(
             for ref in refs:
                 ref_count += 1
                 ref_files.add(ref["path"])
-                if ref["path"] in port_paths or not ref["path"].startswith("sys/"):
+                if ref["path"] in local_paths or not ref["path"].startswith("sys/"):
                     clickable += 1
                 ref_html.append(render_ref(ref, "boot-sequence.html"))
             refs_block = ""
@@ -1748,7 +1823,7 @@ def render_boot_page(
 <header class="page-head trace-head">
   <div class="eyebrow">Path 01 · Captured boot trace · {esc(boot["arch"])} · console</div>
   <h1>Follow the boot sequence</h1>
-  <p class="page-lede">A real console boot of the final combined Pico2BSD image (FreeBSD {esc(boot["version"])} on core 0 + raw CYW43439 Ethernet bridge on core 1) in rp2350sim, presented like the console itself. Every line is collapsed by default; click a line to reveal its explanation and the port or upstream FreeBSD sources that produce it.</p>
+  <p class="page-lede">A real console boot of the final combined Pico2BSD image (FreeBSD {esc(boot["version"])} on core 0 + raw CYW43439 Ethernet bridge on core 1) in rp2350sim, presented like the console itself. Every line is collapsed by default; click a line to reveal its explanation and the port, mirrored upstream, or external upstream FreeBSD sources that produce it.</p>
   <div class="page-meta">
     <span class="pill">{line_count} console lines</span>
     <span class="pill">{ref_count} code references</span>
@@ -1763,7 +1838,7 @@ def render_boot_page(
     <div><span class="trace-meta-label">Kernel</span><code>{esc(boot["machine"])}</code></div>
     <div><span class="trace-meta-label">Image</span><code>{esc(boot["image"])}</code></div>
     <div><span class="trace-meta-label">Simulator / board</span><span>{esc(boot["firmware"])}</span></div>
-    <div><span class="trace-meta-label">Reference files</span><strong>{len(ref_files)}</strong> <span class="muted">(port refs open locally; upstream refs open externally)</span></div>
+    <div><span class="trace-meta-label">Reference files</span><strong>{len(ref_files)}</strong> <span class="muted">(port and mirrored refs open locally; other upstream refs open externally)</span></div>
     <div><span class="trace-meta-label">Raw console log</span><a class="link" href="assets/boot-trace-rp2350.log">Download captured log</a></div>
   </div>
   <details class="trace-command">
@@ -1779,7 +1854,7 @@ def render_boot_page(
 {chr(10).join(stage_html)}
 
 <footer class="trace-footnote">
-  <p><strong>How to read this:</strong> this is the real console output of the final image captured from the simulator run above. Only two serial-buffer artifacts (a duplicated prefix on line 1 and a NUL byte before line 29) and blank lines around the console prompt were normalized; no boot messages were added, removed or reordered. Port references open this viewer at the exact line; unmodified FreeBSD references open <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a> externally. The Web Demo runs the same firmware interactively.</p>
+  <p><strong>How to read this:</strong> this is the real console output of the final image captured from the simulator run above. Only two serial-buffer artifacts (a duplicated prefix on line 1 and a NUL byte before line 29) and blank lines around the console prompt were normalized; no boot messages were added, removed or reordered. Port and mirrored upstream references open this viewer at the exact line; other unmodified FreeBSD references open <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a> externally. The Web Demo runs the same firmware interactively.</p>
 </footer>
 </div>
 """
@@ -1813,7 +1888,7 @@ def main() -> int:
     boot = json.loads(TRACE_JSON.read_text(encoding="utf-8"))
     boot["lines"] = log_text.splitlines()
 
-    # Collect port files.
+    # Collect local source files (port code + mirrored upstream sources).
     paths = collect_files()
     files: list[dict] = []
     for p in paths:
@@ -1831,7 +1906,7 @@ def main() -> int:
             }
         )
     annotated_count = load_annotations(files)
-    port_paths = {f["path"] for f in files}
+    local_paths = {f["path"] for f in files}
 
     # Search index: [path, annotated, lines, bytes].
     search_index = {
@@ -1861,14 +1936,15 @@ def main() -> int:
     for rel, html_text in render_file_pages(files).items():
         write_text(DIST / rel, html_text)
 
-    port_file_lines = {f["path"]: f["lines"] for f in files}
-    boot_html, boot_stats = render_boot_page(boot, port_paths, port_file_lines)
+    local_file_lines = {f["path"]: f["lines"] for f in files}
+    boot_html, boot_stats = render_boot_page(boot, local_paths, local_file_lines)
     write_text(DIST / "boot-sequence.html", boot_html)
 
+    mirror_count = sum(1 for f in files if f["path"] in UPSTREAM_MIRRORED)
     print(
-        f"site: {len(files)} port files, {sum(f['lines'] for f in files)} lines, "
-        f"{annotated_count} annotated, {boot_stats['line_count']} boot lines, "
-        f"{boot_stats['ref_count']} refs"
+        f"site: {len(files) - mirror_count} port + {mirror_count} mirrored upstream files, "
+        f"{sum(f['lines'] for f in files)} lines, {annotated_count} annotated, "
+        f"{boot_stats['line_count']} boot lines, {boot_stats['ref_count']} refs"
     )
     return 0
 

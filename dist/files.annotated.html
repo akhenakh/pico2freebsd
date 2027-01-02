@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Source Files — Annotated · Pico2BSD (FreeBSD 15.2 on RP2350)</title>
-<meta name="description" content="Browse the port-specific and patched source files of Pico2BSD.">
+<meta name="description" content="Browse the port source files and mirrored FreeBSD 15.2 kernel sources of Pico2BSD.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <script>
 (function () {
@@ -58,20 +58,20 @@
 <header class="page-head">
   <div class="eyebrow">Path 02 · Annotated source reference</div>
   <h1>Source Files — Annotated</h1>
-  <p class="page-lede">44 annotated port files out of 134 total (44 with Qwen4-35B-A3B side-by-side annotations). Unmodified FreeBSD 15.2 files are linked to <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a> instead of being copied here.</p>
+  <p class="page-lede">48 annotated files out of 173 total (48 with Qwen4-35B-A3B side-by-side annotations). Mirrored files under <code>sys/</code> are unmodified FreeBSD 15.2 sources shown locally; other upstream files link to <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
 </header>
 
 <div class="filter-bar">
   <div class="filter-input">
     <span aria-hidden="true">⌕</span>
-    <input id="file-filter" type="search" placeholder="Fuzzy search port files: vfs, ethernet, sshd, console…" autocomplete="off" spellcheck="false" aria-label="Fuzzy search port source files">
+    <input id="file-filter" type="search" placeholder="Fuzzy search source files: vfs, ethernet, sshd, tcp_input…" autocomplete="off" spellcheck="false" aria-label="Fuzzy search local source files">
   </div>
   <label class="filter-check"><input id="annotated-only" type="checkbox" checked> Annotated only</label>
   <button class="btn" id="expand-all" type="button">Expand all</button>
   <button class="btn" id="collapse-all" type="button">Collapse all</button>
   <span class="muted" id="filter-count" aria-live="polite"></span>
 </div>
-<p class="muted page-note" id="file-search-note">Fuzzy search matches 44 port files by full path, basename or tokens (case-insensitive). Clear the box to browse directory groups; directory paths open their own listing page. <a href="files.html">Show all port files →</a></p>
+<p class="muted page-note" id="file-search-note">Fuzzy search matches 48 local files by full path, basename or tokens (case-insensitive). Clear the box to browse directory groups; directory paths open their own listing page. <a href="files.html">Show all source files →</a></p>
 
 <div class="fuzzy-results" id="fuzzy-results" hidden></div>
 
@@ -360,6 +360,44 @@
       </li>
     </ul>
   </details>
+  <details class="dir-group" data-dir="sys/kern">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/sys/kern/index.html" title="Open directory listing">sys/kern/</a>
+      <span class="dir-count">2 files</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="sys/kern/init_main.c" data-annotated="1">
+        <a class="file-name" href="file/sys/kern/init_main.c.html">init_main.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/kern/init_main.c.html#annotated">Annotated</a>
+        <span class="file-meta">927 lines · 25.3 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/kern/sched_ule.c" data-annotated="1">
+        <a class="file-name" href="file/sys/kern/sched_ule.c.html">sched_ule.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/kern/sched_ule.c.html#annotated">Annotated</a>
+        <span class="file-meta">3508 lines · 93.9 KiB</span>
+      </li>
+    </ul>
+  </details>
+  <details class="dir-group" data-dir="sys/vm">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/sys/vm/index.html" title="Open directory listing">sys/vm/</a>
+      <span class="dir-count">2 files</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="sys/vm/uma_core.c" data-annotated="1">
+        <a class="file-name" href="file/sys/vm/uma_core.c.html">uma_core.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/vm/uma_core.c.html#annotated">Annotated</a>
+        <span class="file-meta">6044 lines · 154.4 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/vm/vm_page.c" data-annotated="1">
+        <a class="file-name" href="file/sys/vm/vm_page.c.html">vm_page.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/vm/vm_page.c.html#annotated">Annotated</a>
+        <span class="file-meta">5974 lines · 156.3 KiB</span>
+      </li>
+    </ul>
+  </details>
 </div>
 <div class="empty-state" id="no-files-match" hidden>No files match the current filter.</div>
 </div>
@@ -375,7 +413,7 @@
   <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
     <div class="search-input-row">
       <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
-      <input id="search-input" type="search" placeholder="Jump to a port file…" autocomplete="off" spellcheck="false">
+      <input id="search-input" type="search" placeholder="Jump to a source file…" autocomplete="off" spellcheck="false">
       <kbd>Esc</kbd>
     </div>
     <div class="search-results" id="search-results"></div>

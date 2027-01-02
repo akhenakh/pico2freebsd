@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vm_domainset.c (page 2) · Pico2BSD (FreeBSD 15.2 on RP2350)</title>
+<meta name="description" content="sys/vm/vm_domainset.c — mirrored unmodified FreeBSD 15.2 source file in the Pico2BSD viewer.">
+<link rel="icon" href="../../../assets/favicon.svg" type="image/svg+xml">
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("theme");
+    if (saved !== "light" && saved !== "dark") {
+      saved = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) {
+    document.documentElement.setAttribute("data-theme", "dark");
+  }
+})();
+</script>
+<link rel="stylesheet" href="../../../assets/chroma.css">
+<link rel="stylesheet" href="../../../assets/chroma-light.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<link rel="stylesheet" href="../../../assets/pico2bsd.css">
+</head>
+<body data-root="../../../" data-search-src="../../../data/search.js">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="../../../index.html">
+      <span class="brand-mark">P</span>
+      <span class="brand-text">Pico2BSD <small>RP2350 · FreeBSD 15.2</small></span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a class="" href="../../../index.html">Home</a>
+      <a class="" href="../../../boot-sequence.html">Boot Sequence</a>
+      <a class="" href="../../../files.html">Source Files</a>
+      <a class="" href="../../../demo/index.html">Web Demo</a>
+      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream FreeBSD ↗</a>
+      <a class="" href="../../../help.html">Help</a>
+    </nav>
+    <div class="topbar-actions">
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>
+      </button>
+      <button class="search-trigger" id="search-open" type="button" aria-label="Search files">
+        <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+        <span class="search-label">Search files</span>
+        <kbd>/</kbd>
+      </button>
+    </div>
+  </div>
+</header>
+<main id="main">
+
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="../../../index.html">Home</a><span class="sep">/</span><a href="../../../files.html">Source Files</a><span class="sep">/</span><a href="../../../file/sys/index.html">sys</a><span class="sep">/</span><a href="../../../file/sys/vm/index.html">vm</a><span class="sep">/</span><span>vm_domainset.c</span>
+</nav>
+<header class="file-head">
+  <div>
+    <h1 class="file-title">vm_domainset.c</h1>
+    <div class="file-path"><code>sys/vm/vm_domainset.c</code></div>
+  </div>
+  <div class="file-stats">
+    <span class="badge port">Upstream FreeBSD</span>
+    
+    <span class="pill">C</span>
+    <span class="pill">410 lines</span>
+    <span class="pill">11.6 KiB</span>
+    
+     <span class="pill">page 2/2</span>
+  </div>
+</header>
+
+<div class="boot-callout">
+  <div class="eyebrow">Mirrored upstream FreeBSD 15.2 · unmodified</div>
+  <strong>Imported FreeBSD kernel source</strong>
+  <p>Copied unmodified from FreeBSD 15.2 into this repository at <code>sys/vm/vm_domainset.c</code> for local browsing. No upstream Qwen4-35B-A3B annotation sidecar exists for this file, so it is shown as plain source.</p>
+  <div style="margin-top:10px"><a class="link" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_domainset.c.html" target="_blank" rel="noopener">Open this file on freebsd-commented ↗</a></div>
+</div>
+
+
+
+<div class="code-panel code-panel-single" id="view-source" data-view="source">
+<nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 401–410 of 410</div>
+  <div class="pager-links"><a class="pager-btn" href="vm_domainset.c.html?view=source" rel="prev">← Prev</a><a class="pager-num" href="vm_domainset.c.html?view=source">1</a><span class="pager-num current" aria-current="page">2</span></div>
+</nav>
+<pre class="chroma code-block"><code><span class="sl" id="L401"><a class="line-link" href="#L401" aria-label="Link to line 401" title="Link to line 401">401</a><span class="w">	</span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L402"><a class="line-link" href="#L402" aria-label="Link to line 402" title="Link to line 402">402</a><span class="p">}</span></span><span class="sl" id="L403"><a class="line-link" href="#L403" aria-label="Link to line 403" title="Link to line 403">403</a></span><span class="sl" id="L404"><a class="line-link" href="#L404" aria-label="Link to line 404" title="Link to line 404">404</a><span class="kt">void</span></span><span class="sl" id="L405"><a class="line-link" href="#L405" aria-label="Link to line 405" title="Link to line 405">405</a><span class="nf">vm_domainset_iter_ignore</span><span class="p">(</span><span class="k">struct</span><span class="w"> </span><span class="nc">vm_domainset_iter</span><span class="w"> </span><span class="o">*</span><span class="n">di</span><span class="w"> </span><span class="n">__unused</span><span class="p">,</span></span><span class="sl" id="L406"><a class="line-link" href="#L406" aria-label="Link to line 406" title="Link to line 406">406</a><span class="w">    </span><span class="kt">int</span><span class="w"> </span><span class="n">domain</span><span class="w"> </span><span class="n">__unused</span><span class="p">)</span></span><span class="sl" id="L407"><a class="line-link" href="#L407" aria-label="Link to line 407" title="Link to line 407">407</a><span class="p">{</span></span><span class="sl" id="L408"><a class="line-link" href="#L408" aria-label="Link to line 408" title="Link to line 408">408</a><span class="p">}</span></span><span class="sl" id="L409"><a class="line-link" href="#L409" aria-label="Link to line 409" title="Link to line 409">409</a></span><span class="sl" id="L410"><a class="line-link" href="#L410" aria-label="Link to line 410" title="Link to line 410">410</a><span class="cp">#</span><span class="cp">endif </span><span class="cm">/* NUMA */</span></span></code></pre>
+<nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 401–410 of 410</div>
+  <div class="pager-links"><a class="pager-btn" href="vm_domainset.c.html?view=source" rel="prev">← Prev</a><a class="pager-num" href="vm_domainset.c.html?view=source">1</a><span class="pager-num current" aria-current="page">2</span></div>
+</nav>
+</div>
+<p class="muted page-note">Unmodified upstream FreeBSD 15.2 source mirrored in this repository · full upstream tree at <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
+
+</main>
+<footer class="footer">
+  <div class="footer-inner">
+    <span>Pico2BSD · FreeBSD 15.2 RP2350 port source viewer · port-specific and patched code only · unmodified upstream FreeBSD is on <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a></span>
+    <span>Generated by <code>scripts/build_site.py</code></span>
+  </div>
+</footer>
+<div class="search-overlay" id="search-overlay" hidden>
+  <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
+    <div class="search-input-row">
+      <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+      <input id="search-input" type="search" placeholder="Jump to a source file…" autocomplete="off" spellcheck="false">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="search-results" id="search-results"></div>
+    <div class="search-hint">Use <kbd>↑</kbd> <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open. Files are matched by path.</div>
+  </div>
+</div>
+<script src="../../../assets/app.js" defer></script>
+</body>
+</html>

@@ -5,7 +5,9 @@ FreeBSD 15.2-RELEASE kernel sources
   Copyright (c) 1992-2025 The FreeBSD Project and contributors.
   SPDX-License-Identifier: BSD-2-Clause / BSD-3-Clause per file.
   Compiled from an external FreeBSD 15.2 source tree with the small port
-  patches in freebsd/patches/.
+  patches in freebsd/patches/. The subset mirrored under sys/ is unmodified
+  upstream source copied for the local source viewer and annotations; it is
+  not compiled by this repository's build.
 
 Raspberry Pi Pico SDK 2.x (runtime, TinyUSB, PIO/DMA/GPIO helpers)
   Copyright (c) 2020-2025 Raspberry Pi (Trading) Ltd.

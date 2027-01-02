@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>uma_core.c (page 16) · Pico2BSD (FreeBSD 15.2 on RP2350)</title>
+<meta name="description" content="sys/vm/uma_core.c — mirrored unmodified FreeBSD 15.2 source file in the Pico2BSD viewer.">
+<link rel="icon" href="../../../assets/favicon.svg" type="image/svg+xml">
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("theme");
+    if (saved !== "light" && saved !== "dark") {
+      saved = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) {
+    document.documentElement.setAttribute("data-theme", "dark");
+  }
+})();
+</script>
+<link rel="stylesheet" href="../../../assets/chroma.css">
+<link rel="stylesheet" href="../../../assets/chroma-light.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<link rel="stylesheet" href="../../../assets/pico2bsd.css">
+</head>
+<body data-root="../../../" data-search-src="../../../data/search.js">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="../../../index.html">
+      <span class="brand-mark">P</span>
+      <span class="brand-text">Pico2BSD <small>RP2350 · FreeBSD 15.2</small></span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a class="" href="../../../index.html">Home</a>
+      <a class="" href="../../../boot-sequence.html">Boot Sequence</a>
+      <a class="" href="../../../files.html">Source Files</a>
+      <a class="" href="../../../demo/index.html">Web Demo</a>
+      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream FreeBSD ↗</a>
+      <a class="" href="../../../help.html">Help</a>
+    </nav>
+    <div class="topbar-actions">
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>
+      </button>
+      <button class="search-trigger" id="search-open" type="button" aria-label="Search files">
+        <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+        <span class="search-label">Search files</span>
+        <kbd>/</kbd>
+      </button>
+    </div>
+  </div>
+</header>
+<main id="main">
+
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="../../../index.html">Home</a><span class="sep">/</span><a href="../../../files.html">Source Files</a><span class="sep">/</span><a href="../../../file/sys/index.html">sys</a><span class="sep">/</span><a href="../../../file/sys/vm/index.html">vm</a><span class="sep">/</span><span>uma_core.c</span>
+</nav>
+<header class="file-head">
+  <div>
+    <h1 class="file-title">uma_core.c</h1>
+    <div class="file-path"><code>sys/vm/uma_core.c</code></div>
+  </div>
+  <div class="file-stats">
+    <span class="badge port">Upstream FreeBSD</span>
+     <span class="badge annotated">Annotated</span>
+    <span class="pill">C</span>
+    <span class="pill">6,044 lines</span>
+    <span class="pill">154.4 KiB</span>
+     <span class="pill">Qwen4-35B-A3B</span>
+     <span class="pill">page 16/16</span>
+  </div>
+</header>
+
+<div class="boot-callout">
+  <div class="eyebrow">Mirrored upstream FreeBSD 15.2 · unmodified</div>
+  <strong>Imported FreeBSD kernel source</strong>
+  <p>Copied unmodified from FreeBSD 15.2 into this repository at <code>sys/vm/uma_core.c</code> for local browsing. The side-by-side annotations are the existing upstream Qwen4 sidecar mirrored at <code>annotations/sys/vm/uma_core.c.annotated.Qwen4-35B-A3B</code>.</p>
+  <div style="margin-top:10px"><a class="link" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/uma_core.c.html" target="_blank" rel="noopener">Open this file on freebsd-commented ↗</a></div>
+</div>
+
+
+<div class="tabs" role="tablist" aria-label="File views">
+  <button class="tab active" type="button" data-tab="annotated" role="tab" aria-selected="true">Side by side</button>
+  <button class="tab" type="button" data-tab="source" role="tab" aria-selected="false">Source</button>
+  <button class="tab" type="button" data-tab="commented" role="tab" aria-selected="false">Commented code</button>
+</div>
+<div class="code-panel" id="view-annotated" data-view="annotated" role="tabpanel">
+  <div class="annotation-note">
+    <span><strong>AI-assisted annotations</strong> — generated with the local <code>Qwen4-35B-A3B</code> model through the <code>freebsd-src-comment</code> annotator, aligned to the original source by line diff. Switch tabs for plain source or the full commented copy.</span>
+    <a class="btn btn-small" href="#source">Plain source view</a>
+  </div>
+  <nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 6,001–6,044 of 6,044</div>
+  <div class="pager-links"><a class="pager-btn" href="uma_core.c.p15.html?view=annotated" rel="prev">← Prev</a><a class="pager-num" href="uma_core.c.html?view=annotated">1</a><span class="pager-gap" aria-hidden="true">…</span><a class="pager-num" href="uma_core.c.p14.html?view=annotated">14</a><a class="pager-num" href="uma_core.c.p15.html?view=annotated">15</a><span class="pager-num current" aria-current="page">16</span></div>
+</nav>
+  <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
+      <div class="diff-row" id="S6001">
+        <a class="diff-ln" href="#S6001" aria-label="Link to line 6001" title="Link to line 6001">6001</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">					</span><span class="n">cur_keg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">kz</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6002">
+        <a class="diff-ln" href="#S6002" aria-label="Link to line 6002" title="Link to line 6002">6002</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">				</span><span class="p">}</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6003">
+        <a class="diff-ln" href="#S6003" aria-label="Link to line 6003" title="Link to line 6003">6003</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">			</span><span class="p">}</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6004">
+        <a class="diff-ln" href="#S6004" aria-label="Link to line 6004" title="Link to line 6004">6004</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="p">}</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6005">
+        <a class="diff-ln" href="#S6005" aria-label="Link to line 6005" title="Link to line 6005">6005</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">cur_zone</span><span class="w"> </span><span class="o">=</span><span class="o">=</span><span class="w"> </span><span class="nb">NULL</span><span class="p">)</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6006">
+        <a class="diff-ln" href="#S6006" aria-label="Link to line 6006" title="Link to line 6006">6006</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">			</span><span class="k">break</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6007">
+        <a class="diff-ln" href="#S6007" aria-label="Link to line 6007" title="Link to line 6007">6007</a>
+        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6008">
+        <a class="diff-ln" href="#S6008" aria-label="Link to line 6008" title="Link to line 6008">6008</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="n">size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">get_uma_stats</span><span class="p">(</span><span class="n">cur_keg</span><span class="p">,</span><span class="w"> </span><span class="n">cur_zone</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">used</span><span class="p">,</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6009">
+        <a class="diff-ln" href="#S6009" aria-label="Link to line 6009" title="Link to line 6009">6009</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		    </span><span class="o">&amp;</span><span class="n">sleeps</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">cachefree</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">xdomain</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6010">
+        <a class="diff-ln" href="#S6010" aria-label="Link to line 6010" title="Link to line 6010">6010</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="n">db_printf</span><span class="p">(</span><span class="n">fmt_entry</span><span class="p">,</span><span class="w"> </span><span class="n">cur_zone</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_name</span><span class="p">,</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6011">
+        <a class="diff-ln" href="#S6011" aria-label="Link to line 6011" title="Link to line 6011">6011</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		    </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">cur_keg</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uk_size</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">intmax_t</span><span class="p">)</span><span class="n">used</span><span class="p">,</span><span class="w"> </span><span class="n">cachefree</span><span class="p">,</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6012">
+        <a class="diff-ln" href="#S6012" aria-label="Link to line 6012" title="Link to line 6012">6012</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		    </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">sleeps</span><span class="p">,</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6013">
+        <a class="diff-ln" href="#S6013" aria-label="Link to line 6013" title="Link to line 6013">6013</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		    </span><span class="p">(</span><span class="kt">unsigned</span><span class="p">)</span><span class="n">cur_zone</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_bucket_size</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">intmax_t</span><span class="p">)</span><span class="n">size</span><span class="p">,</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6014">
+        <a class="diff-ln" href="#S6014" aria-label="Link to line 6014" title="Link to line 6014">6014</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		    </span><span class="n">xdomain</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6015">
+        <a class="diff-ln" href="#S6015" aria-label="Link to line 6015" title="Link to line 6015">6015</a>
+        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6016">
+        <a class="diff-ln" href="#S6016" aria-label="Link to line 6016" title="Link to line 6016">6016</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">db_pager_quit</span><span class="p">)</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6017">
+        <a class="diff-ln" href="#S6017" aria-label="Link to line 6017" title="Link to line 6017">6017</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">			</span><span class="k">return</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6018">
+        <a class="diff-ln" href="#S6018" aria-label="Link to line 6018" title="Link to line 6018">6018</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="n">last_zone</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">cur_zone</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6019">
+        <a class="diff-ln" href="#S6019" aria-label="Link to line 6019" title="Link to line 6019">6019</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="n">last_size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">cur_size</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6020">
+        <a class="diff-ln" href="#S6020" aria-label="Link to line 6020" title="Link to line 6020">6020</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="p">}</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6021">
+        <a class="diff-ln" href="#S6021" aria-label="Link to line 6021" title="Link to line 6021">6021</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="p">}</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6022">
+        <a class="diff-ln" href="#S6022" aria-label="Link to line 6022" title="Link to line 6022">6022</a>
+        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row has-annotation" id="S6023">
+        <a class="diff-ln" href="#S6023" aria-label="Link to line 6023" title="Link to line 6023">6023</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="n">DB_SHOW_COMMAND_FLAGS</span><span class="p">(</span><span class="n">umacache</span><span class="p">,</span><span class="w"> </span><span class="n">db_show_umacache</span><span class="p">,</span><span class="w"> </span><span class="n">DB_CMD_MEMSAFE</span><span class="p">)</span></code></pre></div>
+        <div class="diff-ann"><p>show umacache: print one line per cache-only zone, listing size, used items, cached<br>
+items, total requests and the current bucket size. Cache zones have no keg, so the<br>
+free count is the sum of the per-domain cached item counts.</p></div>
+      </div>
+      <div class="diff-row" id="S6024">
+        <a class="diff-ln" href="#S6024" aria-label="Link to line 6024" title="Link to line 6024">6024</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="p">{</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6025">
+        <a class="diff-ln" href="#S6025" aria-label="Link to line 6025" title="Link to line 6025">6025</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="n">uma_zone_t</span><span class="w"> </span><span class="n">z</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6026">
+        <a class="diff-ln" href="#S6026" aria-label="Link to line 6026" title="Link to line 6026">6026</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="n">frees</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6027">
+        <a class="diff-ln" href="#S6027" aria-label="Link to line 6027" title="Link to line 6027">6027</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="kt">long</span><span class="w"> </span><span class="n">cachefree</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6028">
+        <a class="diff-ln" href="#S6028" aria-label="Link to line 6028" title="Link to line 6028">6028</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="kt">int</span><span class="w"> </span><span class="n">i</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6029">
+        <a class="diff-ln" href="#S6029" aria-label="Link to line 6029" title="Link to line 6029">6029</a>
+        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6030">
+        <a class="diff-ln" href="#S6030" aria-label="Link to line 6030" title="Link to line 6030">6030</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="n">db_printf</span><span class="p">(</span><span class="s">&quot;</span><span class="s">%18s %8s %8s %8s %12s %8s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Zone</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Size</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Used</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Free</span><span class="s">&quot;</span><span class="p">,</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6031">
+        <a class="diff-ln" href="#S6031" aria-label="Link to line 6031" title="Link to line 6031">6031</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	    </span><span class="s">&quot;</span><span class="s">Requests</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Bucket</span><span class="s">&quot;</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6032">
+        <a class="diff-ln" href="#S6032" aria-label="Link to line 6032" title="Link to line 6032">6032</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="n">LIST_FOREACH</span><span class="p">(</span><span class="n">z</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">uma_cachezones</span><span class="p">,</span><span class="w"> </span><span class="n">uz_link</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6033">
+        <a class="diff-ln" href="#S6033" aria-label="Link to line 6033" title="Link to line 6033">6033</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="n">uma_zone_sumstat</span><span class="p">(</span><span class="n">z</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">cachefree</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">frees</span><span class="p">,</span><span class="w"> </span><span class="nb">NULL</span><span class="p">,</span><span class="w"> </span><span class="nb">NULL</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6034">
+        <a class="diff-ln" href="#S6034" aria-label="Link to line 6034" title="Link to line 6034">6034</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">vm_ndomains</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="o">+</span><span class="o">+</span><span class="p">)</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6035">
+        <a class="diff-ln" href="#S6035" aria-label="Link to line 6035" title="Link to line 6035">6035</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">			</span><span class="n">cachefree</span><span class="w"> </span><span class="o">+</span><span class="o">=</span><span class="w"> </span><span class="n">ZDOM_GET</span><span class="p">(</span><span class="n">z</span><span class="p">,</span><span class="w"> </span><span class="n">i</span><span class="p">)</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uzd_nitems</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6036">
+        <a class="diff-ln" href="#S6036" aria-label="Link to line 6036" title="Link to line 6036">6036</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="n">db_printf</span><span class="p">(</span><span class="s">&quot;</span><span class="s">%18s %8ju %8jd %8ld %12ju %8u</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6037">
+        <a class="diff-ln" href="#S6037" aria-label="Link to line 6037" title="Link to line 6037">6037</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		    </span><span class="n">z</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_name</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">z</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_size</span><span class="p">,</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6038">
+        <a class="diff-ln" href="#S6038" aria-label="Link to line 6038" title="Link to line 6038">6038</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		    </span><span class="p">(</span><span class="kt">intmax_t</span><span class="p">)</span><span class="p">(</span><span class="n">allocs</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">frees</span><span class="p">)</span><span class="p">,</span><span class="w"> </span><span class="n">cachefree</span><span class="p">,</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6039">
+        <a class="diff-ln" href="#S6039" aria-label="Link to line 6039" title="Link to line 6039">6039</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		    </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="n">z</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_bucket_size</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6040">
+        <a class="diff-ln" href="#S6040" aria-label="Link to line 6040" title="Link to line 6040">6040</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">		</span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">db_pager_quit</span><span class="p">)</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6041">
+        <a class="diff-ln" href="#S6041" aria-label="Link to line 6041" title="Link to line 6041">6041</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">			</span><span class="k">return</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6042">
+        <a class="diff-ln" href="#S6042" aria-label="Link to line 6042" title="Link to line 6042">6042</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="p">}</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6043">
+        <a class="diff-ln" href="#S6043" aria-label="Link to line 6043" title="Link to line 6043">6043</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="p">}</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S6044">
+        <a class="diff-ln" href="#S6044" aria-label="Link to line 6044" title="Link to line 6044">6044</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif	</span><span class="cm">/* DDB */</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+  </div>
+  <nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 6,001–6,044 of 6,044</div>
+  <div class="pager-links"><a class="pager-btn" href="uma_core.c.p15.html?view=annotated" rel="prev">← Prev</a><a class="pager-num" href="uma_core.c.html?view=annotated">1</a><span class="pager-gap" aria-hidden="true">…</span><a class="pager-num" href="uma_core.c.p14.html?view=annotated">14</a><a class="pager-num" href="uma_core.c.p15.html?view=annotated">15</a><span class="pager-num current" aria-current="page">16</span></div>
+</nav>
+</div>
+<div class="code-panel" id="view-source" data-view="source" role="tabpanel" hidden>
+  <nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 6,001–6,044 of 6,044</div>
+  <div class="pager-links"><a class="pager-btn" href="uma_core.c.p15.html?view=source" rel="prev">← Prev</a><a class="pager-num" href="uma_core.c.html?view=source">1</a><span class="pager-gap" aria-hidden="true">…</span><a class="pager-num" href="uma_core.c.p14.html?view=source">14</a><a class="pager-num" href="uma_core.c.p15.html?view=source">15</a><span class="pager-num current" aria-current="page">16</span></div>
+</nav>
+  <pre class="chroma code-block"><code><span class="sl" id="L6001"><a class="line-link" href="#L6001" aria-label="Link to line 6001" title="Link to line 6001">6001</a><span class="w">					</span><span class="n">cur_keg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">kz</span><span class="p">;</span></span><span class="sl" id="L6002"><a class="line-link" href="#L6002" aria-label="Link to line 6002" title="Link to line 6002">6002</a><span class="w">				</span><span class="p">}</span></span><span class="sl" id="L6003"><a class="line-link" href="#L6003" aria-label="Link to line 6003" title="Link to line 6003">6003</a><span class="w">			</span><span class="p">}</span></span><span class="sl" id="L6004"><a class="line-link" href="#L6004" aria-label="Link to line 6004" title="Link to line 6004">6004</a><span class="w">		</span><span class="p">}</span></span><span class="sl" id="L6005"><a class="line-link" href="#L6005" aria-label="Link to line 6005" title="Link to line 6005">6005</a><span class="w">		</span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">cur_zone</span><span class="w"> </span><span class="o">=</span><span class="o">=</span><span class="w"> </span><span class="nb">NULL</span><span class="p">)</span></span><span class="sl" id="L6006"><a class="line-link" href="#L6006" aria-label="Link to line 6006" title="Link to line 6006">6006</a><span class="w">			</span><span class="k">break</span><span class="p">;</span></span><span class="sl" id="L6007"><a class="line-link" href="#L6007" aria-label="Link to line 6007" title="Link to line 6007">6007</a></span><span class="sl" id="L6008"><a class="line-link" href="#L6008" aria-label="Link to line 6008" title="Link to line 6008">6008</a><span class="w">		</span><span class="n">size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">get_uma_stats</span><span class="p">(</span><span class="n">cur_keg</span><span class="p">,</span><span class="w"> </span><span class="n">cur_zone</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">used</span><span class="p">,</span></span><span class="sl" id="L6009"><a class="line-link" href="#L6009" aria-label="Link to line 6009" title="Link to line 6009">6009</a><span class="w">		    </span><span class="o">&amp;</span><span class="n">sleeps</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">cachefree</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">xdomain</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L6010"><a class="line-link" href="#L6010" aria-label="Link to line 6010" title="Link to line 6010">6010</a><span class="w">		</span><span class="n">db_printf</span><span class="p">(</span><span class="n">fmt_entry</span><span class="p">,</span><span class="w"> </span><span class="n">cur_zone</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_name</span><span class="p">,</span></span><span class="sl" id="L6011"><a class="line-link" href="#L6011" aria-label="Link to line 6011" title="Link to line 6011">6011</a><span class="w">		    </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">cur_keg</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uk_size</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">intmax_t</span><span class="p">)</span><span class="n">used</span><span class="p">,</span><span class="w"> </span><span class="n">cachefree</span><span class="p">,</span></span><span class="sl" id="L6012"><a class="line-link" href="#L6012" aria-label="Link to line 6012" title="Link to line 6012">6012</a><span class="w">		    </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">sleeps</span><span class="p">,</span></span><span class="sl" id="L6013"><a class="line-link" href="#L6013" aria-label="Link to line 6013" title="Link to line 6013">6013</a><span class="w">		    </span><span class="p">(</span><span class="kt">unsigned</span><span class="p">)</span><span class="n">cur_zone</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_bucket_size</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">intmax_t</span><span class="p">)</span><span class="n">size</span><span class="p">,</span></span><span class="sl" id="L6014"><a class="line-link" href="#L6014" aria-label="Link to line 6014" title="Link to line 6014">6014</a><span class="w">		    </span><span class="n">xdomain</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L6015"><a class="line-link" href="#L6015" aria-label="Link to line 6015" title="Link to line 6015">6015</a></span><span class="sl" id="L6016"><a class="line-link" href="#L6016" aria-label="Link to line 6016" title="Link to line 6016">6016</a><span class="w">		</span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">db_pager_quit</span><span class="p">)</span></span><span class="sl" id="L6017"><a class="line-link" href="#L6017" aria-label="Link to line 6017" title="Link to line 6017">6017</a><span class="w">			</span><span class="k">return</span><span class="p">;</span></span><span class="sl" id="L6018"><a class="line-link" href="#L6018" aria-label="Link to line 6018" title="Link to line 6018">6018</a><span class="w">		</span><span class="n">last_zone</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">cur_zone</span><span class="p">;</span></span><span class="sl" id="L6019"><a class="line-link" href="#L6019" aria-label="Link to line 6019" title="Link to line 6019">6019</a><span class="w">		</span><span class="n">last_size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">cur_size</span><span class="p">;</span></span><span class="sl" id="L6020"><a class="line-link" href="#L6020" aria-label="Link to line 6020" title="Link to line 6020">6020</a><span class="w">	</span><span class="p">}</span></span><span class="sl" id="L6021"><a class="line-link" href="#L6021" aria-label="Link to line 6021" title="Link to line 6021">6021</a><span class="p">}</span></span><span class="sl" id="L6022"><a class="line-link" href="#L6022" aria-label="Link to line 6022" title="Link to line 6022">6022</a></span><span class="sl" id="L6023"><a class="line-link" href="#L6023" aria-label="Link to line 6023" title="Link to line 6023">6023</a><span class="n">DB_SHOW_COMMAND_FLAGS</span><span class="p">(</span><span class="n">umacache</span><span class="p">,</span><span class="w"> </span><span class="n">db_show_umacache</span><span class="p">,</span><span class="w"> </span><span class="n">DB_CMD_MEMSAFE</span><span class="p">)</span></span><span class="sl" id="L6024"><a class="line-link" href="#L6024" aria-label="Link to line 6024" title="Link to line 6024">6024</a><span class="p">{</span></span><span class="sl" id="L6025"><a class="line-link" href="#L6025" aria-label="Link to line 6025" title="Link to line 6025">6025</a><span class="w">	</span><span class="n">uma_zone_t</span><span class="w"> </span><span class="n">z</span><span class="p">;</span></span><span class="sl" id="L6026"><a class="line-link" href="#L6026" aria-label="Link to line 6026" title="Link to line 6026">6026</a><span class="w">	</span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="n">frees</span><span class="p">;</span></span><span class="sl" id="L6027"><a class="line-link" href="#L6027" aria-label="Link to line 6027" title="Link to line 6027">6027</a><span class="w">	</span><span class="kt">long</span><span class="w"> </span><span class="n">cachefree</span><span class="p">;</span></span><span class="sl" id="L6028"><a class="line-link" href="#L6028" aria-label="Link to line 6028" title="Link to line 6028">6028</a><span class="w">	</span><span class="kt">int</span><span class="w"> </span><span class="n">i</span><span class="p">;</span></span><span class="sl" id="L6029"><a class="line-link" href="#L6029" aria-label="Link to line 6029" title="Link to line 6029">6029</a></span><span class="sl" id="L6030"><a class="line-link" href="#L6030" aria-label="Link to line 6030" title="Link to line 6030">6030</a><span class="w">	</span><span class="n">db_printf</span><span class="p">(</span><span class="s">&quot;</span><span class="s">%18s %8s %8s %8s %12s %8s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Zone</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Size</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Used</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Free</span><span class="s">&quot;</span><span class="p">,</span></span><span class="sl" id="L6031"><a class="line-link" href="#L6031" aria-label="Link to line 6031" title="Link to line 6031">6031</a><span class="w">	    </span><span class="s">&quot;</span><span class="s">Requests</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Bucket</span><span class="s">&quot;</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L6032"><a class="line-link" href="#L6032" aria-label="Link to line 6032" title="Link to line 6032">6032</a><span class="w">	</span><span class="n">LIST_FOREACH</span><span class="p">(</span><span class="n">z</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">uma_cachezones</span><span class="p">,</span><span class="w"> </span><span class="n">uz_link</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></span><span class="sl" id="L6033"><a class="line-link" href="#L6033" aria-label="Link to line 6033" title="Link to line 6033">6033</a><span class="w">		</span><span class="n">uma_zone_sumstat</span><span class="p">(</span><span class="n">z</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">cachefree</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">frees</span><span class="p">,</span><span class="w"> </span><span class="nb">NULL</span><span class="p">,</span><span class="w"> </span><span class="nb">NULL</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L6034"><a class="line-link" href="#L6034" aria-label="Link to line 6034" title="Link to line 6034">6034</a><span class="w">		</span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">vm_ndomains</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="o">+</span><span class="o">+</span><span class="p">)</span></span><span class="sl" id="L6035"><a class="line-link" href="#L6035" aria-label="Link to line 6035" title="Link to line 6035">6035</a><span class="w">			</span><span class="n">cachefree</span><span class="w"> </span><span class="o">+</span><span class="o">=</span><span class="w"> </span><span class="n">ZDOM_GET</span><span class="p">(</span><span class="n">z</span><span class="p">,</span><span class="w"> </span><span class="n">i</span><span class="p">)</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uzd_nitems</span><span class="p">;</span></span><span class="sl" id="L6036"><a class="line-link" href="#L6036" aria-label="Link to line 6036" title="Link to line 6036">6036</a><span class="w">		</span><span class="n">db_printf</span><span class="p">(</span><span class="s">&quot;</span><span class="s">%18s %8ju %8jd %8ld %12ju %8u</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span></span><span class="sl" id="L6037"><a class="line-link" href="#L6037" aria-label="Link to line 6037" title="Link to line 6037">6037</a><span class="w">		    </span><span class="n">z</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_name</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">z</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_size</span><span class="p">,</span></span><span class="sl" id="L6038"><a class="line-link" href="#L6038" aria-label="Link to line 6038" title="Link to line 6038">6038</a><span class="w">		    </span><span class="p">(</span><span class="kt">intmax_t</span><span class="p">)</span><span class="p">(</span><span class="n">allocs</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">frees</span><span class="p">)</span><span class="p">,</span><span class="w"> </span><span class="n">cachefree</span><span class="p">,</span></span><span class="sl" id="L6039"><a class="line-link" href="#L6039" aria-label="Link to line 6039" title="Link to line 6039">6039</a><span class="w">		    </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="n">z</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_bucket_size</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L6040"><a class="line-link" href="#L6040" aria-label="Link to line 6040" title="Link to line 6040">6040</a><span class="w">		</span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">db_pager_quit</span><span class="p">)</span></span><span class="sl" id="L6041"><a class="line-link" href="#L6041" aria-label="Link to line 6041" title="Link to line 6041">6041</a><span class="w">			</span><span class="k">return</span><span class="p">;</span></span><span class="sl" id="L6042"><a class="line-link" href="#L6042" aria-label="Link to line 6042" title="Link to line 6042">6042</a><span class="w">	</span><span class="p">}</span></span><span class="sl" id="L6043"><a class="line-link" href="#L6043" aria-label="Link to line 6043" title="Link to line 6043">6043</a><span class="p">}</span></span><span class="sl" id="L6044"><a class="line-link" href="#L6044" aria-label="Link to line 6044" title="Link to line 6044">6044</a><span class="cp">#</span><span class="cp">endif	</span><span class="cm">/* DDB */</span></span></code></pre>
+  <nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 6,001–6,044 of 6,044</div>
+  <div class="pager-links"><a class="pager-btn" href="uma_core.c.p15.html?view=source" rel="prev">← Prev</a><a class="pager-num" href="uma_core.c.html?view=source">1</a><span class="pager-gap" aria-hidden="true">…</span><a class="pager-num" href="uma_core.c.p14.html?view=source">14</a><a class="pager-num" href="uma_core.c.p15.html?view=source">15</a><span class="pager-num current" aria-current="page">16</span></div>
+</nav>
+</div>
+<div class="code-panel" id="view-commented" data-view="commented" role="tabpanel" hidden>
+  <div class="annotation-note">
+    <span><strong>Commented code</strong> — the full annotated copy with comments inserted. Original code is preserved.</span>
+    <button class="btn btn-small js-show-source" type="button">Plain source view</button>
+  </div>
+  <nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 6,001–6,044 of 6,044</div>
+  <div class="pager-links"><a class="pager-btn" href="uma_core.c.p15.html?view=commented" rel="prev">← Prev</a><a class="pager-num" href="uma_core.c.html?view=commented">1</a><span class="pager-gap" aria-hidden="true">…</span><a class="pager-num" href="uma_core.c.p14.html?view=commented">14</a><a class="pager-num" href="uma_core.c.p15.html?view=commented">15</a><span class="pager-num current" aria-current="page">16</span></div>
+</nav>
+  <pre class="chroma code-block"><code><span class="sl" id="A7976"><a class="line-link" href="#A7976" aria-label="Link to line 7976" title="Link to line 7976">7976</a><span class="w">					</span><span class="n">cur_keg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">kz</span><span class="p">;</span></span><span class="sl" id="A7977"><a class="line-link" href="#A7977" aria-label="Link to line 7977" title="Link to line 7977">7977</a><span class="w">				</span><span class="p">}</span></span><span class="sl" id="A7978"><a class="line-link" href="#A7978" aria-label="Link to line 7978" title="Link to line 7978">7978</a><span class="w">			</span><span class="p">}</span></span><span class="sl" id="A7979"><a class="line-link" href="#A7979" aria-label="Link to line 7979" title="Link to line 7979">7979</a><span class="w">		</span><span class="p">}</span></span><span class="sl" id="A7980"><a class="line-link" href="#A7980" aria-label="Link to line 7980" title="Link to line 7980">7980</a><span class="w">		</span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">cur_zone</span><span class="w"> </span><span class="o">=</span><span class="o">=</span><span class="w"> </span><span class="nb">NULL</span><span class="p">)</span></span><span class="sl" id="A7981"><a class="line-link" href="#A7981" aria-label="Link to line 7981" title="Link to line 7981">7981</a><span class="w">			</span><span class="k">break</span><span class="p">;</span></span><span class="sl" id="A7982"><a class="line-link" href="#A7982" aria-label="Link to line 7982" title="Link to line 7982">7982</a></span><span class="sl" id="A7983"><a class="line-link" href="#A7983" aria-label="Link to line 7983" title="Link to line 7983">7983</a><span class="w">		</span><span class="n">size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">get_uma_stats</span><span class="p">(</span><span class="n">cur_keg</span><span class="p">,</span><span class="w"> </span><span class="n">cur_zone</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">used</span><span class="p">,</span></span><span class="sl" id="A7984"><a class="line-link" href="#A7984" aria-label="Link to line 7984" title="Link to line 7984">7984</a><span class="w">		    </span><span class="o">&amp;</span><span class="n">sleeps</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">cachefree</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">xdomain</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="A7985"><a class="line-link" href="#A7985" aria-label="Link to line 7985" title="Link to line 7985">7985</a><span class="w">		</span><span class="n">db_printf</span><span class="p">(</span><span class="n">fmt_entry</span><span class="p">,</span><span class="w"> </span><span class="n">cur_zone</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_name</span><span class="p">,</span></span><span class="sl" id="A7986"><a class="line-link" href="#A7986" aria-label="Link to line 7986" title="Link to line 7986">7986</a><span class="w">		    </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">cur_keg</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uk_size</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">intmax_t</span><span class="p">)</span><span class="n">used</span><span class="p">,</span><span class="w"> </span><span class="n">cachefree</span><span class="p">,</span></span><span class="sl" id="A7987"><a class="line-link" href="#A7987" aria-label="Link to line 7987" title="Link to line 7987">7987</a><span class="w">		    </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">sleeps</span><span class="p">,</span></span><span class="sl" id="A7988"><a class="line-link" href="#A7988" aria-label="Link to line 7988" title="Link to line 7988">7988</a><span class="w">		    </span><span class="p">(</span><span class="kt">unsigned</span><span class="p">)</span><span class="n">cur_zone</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_bucket_size</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">intmax_t</span><span class="p">)</span><span class="n">size</span><span class="p">,</span></span><span class="sl" id="A7989"><a class="line-link" href="#A7989" aria-label="Link to line 7989" title="Link to line 7989">7989</a><span class="w">		    </span><span class="n">xdomain</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="A7990"><a class="line-link" href="#A7990" aria-label="Link to line 7990" title="Link to line 7990">7990</a></span><span class="sl" id="A7991"><a class="line-link" href="#A7991" aria-label="Link to line 7991" title="Link to line 7991">7991</a><span class="w">		</span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">db_pager_quit</span><span class="p">)</span></span><span class="sl" id="A7992"><a class="line-link" href="#A7992" aria-label="Link to line 7992" title="Link to line 7992">7992</a><span class="w">			</span><span class="k">return</span><span class="p">;</span></span><span class="sl" id="A7993"><a class="line-link" href="#A7993" aria-label="Link to line 7993" title="Link to line 7993">7993</a><span class="w">		</span><span class="n">last_zone</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">cur_zone</span><span class="p">;</span></span><span class="sl" id="A7994"><a class="line-link" href="#A7994" aria-label="Link to line 7994" title="Link to line 7994">7994</a><span class="w">		</span><span class="n">last_size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">cur_size</span><span class="p">;</span></span><span class="sl" id="A7995"><a class="line-link" href="#A7995" aria-label="Link to line 7995" title="Link to line 7995">7995</a><span class="w">	</span><span class="p">}</span></span><span class="sl" id="A7996"><a class="line-link" href="#A7996" aria-label="Link to line 7996" title="Link to line 7996">7996</a><span class="p">}</span></span><span class="sl" id="A7997"><a class="line-link" href="#A7997" aria-label="Link to line 7997" title="Link to line 7997">7997</a></span><span class="sl" id="A7998"><a class="line-link" href="#A7998" aria-label="Link to line 7998" title="Link to line 7998">7998</a><span class="cm">/*</span></span><span class="sl" id="A7999"><a class="line-link" href="#A7999" aria-label="Link to line 7999" title="Link to line 7999">7999</a><span class="cm"> * show umacache: print one line per cache-only zone, listing size, used items, cached</span></span><span class="sl" id="A8000"><a class="line-link" href="#A8000" aria-label="Link to line 8000" title="Link to line 8000">8000</a><span class="cm"> * items, total requests and the current bucket size. Cache zones have no keg, so the</span></span><span class="sl" id="A8001"><a class="line-link" href="#A8001" aria-label="Link to line 8001" title="Link to line 8001">8001</a><span class="cm"> * free count is the sum of the per-domain cached item counts.</span></span><span class="sl" id="A8002"><a class="line-link" href="#A8002" aria-label="Link to line 8002" title="Link to line 8002">8002</a><span class="cm"> */</span></span><span class="sl" id="A8003"><a class="line-link" href="#A8003" aria-label="Link to line 8003" title="Link to line 8003">8003</a><span class="n">DB_SHOW_COMMAND_FLAGS</span><span class="p">(</span><span class="n">umacache</span><span class="p">,</span><span class="w"> </span><span class="n">db_show_umacache</span><span class="p">,</span><span class="w"> </span><span class="n">DB_CMD_MEMSAFE</span><span class="p">)</span></span><span class="sl" id="A8004"><a class="line-link" href="#A8004" aria-label="Link to line 8004" title="Link to line 8004">8004</a><span class="p">{</span></span><span class="sl" id="A8005"><a class="line-link" href="#A8005" aria-label="Link to line 8005" title="Link to line 8005">8005</a><span class="w">	</span><span class="n">uma_zone_t</span><span class="w"> </span><span class="n">z</span><span class="p">;</span></span><span class="sl" id="A8006"><a class="line-link" href="#A8006" aria-label="Link to line 8006" title="Link to line 8006">8006</a><span class="w">	</span><span class="kt">uint64_t</span><span class="w"> </span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="n">frees</span><span class="p">;</span></span><span class="sl" id="A8007"><a class="line-link" href="#A8007" aria-label="Link to line 8007" title="Link to line 8007">8007</a><span class="w">	</span><span class="kt">long</span><span class="w"> </span><span class="n">cachefree</span><span class="p">;</span></span><span class="sl" id="A8008"><a class="line-link" href="#A8008" aria-label="Link to line 8008" title="Link to line 8008">8008</a><span class="w">	</span><span class="kt">int</span><span class="w"> </span><span class="n">i</span><span class="p">;</span></span><span class="sl" id="A8009"><a class="line-link" href="#A8009" aria-label="Link to line 8009" title="Link to line 8009">8009</a></span><span class="sl" id="A8010"><a class="line-link" href="#A8010" aria-label="Link to line 8010" title="Link to line 8010">8010</a><span class="w">	</span><span class="n">db_printf</span><span class="p">(</span><span class="s">&quot;</span><span class="s">%18s %8s %8s %8s %12s %8s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Zone</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Size</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Used</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Free</span><span class="s">&quot;</span><span class="p">,</span></span><span class="sl" id="A8011"><a class="line-link" href="#A8011" aria-label="Link to line 8011" title="Link to line 8011">8011</a><span class="w">	    </span><span class="s">&quot;</span><span class="s">Requests</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;</span><span class="s">Bucket</span><span class="s">&quot;</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="A8012"><a class="line-link" href="#A8012" aria-label="Link to line 8012" title="Link to line 8012">8012</a><span class="w">	</span><span class="n">LIST_FOREACH</span><span class="p">(</span><span class="n">z</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">uma_cachezones</span><span class="p">,</span><span class="w"> </span><span class="n">uz_link</span><span class="p">)</span><span class="w"> </span><span class="p">{</span></span><span class="sl" id="A8013"><a class="line-link" href="#A8013" aria-label="Link to line 8013" title="Link to line 8013">8013</a><span class="w">		</span><span class="n">uma_zone_sumstat</span><span class="p">(</span><span class="n">z</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">cachefree</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">frees</span><span class="p">,</span><span class="w"> </span><span class="nb">NULL</span><span class="p">,</span><span class="w"> </span><span class="nb">NULL</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="A8014"><a class="line-link" href="#A8014" aria-label="Link to line 8014" title="Link to line 8014">8014</a><span class="w">		</span><span class="k">for</span><span class="w"> </span><span class="p">(</span><span class="n">i</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="w"> </span><span class="o">&lt;</span><span class="w"> </span><span class="n">vm_ndomains</span><span class="p">;</span><span class="w"> </span><span class="n">i</span><span class="o">+</span><span class="o">+</span><span class="p">)</span></span><span class="sl" id="A8015"><a class="line-link" href="#A8015" aria-label="Link to line 8015" title="Link to line 8015">8015</a><span class="w">			</span><span class="n">cachefree</span><span class="w"> </span><span class="o">+</span><span class="o">=</span><span class="w"> </span><span class="n">ZDOM_GET</span><span class="p">(</span><span class="n">z</span><span class="p">,</span><span class="w"> </span><span class="n">i</span><span class="p">)</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uzd_nitems</span><span class="p">;</span></span><span class="sl" id="A8016"><a class="line-link" href="#A8016" aria-label="Link to line 8016" title="Link to line 8016">8016</a><span class="w">		</span><span class="n">db_printf</span><span class="p">(</span><span class="s">&quot;</span><span class="s">%18s %8ju %8jd %8ld %12ju %8u</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span></span><span class="sl" id="A8017"><a class="line-link" href="#A8017" aria-label="Link to line 8017" title="Link to line 8017">8017</a><span class="w">		    </span><span class="n">z</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_name</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">z</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_size</span><span class="p">,</span></span><span class="sl" id="A8018"><a class="line-link" href="#A8018" aria-label="Link to line 8018" title="Link to line 8018">8018</a><span class="w">		    </span><span class="p">(</span><span class="kt">intmax_t</span><span class="p">)</span><span class="p">(</span><span class="n">allocs</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">frees</span><span class="p">)</span><span class="p">,</span><span class="w"> </span><span class="n">cachefree</span><span class="p">,</span></span><span class="sl" id="A8019"><a class="line-link" href="#A8019" aria-label="Link to line 8019" title="Link to line 8019">8019</a><span class="w">		    </span><span class="p">(</span><span class="kt">uintmax_t</span><span class="p">)</span><span class="n">allocs</span><span class="p">,</span><span class="w"> </span><span class="n">z</span><span class="o">-</span><span class="o">&gt;</span><span class="n">uz_bucket_size</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="A8020"><a class="line-link" href="#A8020" aria-label="Link to line 8020" title="Link to line 8020">8020</a><span class="w">		</span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">db_pager_quit</span><span class="p">)</span></span><span class="sl" id="A8021"><a class="line-link" href="#A8021" aria-label="Link to line 8021" title="Link to line 8021">8021</a><span class="w">			</span><span class="k">return</span><span class="p">;</span></span><span class="sl" id="A8022"><a class="line-link" href="#A8022" aria-label="Link to line 8022" title="Link to line 8022">8022</a><span class="w">	</span><span class="p">}</span></span><span class="sl" id="A8023"><a class="line-link" href="#A8023" aria-label="Link to line 8023" title="Link to line 8023">8023</a><span class="p">}</span></span><span class="sl" id="A8024"><a class="line-link" href="#A8024" aria-label="Link to line 8024" title="Link to line 8024">8024</a><span class="cp">#</span><span class="cp">endif	</span><span class="cm">/* DDB */</span></span></code></pre>
+  <nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 6,001–6,044 of 6,044</div>
+  <div class="pager-links"><a class="pager-btn" href="uma_core.c.p15.html?view=commented" rel="prev">← Prev</a><a class="pager-num" href="uma_core.c.html?view=commented">1</a><span class="pager-gap" aria-hidden="true">…</span><a class="pager-num" href="uma_core.c.p14.html?view=commented">14</a><a class="pager-num" href="uma_core.c.p15.html?view=commented">15</a><span class="pager-num current" aria-current="page">16</span></div>
+</nav>
+</div>
+<p class="muted page-note">Unmodified upstream FreeBSD 15.2 source mirrored in this repository · full upstream tree at <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
+
+</main>
+<footer class="footer">
+  <div class="footer-inner">
+    <span>Pico2BSD · FreeBSD 15.2 RP2350 port source viewer · port-specific and patched code only · unmodified upstream FreeBSD is on <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a></span>
+    <span>Generated by <code>scripts/build_site.py</code></span>
+  </div>
+</footer>
+<div class="search-overlay" id="search-overlay" hidden>
+  <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
+    <div class="search-input-row">
+      <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+      <input id="search-input" type="search" placeholder="Jump to a source file…" autocomplete="off" spellcheck="false">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="search-results" id="search-results"></div>
+    <div class="search-hint">Use <kbd>↑</kbd> <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open. Files are matched by path.</div>
+  </div>
+</div>
+<script src="../../../assets/app.js" defer></script>
+</body>
+</html>

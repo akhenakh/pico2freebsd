@@ -1,0 +1,1723 @@
+/*
+ * File header for sys/kern/init_main.c, the machine-independent bootstrap file of the
+ * FreeBSD kernel. Its responsibilities are: (1) declare the static objects that make up
+ * process 0 (proc0, thread0_st, session0, pgrp0, vmspace0) and the initproc pointer; (2)
+ * implement mi_startup(), which sorts the sysinit linker set and runs every SYSINIT in
+ * subsystem order; (3) provide proc0_init()/proc0_post(), which build the kernel process
+ * and later fix up its accounting; (4) create PID 1 with create_init() and start it with
+ * start_init(); (5) supply the null_sysvec placeholder ABI and the DDB show sysinit
+ * command. Read it together with the boot sequence: mi_startup() is step 3, and
+ * start_init() is what finally returns to user mode as init(8).
+ */
+/*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
+ * Copyright (c) 1995 Terrence R. Lambert
+ * All rights reserved.
+ *
+ * Copyright (c) 1982, 1986, 1989, 1991, 1992, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ * (c) UNIX System Laboratories, Inc.
+ * All or some portions of this file are derived from material licensed
+ * to the University of California by American Telephone and Telegraph
+ * Co. or Unix System Laboratories, Inc. and are reproduced herein with
+ * the permission of UNIX System Laboratories, Inc.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *	This product includes software developed by the University of
+ *	California, Berkeley and its contributors.
+ * 4. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Kernel option header emitted by config(8) for the DDB option. It defines DDB when the
+ * kernel is built with the in-kernel debugger, which is what enables symbol_name(), the
+ * VERBOSE_SYSINIT symbol lookups in mi_startup() and the db_show_print_syinit()/show
+ * sysinit command at the end of this file.
+ */
+#include "opt_ddb.h"
+/*
+ * Kernel option header emitted by config(8) for the KDB option; it defines KDB when the
+ * kernel debugger framework is compiled in. Nothing in this file tests KDB directly, but
+ * it is included so that headers pulled in below see the same configuration as the rest
+ * of the kernel build.
+ */
+#include "opt_kdb.h"
+/*
+ * Kernel option header emitted by config(8) for the INIT_PATH option. When the kernel is
+ * built with options INIT_PATH it defines INIT_PATH as a string literal, which is what
+ * the init_path[] initializer below stringifies with __XSTRING() to replace the
+ * compiled-in default search path for init(8).
+ */
+#include "opt_init_path.h"
+/*
+ * Kernel option header emitted by config(8) for the VERBOSE_SYSINIT option. It defines
+ * VERBOSE_SYSINIT to 0 or 1, supplying the compiled-in default for the verbose_sysinit
+ * tunable and enabling the per-sysinit progress printing inside mi_startup().
+ */
+#include "opt_verbose_sysinit.h"
+
+/*
+ * Basic kernel parameters. This file uses MAXPATHLEN for the init_path[] buffer, NZERO
+ * as the initial p_nice value in proc0_init(), PNOLOCK for the tsleep() that parks the
+ * boot thread in mi_startup(), ptoa() when converting vm_free_count() into bytes for
+ * RLIMIT_RSS, and __FreeBSD_version for build-time decisions.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel prototypes and macros: tsleep() for the infinite sleep at the end of
+ * mi_startup(), bzero() and memset() for the fork request and exec argument setup, and
+ * printf() for the boot messages emitted by mi_startup(), proc0_post() and start_init().
+ */
+#include <sys/systm.h>
+/*
+ * Boot tracing support: BOOTTRACE() and BOOTTRACE_INIT() macros used by mi_startup() to
+ * record sysinit subsystem transitions and the completion of mi_startup() in the boot
+ * trace buffer.
+ */
+#include <sys/boottrace.h>
+/*
+ * Device and driver declarations (struct cdev and friends) together with the SI_ETERNAL,
+ * SI_ALIAS and SI_NAMED sysinit flags; the SI_SUB_* subsystem identifiers used by every
+ * SYSINIT() in this file come from sys/kernel.h.
+ */
+#include <sys/conf.h>
+/*
+ * CPU set interface: struct cpuset and cpuset_thread0(), which proc0_init() calls to
+ * give thread0 its initial cpuset (td->td_cpuset) and NUMA domain policy.
+ */
+#include <sys/cpuset.h>
+/*
+ * DTrace BSD hooks: dtrace_trap_func_t, dtrace_pid_probe_ptr_t and friends. This file
+ * only needs the KDTRACE_HOOKS declarations pulled in transitively, used by
+ * kdtrace_proc_ctor()/kdtrace_thread_ctor() in proc0_init().
+ */
+#include <sys/dtrace_bsd.h>
+/*
+ * Epoch interface (epoch_enter/epoch_exit and epoch_context_t). Included for the
+ * lock-order and epoch bookkeeping that surrounds the process and scheduler code in this
+ * file.
+ */
+#include <sys/epoch.h>
+/*
+ * Event handler framework: EVENTHANDLER_DIRECT_INVOKE(), used by proc0_init() to fire
+ * the process_init, thread_init, process_ctor and thread_ctor events for proc0/thread0.
+ */
+#include <sys/eventhandler.h>
+/*
+ * Exec interface: struct ps_strings and the PS_STRINGS macro, both referenced when
+ * initialising null_sysvec.sv_psstrings and sv_psstringssz.
+ */
+#include <sys/exec.h>
+/*
+ * File object definitions (struct file, DTYPE_* values). Needed for the file descriptor
+ * machinery that proc0_init() sets up via fdinit().
+ */
+#include <sys/file.h>
+/*
+ * File descriptor table definitions: struct filedesc and fdinit(), called by
+ * proc0_init() to create the empty descriptor table for the kernel process.
+ */
+#include <sys/filedesc.h>
+/*
+ * Executable image interface: struct image_args, the argument vector container that
+ * start_init() builds with exec_alloc_args()/exec_args_add_fname()/exec_args_add_arg()
+ * before calling kern_execve().
+ */
+#include <sys/imgact.h>
+/*
+ * Jail interface: struct jail and the prison declarations behind prison0_init() and the
+ * &prison0 assignment to newcred->cr_prison in proc0_init().
+ */
+#include <sys/jail.h>
+/*
+ * The heart of this file: struct sysinit, the SYSINIT()/C_SYSINIT() macros that populate
+ * the sysinit linker set, enum sysinit_sub_id (SI_SUB_COPYRIGHT, SI_SUB_INTRINSIC,
+ * SI_SUB_CREATE_INIT, SI_SUB_KTHREAD_INIT, SI_SUB_LAST, ...), and TUNABLE_INT_FETCH()
+ * used for debug.verbose_sysinit.
+ */
+#include <sys/kernel.h>
+/*
+ * Kernel tracing (ktr) support; included for the tracing infrastructure that the process
+ * and thread initialisation paths in this file rely on.
+ */
+#include <sys/ktr.h>
+/*
+ * Generic lock class definitions (struct lock_class, LC_SPINLOCK, LC_SLEEPABLE)
+ * underlying the mutex and sx primitives used here.
+ */
+#include <sys/lock.h>
+/*
+ * Login classes: struct loginclass, used for the temporary tmplc and the
+ * loginclass_find("default") lookup that proc0_init() attaches to the kernel credential.
+ */
+#include <sys/loginclass.h>
+/*
+ * Malloc interface: M_TEMP and the malloc/free pair used by start_init() for the
+ * strdup() copy of init_path.
+ */
+#include <sys/malloc.h>
+/*
+ * Mount interface: struct mount and the VFS declarations behind vfs_mountroot(), which
+ * start_init() calls before searching for init(8).
+ */
+#include <sys/mount.h>
+/*
+ * Mutex primitives: mtx_init(), mtx_unlock(), mtx_assert(), GIANT_REQUIRED and
+ * MTX_DEF/MTX_DUPOK. proc0_init() asserts Giant is held and mi_startup() drops it before
+ * sleeping forever.
+ */
+#include <sys/mutex.h>
+/*
+ * Process and thread core: struct proc, struct thread, struct thread0_storage, struct
+ * session, struct pgrp, P_MAGIC, TDP_NOFAULTING, TDP_KTHREAD, TDF_INMEM, PROC_LOCK() and
+ * the TD_SET_* macros. Almost every function below manipulates these structures.
+ */
+#include <sys/proc.h>
+/*
+ * Resource accounting: racct_create(), racct_add_force() and RACCT_NPROC, used at the
+ * end of proc0_init() to charge one process to the root account.
+ */
+#include <sys/racct.h>
+/*
+ * Boot flags: RB_VERBOSE, RB_SINGLE, RB_SERIAL and RB_MULTIPLE, tested against boothowto
+ * in mi_startup() and start_init().
+ */
+#include <sys/reboot.h>
+/*
+ * Resource limits and accounting: struct uidinfo (the stack-allocated tmpuinfo hack in
+ * proc0_init()) and struct pstats (p->p_stats, p_start).
+ */
+#include <sys/resourcevar.h>
+/*
+ * Queue macros: STAILQ_HEAD, STAILQ_MERGESORT plumbing primitives,
+ * LIST_INSERT_HEAD/LIST_INIT for allproc, PIDHASH and pgrp membership, and TAILQ_INIT.
+ */
+#include <sys/queue.h>
+/*
+ * Merge sort helpers for the queue macros: STAILQ_MERGESORT() and STAILQ_MERGE(), which
+ * sysinit_mklist() and sysinit_add() use to order the sysinit list.
+ */
+#include <sys/queue_mergesort.h>
+/*
+ * Scheduler interface: SRQ_BORING, the scheduler request queue used by sched_add() in
+ * kick_init() when init becomes runnable.
+ */
+#include <sys/sched.h>
+/*
+ * Signal subsystem: struct sigacts and siginit(), called by proc0_init() to set up the
+ * signal state of process 0.
+ */
+#include <sys/signalvar.h>
+/*
+ * Sleepable shared/exclusive locks: sx_init(), sx_slock()/sx_xlock() and the
+ * allproc_lock and proctree_lock rwlocks walked by proc0_post() and create_init().
+ */
+#include <sys/sx.h>
+/*
+ * Kernel syscall subroutines: kern_execve(), which start_init() invokes to load init(8)
+ * into the init process address space.
+ */
+#include <sys/syscallsubr.h>
+/*
+ * sysctl framework: SYSCTL_INT(), SYSCTL_STRING(), OID_AUTO, CTLFLAG_RD/RW and
+ * FEATURE(), used for boothowto, bootverbose, init_path, init_shutdown_timeout and the
+ * INVARIANTS banner.
+ */
+#include <sys/sysctl.h>
+/*
+ * System call vector: struct sysentvec and struct sysent, the ABI description filled in
+ * by null_sysvec and installed as proc0's p_sysent.
+ */
+#include <sys/sysent.h>
+/*
+ * Generated system call prototypes and argument structures; included for the syscall
+ * plumbing that the kernel process may end up servicing.
+ */
+#include <sys/sysproto.h>
+/*
+ * rfork flags RFFDG, RFPROC and RFSTOPPED, combined into fr.fr_flags by create_init()
+ * when it forks PID 1.
+ */
+#include <sys/unistd.h>
+/*
+ * VM statistics: struct vmmeter and the counters behind vm_free_count(), used to size
+ * RLIMIT_RSS and RLIMIT_MEMLOCK in proc0_init().
+ */
+#include <sys/vmmeter.h>
+/*
+ * Vnode interface: struct vnode and the VFS declarations needed by the mount and exec
+ * paths used in start_init().
+ */
+#include <sys/vnode.h>
+
+/*
+ * Machine-dependent CPU interface; supplies curcpu, recorded into td->td_oncpu by
+ * proc0_init() for the boot CPU's thread.
+ */
+#include <machine/cpu.h>
+
+/*
+ * BSM audit: audit_cred_kproc0(), called under AUDIT in proc0_init() to give the kernel
+ * process a default audit identity.
+ */
+#include <security/audit/audit.h>
+/*
+ * MAC framework: mac_cred_create_swapper() for proc0 and mac_cred_create_init() for PID
+ * 1, both invoked while building the respective credentials.
+ */
+#include <security/mac/mac_framework.h>
+
+/*
+ * VM basics: VM_PROT_ALL, used as null_sysvec.sv_stackprot, plus the vm_inherit_t and
+ * related types.
+ */
+#include <vm/vm.h>
+/*
+ * VM parameter constants: VM_MIN_ADDRESS and VM_MAXUSER_ADDRESS, which bound
+ * null_sysvec.sv_minuser/sv_maxuser and therefore proc0's vm_map.
+ */
+#include <vm/vm_param.h>
+/*
+ * VM external declarations, including vm_free_count() used to derive the initial RSS and
+ * MEMLOCK limits in proc0_init().
+ */
+#include <vm/vm_extern.h>
+/*
+ * Physical map interface: pmap_pinit0(), which proc0_init() calls to initialise the pmap
+ * embedded in vmspace0.
+ */
+#include <vm/pmap.h>
+/*
+ * Virtual memory map: struct vm_map, struct vmspace, vmspace_pmap() and vm_map_init(),
+ * used to give proc0 a prototype address space that fork1() can copy.
+ */
+#include <vm/vm_map.h>
+/*
+ * Generated copyright and trademark strings printed by the SI_SUB_COPYRIGHT sysinits
+ * (print_caddr_t(copyright) and print_caddr_t(trademark)).
+ */
+#include <sys/copyright.h>
+
+/*
+ * DDB command registration: DB_SHOW_COMMAND_FLAGS() and DB_CMD_MEMSAFE, used to expose
+ * the show sysinit command at the end of this file.
+ */
+#include <ddb/ddb.h>
+/*
+ * DDB symbol lookup: c_db_sym_t, db_strategy_t, DB_STGY_PROC/DB_STGY_ANY,
+ * db_search_symbol() and db_symbol_values(), used by symbol_name() and
+ * db_show_print_syinit().
+ */
+#include <ddb/db_sym.h>
+
+/*
+ * Forward declaration of mi_startup(), the machine-independent entry point called from
+ * the machine-dependent startup path after the low-level bootstrap has finished. The
+ * comment notes it belongs in a header rather than here.
+ */
+void mi_startup(void);				/* Should be elsewhere */
+
+/*
+ * Static backing store for process 0. session0 and pgrp0 are file-local because only
+ * proc0_init() needs them; proc0, thread0_st and vmspace0 are global because the rest of
+ * the kernel refers to proc0, thread0 and vmspace0 by name. None of these objects is
+ * ever freed: they are the permanent skeleton that fork1() copies for PID 1.
+ */
+/* Components of the first process -- never freed. */
+static struct session session0;
+static struct pgrp pgrp0;
+struct	proc proc0;
+/*
+ * thread0_st is the statically allocated storage behind thread0, aligned to 32 bytes for
+ * the scheduler's cache-line assumptions. The only field set here is td_pflags =
+ * TDP_NOFAULTING, which makes the VM fault handler short-circuit so that early boot code
+ * cannot block on a page fault before the VM system is ready; vm_init() clears the flag
+ * once initialisation completes.
+ */
+struct thread0_storage thread0_st __aligned(32) = {
+	.t0st_thread = {
+		/*
+		 * thread0.td_pflags is set with TDP_NOFAULTING to
+		 * short-cut the vm page fault handler until it is
+		 * ready.  It is cleared in vm_init() after VM
+		 * initialization.
+		 */
+		.td_pflags = TDP_NOFAULTING,
+	},
+};
+struct	vmspace vmspace0;
+/*
+ * Pointer to the init process (PID 1), set by create_init() through fr.fr_procp. Many
+ * subsystems compare against initproc, for example uprintf() in sys/kern/subr_prf.c and
+ * p_candebug() in sys/kern/kern_prot.c.
+ */
+struct	proc *initproc;
+
+/*
+ * No-op stand-in for the Linux KPI credential allocation hook. linuxkpi code that needs
+ * a current credential calls through the function pointer below; when the LinuxKPI
+ * compatibility layer is not in use the pointer stays here and the call simply succeeds
+ * without doing anything, so no LinuxKPI-specific code is linked into a kernel that does
+ * not need it.
+ */
+int
+linux_alloc_current_noop(struct thread *td __unused, int flags __unused)
+{
+	return (0);
+}
+/*
+ * Function pointer defaulting to linux_alloc_current_noop(); a LinuxKPI build replaces
+ * it with a real implementation at module load time.
+ */
+int (*lkpi_alloc_current)(struct thread *, int) = linux_alloc_current_noop;
+
+/*
+ * Default boot flags when the kernel is built without an explicit BOOTHOWTO definition.
+ * boothowto is deliberately a plain initialised variable rather than a constant so that
+ * the loader can patch it in the kernel image before jumping to mi_startup(); it is also
+ * exported read-only as debug.boothowto.
+ */
+#ifndef BOOTHOWTO
+/*
+ * Fallback default for boothowto when the kernel is built without a BOOTHOWTO definition
+ * from the machine-dependent boot headers. boothowto is deliberately initialized from a
+ * macro rather than a literal so that the linker can patch the value in place from
+ * loader(8)/boot(4); the value carries the RB_* flags from sys/reboot.h that
+ * mi_startup() and start_init() test (RB_VERBOSE, RB_SINGLE, RB_MULTIPLE, RB_SERIAL).
+ */
+#define	BOOTHOWTO	0
+#endif
+int	boothowto = BOOTHOWTO;	/* initialized so that it can be patched */
+SYSCTL_INT(_debug, OID_AUTO, boothowto, CTLFLAG_RD, &boothowto, 0,
+	"Boot control flags, passed from loader");
+
+/*
+ * bootverbose controls whether kernel subsystems print their verbose boot messages. It
+ * is read-write through sysctl so an operator can enable verbose output on a running
+ * system, and mi_startup() increments it when RB_VERBOSE was passed by the loader.
+ */
+#ifndef BOOTVERBOSE
+/*
+ * Fallback default for bootverbose when no BOOTVERBOSE definition is supplied.
+ * bootverbose gates the extra diagnostic output in start_init() (the per-path "trying"
+ * messages) and is incremented by mi_startup() when boothowto has RB_VERBOSE set; it is
+ * also exposed as a read/write sysctl so it can be changed at runtime.
+ */
+#define	BOOTVERBOSE	0
+#endif
+int	bootverbose = BOOTVERBOSE;
+SYSCTL_INT(_debug, OID_AUTO, bootverbose, CTLFLAG_RW, &bootverbose, 0,
+	"Control the output of verbose kernel messages");
+
+/*
+ * verbose_sysinit is the compiled-in default verbosity of the SYSINIT walk; the tunable
+ * debug.verbose_sysinit can override it at boot (fetched in mi_startup()). Zero means
+ * compiled in but silent, one means verbose by default.
+ */
+#ifdef VERBOSE_SYSINIT
+/*
+ * We'll use the defined value of VERBOSE_SYSINIT from the kernel config to
+ * dictate the default VERBOSE_SYSINIT behavior.  Significant values for this
+ * option and associated tunable are:
+ * - 0, 'compiled in but silent by default'
+ * - 1, 'compiled in but verbose by default' (default)
+ */
+int	verbose_sysinit = VERBOSE_SYSINIT;
+#endif
+
+/*
+ * FEATURE() registers a banner in the kernel feature list so that tools such as hw.acpi
+ * and sysctl can report that this kernel was built with INVARIANTS, which costs
+ * performance and is not appropriate for production.
+ */
+#ifdef INVARIANTS
+FEATURE(invariants, "Kernel compiled with INVARIANTS, may affect performance");
+#endif
+
+/*
+ * SET_DECLARE() declares the boundaries of the sysinit_set linker section compiled into
+ * the kernel by the SYSINIT() and C_SYSINIT() macros. The set itself is immutable;
+ * sysinit_add() can only append further entries (from loadable modules) to the runtime
+ * list built below.
+ */
+/*
+ * The sysinit linker set compiled into the kernel.  These are placed onto the
+ * sysinit list by mi_startup; sysinit_add can add (e.g., from klds) additional
+ * sysinits to the linked list but the linker set here does not change.
+ */
+SET_DECLARE(sysinit_set, struct sysinit);
+
+/*
+ * Two runtime lists: sysinit_list holds the sysinits still to run, and sysinit_done_list
+ * is where mi_startup() moves each entry as it is dispatched. Keeping the completed list
+ * around lets the DDB show sysinit command report both what has run and what is still
+ * pending.
+ */
+/*
+ * The sysinit lists.  Items are moved to sysinit_done_list when done.
+ */
+static STAILQ_HEAD(sysinitlist, sysinit) sysinit_list;
+static struct sysinitlist sysinit_done_list =
+    STAILQ_HEAD_INITIALIZER(sysinit_done_list);
+
+/*
+ * Comparison function for the sysinit merge sort. The primary key is sip->subsystem (the
+ * SI_SUB_* value from enum sysinit_sub_id) and the secondary key is sip->order
+ * (SI_ORDER_FIRST, SI_ORDER_MIDDLE, SI_ORDER_ANY, ...). Returning -1/0/1 matches the
+ * contract expected by STAILQ_MERGESORT() and STAILQ_MERGE(); the thunk argument is
+ * unused.
+ */
+/*
+ * Compare two sysinits; return -1, 0, or 1 if a comes before, at the same time
+ * as, or after b.
+ */
+/*
+ * Comparison function for the sysinit mergesort. It orders two struct sysinit entries by
+ * subsystem (primary key) and then by order (secondary key), returning -1, 0 or 1.
+ * sysinit_compar() is passed to STAILQ_MERGESORT() in sysinit_mklist() and to
+ * STAILQ_MERGE() in sysinit_add(), so it must be a pure function of the two entries: it
+ * does not touch the thunk argument and has no side effects, which is what makes the
+ * sort stable and safe to run twice on overlapping sets. The subsystem numbers are the
+ * SI_SUB_* values from sys/kernel.h; ordering within a subsystem is given by the
+ * SI_ORDER_* values.
+ */
+static int
+sysinit_compar(struct sysinit *a, struct sysinit *b, void *thunk __unused)
+{
+
+	if (a->subsystem < b->subsystem)
+		return (-1);
+	if (a->subsystem > b->subsystem)
+		return (1);
+	if (a->order < b->order)
+		return (-1);
+	if (a->order > b->order)
+		return (1);
+	return (0);
+}
+
+/*
+ * Build a sorted sysinit list from a linker set given as a [set, set_end) range of
+ * pointers. It first copies every element into the list with STAILQ_INSERT_TAIL(), then
+ * orders it with STAILQ_MERGESORT() using sysinit_compar(). The TSENTER()/TSEXIT() pairs
+ * are the boot trace markers that bracket the listify and mergesort phases. Called both
+ * by mi_startup() for the built-in set and by sysinit_add() for a module's set.
+ */
+static void
+sysinit_mklist(struct sysinitlist *list, struct sysinit **set,
+    struct sysinit **set_end)
+{
+	struct sysinit **sipp;
+
+	TSENTER();
+	TSENTER2("listify");
+	STAILQ_INIT(list);
+	for (sipp = set; sipp < set_end; sipp++)
+		STAILQ_INSERT_TAIL(list, *sipp, next);
+	TSEXIT2("listify");
+	TSENTER2("mergesort");
+	STAILQ_MERGESORT(list, NULL, sysinit_compar, sysinit, next);
+	TSEXIT2("mergesort");
+	TSEXIT();
+}
+
+/*
+ * Merge a module's sysinit set into the global sysinit_list. Called by linker_preload()
+ * in sys/kern/kern_linker.c after a preloaded KLD has been linked, so that the module's
+ * SYSINITs run in the correct subsystem order relative to the rest of the kernel rather
+ * than immediately. It builds a sorted temporary list with sysinit_mklist() and then
+ * merges it into sysinit_list with STAILQ_MERGE(), which is a stable ordered merge
+ * rather than a re-sort.
+ */
+/*
+ * Merge a new sysinit set into the sysinit list.
+ */
+/*
+ * Merge an additional sysinit linker set into the running sysinit_list. Called by
+ * linker_preload() in sys/kern/kern_linker.c when preloaded KLDs are linked, so that a
+ * module's SYSINIT() entries run at the correct point in the boot sequence rather than
+ * immediately. The set is first sorted into a local list by sysinit_mklist() and then
+ * merged into the global sysinit_list with STAILQ_MERGE(), which keeps sysinit_list
+ * ordered without re-sorting it. Note that the linker set itself is immutable; only the
+ * runtime list grows. sysinit_add() is called with kld_sx held and Giant locked,
+ * matching the locking context of mi_startup().
+ */
+void
+sysinit_add(struct sysinit **set, struct sysinit **set_end)
+{
+	struct sysinitlist new_list;
+
+	TSENTER();
+
+	/* Construct a sorted list from the new sysinits. */
+	sysinit_mklist(&new_list, set, set_end);
+
+	/* Merge the new list into the existing one. */
+	TSENTER2("STAILQ_MERGE");
+	STAILQ_MERGE(&sysinit_list, &new_list, NULL, sysinit_compar, sysinit, next);
+	TSEXIT2("STAILQ_MERGE");
+
+	TSEXIT();
+}
+
+/*
+ * Resolve a kernel virtual address to a symbol name using DDB's symbol tables. Returns
+ * NULL for a zero address or when the lookup is not an exact match (offset != 0), so
+ * callers can fall back to printing a raw pointer. Used only by the VERBOSE_SYSINIT
+ * output in mi_startup().
+ */
+#if defined (DDB) && defined(VERBOSE_SYSINIT)
+/*
+ * Resolve a kernel virtual address to a symbol name using the DDB symbol tables, for the
+ * VERBOSE_SYSINIT output in mi_startup(). db_search_symbol() finds the closest symbol
+ * under the given strategy (DB_STGY_PROC for code, DB_STGY_ANY for data) and returns a
+ * non-zero offset when the address is not the exact start of a symbol; in that case the
+ * name is suppressed because it would be misleading. db_symbol_values() then fills in
+ * the name string, which points into the kernel's symbol table and is therefore valid
+ * for the lifetime of the kernel. Only compiled with DDB and VERBOSE_SYSINIT.
+ */
+static const char *
+symbol_name(vm_offset_t va, db_strategy_t strategy)
+{
+	const char *name;
+	c_db_sym_t sym;
+	db_expr_t  offset;
+
+	if (va == 0)
+		return (NULL);
+	sym = db_search_symbol(va, strategy, &offset);
+	if (offset != 0)
+		return (NULL);
+	db_symbol_values(sym, &name, NULL);
+	return (name);
+}
+#endif
+
+/*
+ * mi_startup() is the machine-independent bootstrap driver. It builds and sorts the
+ * sysinit list, runs every SYSINIT in order, then drops Giant and parks the boot thread
+ * forever. Everything else in the kernel is initialised by the sysinit functions it
+ * dispatches, including proc0_init(), create_init() and kick_init() in this same file.
+ */
+/*
+ * System startup; initialize the world, create process 0, mount root
+ * filesystem, and fork to create init and pagedaemon.  Most of the
+ * hard work is done in the lower-level initialization routines including
+ * startup(), which does memory initialization and autoconfiguration.
+ *
+ * This allows simple addition of new kernel subsystems that require
+ * boot time initialization.  It also allows substitution of subsystem
+ * (for instance, a scheduler, kernel profiler, or VM system) by object
+ * module.  Finally, it allows for optional "kernel threads".
+ */
+/*
+ * Machine-independent kernel startup, the step-3 entry point of the boot sequence
+ * described in the boot guide. Called from the machine-dependent startup path with Giant
+ * held, mi_startup() (1) builds and sorts the sysinit linker set into sysinit_list via
+ * sysinit_mklist(), (2) walks that list calling each SYSINIT() function with its udata
+ * argument, moving each entry to sysinit_done_list as it goes, and (3) drops Giant and
+ * parks the boot thread forever in tsleep(). The walk deliberately re-reads
+ * STAILQ_FIRST() each iteration instead of using STAILQ_FOREACH(), because sysinit_add()
+ * may splice new entries in ahead of the current position (for example from a preloaded
+ * KLD) and a plain foreach would skip them. SI_SUB_DUMMY entries are skipped, and the
+ * loop records the last subsystem seen so BOOTTRACE_INIT() and the verbose output only
+ * fire on subsystem boundaries. The final mtx_assert() documents the invariant that
+ * mi_startup() returns with Giant held and not recursively held, and the tsleep() loop
+ * keeps thread0 alive since its struct thread is statically allocated and cannot be
+ * freed.
+ */
+void
+mi_startup(void)
+{
+	struct sysinit *sip;
+	int last;
+#if defined(VERBOSE_SYSINIT)
+	int verbose;
+#endif
+
+	TSENTER();
+
+	/*
+	 * Honour the RB_VERBOSE boot flag by bumping bootverbose, so that -v from the loader
+	 * turns on the verbose messages that subsystems test throughout the rest of boot.
+	 */
+	if (boothowto & RB_VERBOSE)
+		bootverbose++;
+
+	/*
+	 * Materialise the compile-time sysinit_set into the runtime sysinit_list, sorted by
+	 * subsystem and order. From this point on the list is the single source of truth for
+	 * what runs next.
+	 */
+	/* Construct and sort sysinit list. */
+	sysinit_mklist(&sysinit_list, SET_BEGIN(sysinit_set), SET_LIMIT(sysinit_set));
+
+	last = SI_SUB_DUMMY;
+#if defined(VERBOSE_SYSINIT)
+	TUNABLE_INT_FETCH("debug.verbose_sysinit", &verbose_sysinit);
+	verbose = 0;
+#if !defined(DDB)
+	printf("VERBOSE_SYSINIT: DDB not enabled, symbol lookups disabled.\n");
+#endif
+#endif
+
+	/*
+	 * The dispatch loop deliberately re-reads STAILQ_FIRST() on every iteration instead
+	 * of using STAILQ_FOREACH. A sysinit function may call sysinit_add() (for example a
+	 * preloaded KLD registering more sysinits), and an insertion earlier in the sorted
+	 * order must still be executed; STAILQ_FOREACH would skip such an item because its
+	 * cursor has already moved past that position.
+	 */
+	/*
+	 * Perform each system initialization task from the ordered list.  Note
+	 * that if sysinit_list is modified (e.g. by a KLD) we will nonetheless
+	 * always perform the earlist-sorted sysinit at each step; using the
+	 * STAILQ_FOREACH macro would result in items being skipped if inserted
+	 * earlier than the "current item".
+	 */
+	/*
+	 * Pop the head of sysinit_list and immediately append it to sysinit_done_list before
+	 * calling the function. Moving the entry first means that a sysinit which panics or
+	 * which inspects the lists still sees a consistent state, and that re-entrancy
+	 * cannot re-run the same entry.
+	 */
+	while ((sip = STAILQ_FIRST(&sysinit_list)) != NULL) {
+		STAILQ_REMOVE_HEAD(&sysinit_list, next);
+		STAILQ_INSERT_TAIL(&sysinit_done_list, sip, next);
+
+		/*
+		 * SI_SUB_DUMMY entries are placeholders emitted by the SYSINIT machinery and
+		 * carry no work; skipping them keeps the last-subsystem bookkeeping meaningful.
+		 */
+		if (sip->subsystem == SI_SUB_DUMMY)
+			continue;	/* skip dummy task(s)*/
+
+		if (sip->subsystem > last)
+			BOOTTRACE_INIT("sysinit 0x%7x", sip->subsystem);
+
+#if defined(VERBOSE_SYSINIT)
+		if (sip->subsystem != last && verbose_sysinit != 0) {
+			verbose = 1;
+			printf("subsystem %x\n", sip->subsystem);
+		}
+		if (verbose) {
+#if defined(DDB)
+			const char *func, *data;
+
+			func = symbol_name((vm_offset_t)sip->func,
+			    DB_STGY_PROC);
+			data = symbol_name((vm_offset_t)sip->udata,
+			    DB_STGY_ANY);
+			if (func != NULL && data != NULL)
+				printf("   %s(&%s)... ", func, data);
+			else if (func != NULL)
+				printf("   %s(%p)... ", func, sip->udata);
+			else
+#endif
+				printf("   %p(%p)... ", sip->func,
+				    sip->udata);
+		}
+#endif
+
+		/*
+		 * Invoke the sysinit function with its opaque argument. Note that this runs with
+		 * Giant held and in the boot thread's context, which is why most early subsystem
+		 * initialisation can be written without worrying about concurrency.
+		 */
+		/* Call function */
+		(*(sip->func))(sip->udata);
+
+#if defined(VERBOSE_SYSINIT)
+		if (verbose)
+			printf("done.\n");
+#endif
+
+		/* Check off the one we're just done */
+		last = sip->subsystem;
+	}
+
+	/*
+	 * Close the boot trace region here rather than at the end of the function so that
+	 * the trace does not overlap with the start_init() region, which runs later in the
+	 * init thread.
+	 */
+	TSEXIT();	/* Here so we don't overlap with start_init. */
+	BOOTTRACE("mi_startup done");
+
+	/*
+	 * Assert that Giant is still held and not recursively taken, then release it. Every
+	 * sysinit has run under Giant, and from here on the kernel is expected to be
+	 * multiprocessor safe; the boot thread has no further work to do.
+	 */
+	mtx_assert(&Giant, MA_OWNED | MA_NOTRECURSED);
+	mtx_unlock(&Giant);
+
+	/*
+	 * The boot thread cannot exit: its struct thread is the statically allocated
+	 * thread0, so there is nothing to free. Sleeping forever with PNOLOCK and a zero
+	 * timeout parks it in the sleep queue as "-", leaving the option of repurposing the
+	 * thread later.
+	 */
+	/*
+	 * We can't free our thread structure since it is statically allocated.
+	 * Just sleep forever.  This thread could be repurposed for something if
+	 * the need arises.
+	 */
+	for (;;)
+		tsleep(__builtin_frame_address(0), PNOLOCK, "-", 0);
+}
+
+/*
+ * Trivial sysinit helper that prints a NUL-terminated string passed as udata; used for
+ * the copyright, trademark and warning banners registered with C_SYSINIT().
+ */
+static void
+print_caddr_t(const void *data)
+{
+	printf("%s", (const char *)data);
+}
+
+/*
+ * Print the kernel version banner. version may end with a newline depending on how it
+ * was generated, so the trailing newline is stripped and the length is passed with the
+ * %.*s conversion before appending the machine architecture and the compiler version
+ * string.
+ */
+static void
+print_version(const void *data __unused)
+{
+	int len;
+
+	/* Strip a trailing newline from version. */
+	len = strlen(version);
+	while (len > 0 && version[len - 1] == '\n')
+		len--;
+	printf("%.*s %s\n", len, version, machine);
+	printf("%s\n", compiler_version);
+}
+
+/*
+ * The first sysinits to run: copyright, trademark and version, all at SI_SUB_COPYRIGHT
+ * with SI_ORDER_FIRST/SECOND/THIRD. Printing them before anything else means that even a
+ * kernel that panics very early leaves a trace identifying the build.
+ */
+C_SYSINIT(announce, SI_SUB_COPYRIGHT, SI_ORDER_FIRST, print_caddr_t,
+    copyright);
+C_SYSINIT(trademark, SI_SUB_COPYRIGHT, SI_ORDER_SECOND, print_caddr_t,
+    trademark);
+C_SYSINIT(version, SI_SUB_COPYRIGHT, SI_ORDER_THIRD, print_version, NULL);
+
+/*
+ * When WITNESS is compiled in, warn both at the very start (SI_SUB_COPYRIGHT) and at the
+ * very end (SI_SUB_LAST) of boot that lock validation is active and performance is
+ * reduced. Emitting the message twice brackets the boot log so the warning is visible
+ * whether the reader looks at the beginning or the end of dmesg.
+ */
+#ifdef WITNESS
+static const char wit_warn[] =
+     "WARNING: WITNESS option enabled, expect reduced performance.\n";
+C_SYSINIT(witwarn, SI_SUB_COPYRIGHT, SI_ORDER_FOURTH,
+   print_caddr_t, wit_warn);
+C_SYSINIT(witwarn2, SI_SUB_LAST, SI_ORDER_FOURTH,
+   print_caddr_t, wit_warn);
+#endif
+
+/*
+ * Same bracketing warning for DIAGNOSTIC kernels, which enable the extra assertions and
+ * consistency checks throughout the kernel.
+ */
+#ifdef DIAGNOSTIC
+static const char diag_warn[] =
+     "WARNING: DIAGNOSTIC option enabled, expect reduced performance.\n";
+C_SYSINIT(diagwarn, SI_SUB_COPYRIGHT, SI_ORDER_FIFTH,
+    print_caddr_t, diag_warn);
+C_SYSINIT(diagwarn2, SI_SUB_LAST, SI_ORDER_FIFTH,
+    print_caddr_t, diag_warn);
+#endif
+
+/*
+ * Warn on 32-bit (ILP32) kernels that they are deprecated, again both at
+ * SI_SUB_COPYRIGHT and SI_SUB_LAST so the notice appears at either end of the boot log.
+ */
+#if __SIZEOF_LONG__ == 4
+static const char ilp32_warn[] =
+    "WARNING: 32-bit kernels are deprecated and may be removed in FreeBSD 16.0.\n";
+C_SYSINIT(ilp32warn, SI_SUB_COPYRIGHT, SI_ORDER_FIFTH,
+    print_caddr_t, ilp32_warn);
+C_SYSINIT(ilp32warn2, SI_SUB_LAST, SI_ORDER_FIFTH,
+    print_caddr_t, ilp32_warn);
+#endif
+
+/*
+ * Placeholder ABI hooks for null_sysvec. proc0 never enters user mode, so any attempt to
+ * fetch syscall arguments or set a syscall return value is a programming error and
+ * panics rather than silently misbehaving.
+ */
+static int
+null_fetch_syscall_args(struct thread *td __unused)
+{
+
+	panic("null_fetch_syscall_args");
+}
+
+/*
+ * Placeholder sv_set_syscall_retval for null_sysvec. proc0 is a kernel process that
+ * never enters user mode, so no ABI can ever deliver a system call return value through
+ * it; if that invariant were ever violated the panic makes the bug immediately visible
+ * instead of silently corrupting a register state. The real implementations live in the
+ * machine-dependent sysentvec structures.
+ */
+static void
+null_set_syscall_retval(struct thread *td __unused, int error __unused)
+{
+
+	panic("null_set_syscall_retval");
+}
+
+/*
+ * Unlike its siblings above, the fork return value hook is a genuine no-op: fork1() may
+ * call sv_set_fork_retval() on the child thread during create_init(), and there is
+ * nothing meaningful to do for a process that will exec() shortly.
+ */
+static void
+null_set_fork_retval(struct thread *td __unused)
+{
+
+}
+
+/*
+ * null_sysvec is the minimal struct sysentvec installed as proc0's p_sysent. It
+ * describes no system call table (sv_size 0, sv_table NULL) and no signal delivery, but
+ * it does supply the address space bounds (sv_minuser/sv_maxuser from
+ * VM_MIN_ADDRESS/VM_MAXUSER_ADDRESS), the stack top and protection, and the ps_strings
+ * size, because proc0_init() needs those to build vmspace0. Real ABIs replace this with
+ * the FreeBSD, Linux and BSDO vectors registered by their exec image activators.
+ */
+struct sysentvec null_sysvec = {
+	.sv_size	= 0,
+	.sv_table	= NULL,
+	.sv_fixup	= NULL,
+	.sv_sendsig	= NULL,
+	.sv_sigcode	= NULL,
+	.sv_szsigcode	= NULL,
+	.sv_name	= "null",
+	.sv_coredump	= NULL,
+	.sv_minsigstksz	= 0,
+	.sv_minuser	= VM_MIN_ADDRESS,
+	.sv_maxuser	= VM_MAXUSER_ADDRESS,
+	.sv_usrstack	= USRSTACK,
+	.sv_psstrings	= PS_STRINGS,
+	.sv_psstringssz	= sizeof(struct ps_strings),
+	.sv_stackprot	= VM_PROT_ALL,
+	.sv_copyout_strings	= NULL,
+	.sv_setregs	= NULL,
+	.sv_fixlimit	= NULL,
+	.sv_maxssiz	= NULL,
+	.sv_flags	= 0,
+	.sv_set_syscall_retval = null_set_syscall_retval,
+	.sv_fetch_syscall_args = null_fetch_syscall_args,
+	.sv_syscallnames = NULL,
+	.sv_schedtail	= NULL,
+	.sv_thread_detach = NULL,
+	.sv_trap	= NULL,
+	.sv_set_fork_retval = null_set_fork_retval,
+	.sv_regset_begin = NULL,
+	.sv_regset_end  = NULL,
+};
+
+/*
+ * proc0_init() and proc0_post() are the two proc0-specific sysinits. They are kept
+ * separate because proc0_post() must run at SI_SUB_INTRINSIC_POST, after the timekeeping
+ * and filesystem code has had a chance to establish a trustworthy notion of time;
+ * stamping process start times any earlier would record garbage.
+ */
+/*
+ * The two following SYSINIT's are proc0 specific glue code.  I am not
+ * convinced that they can not be safely combined, but their order of
+ * operation has been maintained as the same as the original init_main.c
+ * for right now.
+ */
+/* ARGSUSED*/
+/*
+ * proc0_init() builds process 0 (the kernel process) out of the static objects declared
+ * at the top of this file. It runs at SI_SUB_INTRINSIC with Giant held, and is the
+ * foundation for everything else: fork1() copies proc0 to create PID 1, so every field
+ * initialised here becomes the template for user processes. The ordering matters:
+ * procinit()/threadinit()/sched_init() must run before the proc and thread are inserted
+ * into the global lists, and the credential, limits and vmspace construction must
+ * complete before the process_init/thread_init event handlers fire.
+ */
+static void
+proc0_init(void *dummy __unused)
+{
+	struct proc *p;
+	struct thread *td;
+	struct ucred *newcred;
+	struct uidinfo tmpuinfo;
+	struct loginclass tmplc = {
+		.lc_name = "",
+	};
+	vm_paddr_t pageablemem;
+	int i;
+
+	/*
+	 * Assert that Giant is held: this sysinit runs single-threaded during early boot and
+	 * touches global structures without finer-grained locking.
+	 */
+	GIANT_REQUIRED;
+	p = &proc0;
+	td = &thread0;
+
+	/*
+	 * Initialize magic number and osrel.
+	 */
+	p->p_magic = P_MAGIC;
+	p->p_osrel = osreldate;
+
+	/*
+	 * procinit() creates the proc UMA zone and initialises the process hash tables;
+	 * threadinit() creates the thread and related zones. Both must precede any use of
+	 * the proc/thread allocators, including the LIST_INSERT_HEAD() calls below.
+	 */
+	/*
+	 * Initialize thread and process structures.
+	 */
+	procinit();	/* set up proc zone */
+	threadinit();	/* set up UMA zones */
+
+	/*
+	 * Initialise scheduler resources.
+	 * Add scheduler specific parts to proc, thread as needed.
+	 */
+	sched_init();	/* scheduler gets its house in order */
+
+	/*
+	 * Register proc0 in the global process lists: allproc and the PID hash bucket for
+	 * pid 0. The pgrp and session are wired up next with their own locks (pg_mtx is
+	 * MTX_DUPOK because process groups may be locked recursively during signal
+	 * delivery), and proc0 becomes the sole member of pgrp0 and the leader of session0.
+	 */
+	/*
+	 * Create process 0.
+	 */
+	LIST_INSERT_HEAD(&allproc, p, p_list);
+	LIST_INSERT_HEAD(PIDHASH(0), p, p_hash);
+	mtx_init(&pgrp0.pg_mtx, "process group", NULL, MTX_DEF | MTX_DUPOK);
+	sx_init(&pgrp0.pg_killsx, "killpg racer");
+	p->p_pgrp = &pgrp0;
+	LIST_INSERT_HEAD(PGRPHASH(0), &pgrp0, pg_hash);
+	LIST_INIT(&pgrp0.pg_members);
+	LIST_INSERT_HEAD(&pgrp0.pg_members, p, p_pglist);
+
+	pgrp0.pg_session = &session0;
+	mtx_init(&session0.s_mtx, "session", NULL, MTX_DEF);
+	refcount_init(&session0.s_count, 1);
+	session0.s_leader = p;
+
+	/*
+	 * Give proc0 the null ABI, mark it as a system process that is in memory and a
+	 * kernel process (P_SYSTEM | P_INMEM | P_KPROC), allocate its kqueue list, and set
+	 * the initial scheduling state: timeshare class, PUSER user priority, and PVM as the
+	 * actual priority. td->td_pflags = TDP_KTHREAD marks it as a kernel thread, and
+	 * cpuset_thread0() supplies the initial CPU and NUMA domain policy.
+	 */
+	p->p_sysent = &null_sysvec;
+	p->p_flag = P_SYSTEM | P_INMEM | P_KPROC;
+	p->p_flag2 = 0;
+	p->p_state = PRS_NORMAL;
+	p->p_klist = knlist_alloc(&p->p_mtx);
+	STAILQ_INIT(&p->p_ktr);
+	p->p_nice = NZERO;
+	td->td_tid = THREAD0_TID;
+	tidhash_add(td);
+	TD_SET_STATE(td, TDS_RUNNING);
+	td->td_pri_class = PRI_TIMESHARE;
+	td->td_user_pri = PUSER;
+	td->td_base_user_pri = PUSER;
+	td->td_lend_user_pri = PRI_MAX;
+	td->td_priority = PVM;
+	td->td_base_pri = PVM;
+	td->td_oncpu = curcpu;
+	td->td_flags = TDF_INMEM;
+	td->td_pflags = TDP_KTHREAD;
+	td->td_cpuset = cpuset_thread0();
+	td->td_domain.dr_policy = td->td_cpuset->cs_domain;
+	/*
+	 * prison0_init() creates the root jail; the process tree fields then make proc0 its
+	 * own peer, leader and reaper with P_TREE_REAPER set, so that orphaned processes are
+	 * reparented to it.
+	 */
+	prison0_init();
+	p->p_peers = 0;
+	p->p_leader = p;
+	p->p_reaper = p;
+	p->p_treeflag |= P_TREE_REAPER;
+	LIST_INIT(&p->p_reaplist);
+
+	strncpy(p->p_comm, "kernel", sizeof (p->p_comm));
+	strncpy(td->td_name, "kernel", sizeof (td->td_name));
+
+	callout_init_mtx(&p->p_itcallout, &p->p_mtx, 0);
+	callout_init_mtx(&p->p_limco, &p->p_mtx, 0);
+	callout_init(&td->td_slpcallout, 1);
+	TAILQ_INIT(&p->p_kqtim_stop);
+
+	/*
+	 * Build the kernel credential. uifind() dereferences curthread->td_ucred, so a
+	 * placeholder credential with a stack-allocated uidinfo is temporarily installed on
+	 * curthread to keep it from tripping over NULL pointers; the real uidinfo for root
+	 * is looked up immediately afterwards and the temporary pointer is cleared. cr_users
+	 * is bumped around crcowget() so that the copy-on-write accounting in
+	 * sys/kern/kern_prot.c does not trip its assertion, and the scratch credential is
+	 * then released, leaving p_ucred holding the only reference.
+	 */
+	/* Create credentials. */
+	newcred = crget();
+	newcred->cr_ngroups = 1;	/* group 0 */
+	/* A hack to prevent uifind from tripping over NULL pointers. */
+	curthread->td_ucred = newcred;
+	tmpuinfo.ui_uid = 1;
+	newcred->cr_uidinfo = newcred->cr_ruidinfo = &tmpuinfo;
+	newcred->cr_uidinfo = uifind(0);
+	newcred->cr_ruidinfo = uifind(0);
+	newcred->cr_loginclass = &tmplc;
+	newcred->cr_loginclass = loginclass_find("default");
+	/* End hack. creds get properly set later with thread_cow_get_proc */
+	curthread->td_ucred = NULL;
+	newcred->cr_prison = &prison0;
+	newcred->cr_users++; /* avoid assertion failure */
+	p->p_ucred = crcowget(newcred);
+	newcred->cr_users--;
+	crfree(newcred);
+#ifdef AUDIT
+	audit_cred_kproc0(newcred);
+#endif
+#ifdef MAC
+	mac_cred_create_swapper(newcred);
+#endif
+	/* Create sigacts. */
+	p->p_sigacts = sigacts_alloc();
+
+	/* Initialize signal state for process 0. */
+	siginit(&proc0);
+
+	/*
+	 * Create the descriptor table (fdinit()) and the path descriptor structure
+	 * (pdinit(NULL, false)); p_fdtol stays NULL because proc0 has no file descriptor
+	 * table shared with other process leaders.
+	 */
+	/* Create the file descriptor table. */
+	p->p_pd = pdinit(NULL, false);
+	p->p_fd = fdinit();
+	p->p_fdtol = NULL;
+
+	/*
+	 * Allocate the resource limit structure and seed it: everything is unlimited except
+	 * NOFILE and NPROC (from the maxfiles and maxproc tunables), DATA, STACK (from the
+	 * dfldsiz/maxdsiz and dflssiz/maxssiz tunables), and RSS/MEMLOCK, which are derived
+	 * from the number of free pages. The ptoa() cast to vm_paddr_t avoids overflow on
+	 * i386/PAE where the page count does not fit in the natural type.
+	 */
+	/* Create the limits structures. */
+	p->p_limit = lim_alloc();
+	for (i = 0; i < RLIM_NLIMITS; i++)
+		p->p_limit->pl_rlimit[i].rlim_cur =
+		    p->p_limit->pl_rlimit[i].rlim_max = RLIM_INFINITY;
+	p->p_limit->pl_rlimit[RLIMIT_NOFILE].rlim_cur =
+	    p->p_limit->pl_rlimit[RLIMIT_NOFILE].rlim_max = maxfiles;
+	p->p_limit->pl_rlimit[RLIMIT_NPROC].rlim_cur =
+	    p->p_limit->pl_rlimit[RLIMIT_NPROC].rlim_max = maxproc;
+	p->p_limit->pl_rlimit[RLIMIT_DATA].rlim_cur = dfldsiz;
+	p->p_limit->pl_rlimit[RLIMIT_DATA].rlim_max = maxdsiz;
+	p->p_limit->pl_rlimit[RLIMIT_STACK].rlim_cur = dflssiz;
+	p->p_limit->pl_rlimit[RLIMIT_STACK].rlim_max = maxssiz;
+	/* Cast to avoid overflow on i386/PAE. */
+	pageablemem = ptoa((vm_paddr_t)vm_free_count());
+	p->p_limit->pl_rlimit[RLIMIT_RSS].rlim_cur =
+	    p->p_limit->pl_rlimit[RLIMIT_RSS].rlim_max = pageablemem;
+	p->p_limit->pl_rlimit[RLIMIT_MEMLOCK].rlim_cur = pageablemem / 3;
+	p->p_limit->pl_rlimit[RLIMIT_MEMLOCK].rlim_max = pageablemem;
+	p->p_cpulimit = RLIM_INFINITY;
+
+	/*
+	 * thread_cow_get_proc() installs the process credential on the thread using the
+	 * copy-on-write scheme (td_realucred/td_ucred), which requires the proc lock. This
+	 * replaces the temporary credential hack used earlier for uifind().
+	 */
+	PROC_LOCK(p);
+	thread_cow_get_proc(td, p);
+	PROC_UNLOCK(p);
+
+	/* Initialize resource accounting structures. */
+	racct_create(&p->p_racct);
+
+	p->p_stats = pstats_alloc();
+
+	/*
+	 * Give proc0 a prototype address space: vmspace0 with a reference count of one, an
+	 * initialised pmap via pmap_pinit0(), and a vm_map bounded by null_sysvec's
+	 * sv_minuser/sv_maxuser. This is the map that fork1() copies when create_init()
+	 * creates PID 1, so it must exist before SI_SUB_CREATE_INIT.
+	 */
+	/* Allocate a prototype map so we have something to fork. */
+	p->p_vmspace = &vmspace0;
+	refcount_init(&vmspace0.vm_refcnt, 1);
+	pmap_pinit0(vmspace_pmap(&vmspace0));
+
+	/*
+	 * proc0 is not expected to enter usermode, so there is no special
+	 * handling for sv_minuser here, like is done for exec_new_vmspace().
+	 */
+	vm_map_init(&vmspace0.vm_map, vmspace_pmap(&vmspace0),
+	    p->p_sysent->sv_minuser, p->p_sysent->sv_maxuser);
+
+	/*
+	 * Fire the subsystem event handlers for the new process and thread only now that
+	 * every structure they may inspect is sane. The init events run before the ctor
+	 * events so that handlers can prepare state that the constructors then consume;
+	 * KDTRACE_HOOKS allocates the per-proc and per-thread DTrace scratch areas in
+	 * between.
+	 */
+	/*
+	 * Call the init and ctor for the new thread and proc.  We wait
+	 * to do this until all other structures are fairly sane.
+	 */
+	EVENTHANDLER_DIRECT_INVOKE(process_init, p);
+	EVENTHANDLER_DIRECT_INVOKE(thread_init, td);
+#ifdef KDTRACE_HOOKS
+	kdtrace_proc_ctor(p);
+	kdtrace_thread_ctor(td);
+#endif
+	EVENTHANDLER_DIRECT_INVOKE(process_ctor, p);
+	EVENTHANDLER_DIRECT_INVOKE(thread_ctor, td);
+
+	/*
+	 * Charge one process to the root real UID and to the RACCT_NPROC counter, so that
+	 * the accounting seen by chgproccnt() and racct_add_force() is consistent from the
+	 * moment proc0 exists.
+	 */
+	/*
+	 * Charge root for one process.
+	 */
+	(void)chgproccnt(p->p_ucred->cr_ruidinfo, 1, 0);
+	PROC_LOCK(p);
+	racct_add_force(p, RACCT_NPROC, 1);
+	PROC_UNLOCK(p);
+}
+/*
+ * Register proc0_init() as the first sysinit of SI_SUB_INTRINSIC, i.e. very early but
+ * after the subsystems that provide the proc/thread zones and the scheduler.
+ */
+SYSINIT(p0init, SI_SUB_INTRINSIC, SI_ORDER_FIRST, proc0_init, NULL);
+
+/*
+ * proc0_post() runs at SI_SUB_INTRINSIC_POST, once the time source has been validated
+ * (notably against the filesystem timestamp). It walks every non-PRS_NEW process under
+ * allproc_lock and stamps p_stats->p_start with the current microuptime(), then zeroes
+ * each thread's accumulated runtime and tick counters and resets its rux accounting, so
+ * that ps and getrusage(2) report a sane zero-based history rather than boot-time
+ * garbage. The per-CPU switchtime/switchticks are reset last so that the current time
+ * slice is not attributed to the boot thread.
+ */
+/* ARGSUSED*/
+/*
+ * SI_SUB_INTRINSIC_POST sysinit that finalizes per-process time accounting once the root
+ * filesystem has been mounted and the time can be trusted. It walks every non-PRS_NEW
+ * process under allproc_lock, stamps p_stats->p_start with the current microuptime(),
+ * resets the process and per-thread rux (rusage extended) accumulators and the tick
+ * counters (td_incruntime, td_runtime, td_pticks, td_sticks, td_iticks, td_uticks), so
+ * that ps(1) and getrusage(2) do not report bogus CPU time accumulated before the clock
+ * was calibrated. PROC_STATLOCK() is taken around the rux reset and thread_lock() around
+ * each thread's counters, matching the locking rules of ruxagg(). Finally it re-bases
+ * the per-CPU switchtime/switchticks so that the current time slice is measured from
+ * now.
+ */
+static void
+proc0_post(void *dummy __unused)
+{
+	struct proc *p;
+	struct thread *td;
+
+	/*
+	 * Now we can look at the time, having had a chance to verify the
+	 * time from the filesystem.  Pretend that all current threads
+	 * started now.
+	 */
+	/*
+	 * Only a shared lock on allproc_lock is needed: the loop takes PROC_LOCK on each
+	 * process individually and skips PRS_NEW processes, which are still being
+	 * constructed by fork1() and have no valid statistics.
+	 */
+	sx_slock(&allproc_lock);
+	FOREACH_PROC_IN_SYSTEM(p) {
+		PROC_LOCK(p);
+		if (p->p_state == PRS_NEW) {
+			PROC_UNLOCK(p);
+			continue;
+		}
+		microuptime(&p->p_stats->p_start);
+		PROC_STATLOCK(p);
+		ruxreset(&p->p_rux);
+		FOREACH_THREAD_IN_PROC(p, td) {
+			thread_lock(td);
+			td->td_incruntime = 0;
+			td->td_runtime = 0;
+			td->td_pticks = 0;
+			td->td_sticks = 0;
+			td->td_iticks = 0;
+			td->td_uticks = 0;
+			ruxreset(&td->td_rux);
+			thread_unlock(td);
+		}
+		PROC_STATUNLOCK(p);
+		PROC_UNLOCK(p);
+	}
+	sx_sunlock(&allproc_lock);
+	PCPU_SET(switchtime, cpu_ticks());
+	PCPU_SET(switchticks, ticks);
+}
+SYSINIT(p0post, SI_SUB_INTRINSIC_POST, SI_ORDER_FIRST, proc0_post, NULL);
+
+/*
+ * The remaining code in this file is process bootstrap glue that historically lived
+ * here: the init search path, the exec of init(8), and the creation and scheduling of
+ * PID 1. The comment records the intent that these should eventually move to their
+ * respective subsystem files.
+ */
+/*
+ ***************************************************************************
+ ****
+ **** The following SYSINIT's and glue code should be moved to the
+ **** respective files on a per subsystem basis.
+ ****
+ ***************************************************************************
+ */
+
+/*
+ * Colon-separated search path tried by start_init() when looking for init(8). INIT_PATH
+ * can override it at build time; at run time the kern_getenv("init_path") environment
+ * variable set by the loader replaces it, which is how boot -s and custom init locations
+ * work. The sysctl is read-only, exposing the effective path to userland.
+ */
+/*
+ * List of paths to try when searching for "init".
+ */
+static char init_path[MAXPATHLEN] =
+#ifdef	INIT_PATH
+    __XSTRING(INIT_PATH);
+#else
+    "/sbin/init:/sbin/oinit:/sbin/init.bak:/rescue/init";
+#endif
+SYSCTL_STRING(_kern, OID_AUTO, init_path, CTLFLAG_RD, init_path, 0,
+    "Path used to search for the init binary");
+
+/*
+ * Shutdown timeout handed to init(8). The kernel does not use the value itself; it
+ * exists only so that the sysctl knob can be read by userland, which is why the comment
+ * warns against removing it.
+ */
+/*
+ * Shutdown timeout of init(8).
+ * Unused within kernel, but used to control init(8), hence do not remove.
+ */
+#ifndef INIT_SHUTDOWN_TIMEOUT
+/*
+ * Default shutdown timeout handed to init(8) through the kern.init_shutdown_timeout
+ * sysctl. The kernel itself never uses the value; it exists so that init(8) can bound
+ * how long it waits for the remaining processes to exit during a reboot or halt. The
+ * macro allows a kernel configuration to override the 120 second default at build time.
+ */
+#define INIT_SHUTDOWN_TIMEOUT 120
+#endif
+static int init_shutdown_timeout = INIT_SHUTDOWN_TIMEOUT;
+SYSCTL_INT(_kern, OID_AUTO, init_shutdown_timeout,
+	CTLFLAG_RW, &init_shutdown_timeout, 0, "Shutdown timeout of init(8). "
+	"Unused within kernel, but used to control init(8)");
+
+/*
+ * start_init() is the last step of boot: it mounts the root filesystem, then tries each
+ * pathname in init_path until kern_execve() succeeds. It does not run in the
+ * mi_startup() thread; create_init() installs it as the kthread handler of the init
+ * process via cpu_fork_kthread_handler(), so it executes in PID 1's own context and, on
+ * success, never returns to the kernel at all.
+ */
+/*
+ * Start the initial user process; try exec'ing each pathname in init_path.
+ * The program is invoked with one argument containing the boot flags.
+ */
+/*
+ * Runs as the first thread of process 1 (installed by create_init() via
+ * cpu_fork_kthread_handler()) to bring up the root filesystem and exec /sbin/init. It
+ * calls vfs_mountroot(), wipes the GELI passphrase from the kernel environment so it is
+ * not visible to init, optionally overrides init_path[] from the kern.init_path
+ * environment variable, and then walks the colon-separated path list. For each candidate
+ * it builds a struct image_args with
+ * exec_alloc_args()/exec_args_add_fname()/exec_args_add_arg() (adding "-s" when
+ * boothowto has RB_SINGLE) and calls kern_execve(). Every allocation failure panics,
+ * because at this point there is no way to report an error to anyone. kern_execve() is
+ * expected to fail with ENOENT for a missing file and to return EJUSTRETURN on success,
+ * in which case exec_cleanup() restores the old vmspace and the function returns; the
+ * KASSERTs encode exactly that contract. If the whole path list is exhausted the kernel
+ * panics with "no init", since a system without an init process cannot be brought up.
+ */
+static void
+start_init(void *dummy)
+{
+	struct image_args args;
+	int error;
+	char *var, *path;
+	char *free_init_path, *tmp_init_path;
+	struct thread *td;
+	struct proc *p;
+	struct vmspace *oldvmspace;
+
+	/*
+	 * Close the mi_startup() boot trace region here so the two regions do not overlap in
+	 * the trace output.
+	 */
+	TSENTER();	/* Here so we don't overlap with mi_startup. */
+
+	td = curthread;
+	p = td->td_proc;
+
+	/*
+	 * Mount the root filesystem. Until this succeeds there is no filesystem to search
+	 * for init, so nothing else in this function can proceed.
+	 */
+	vfs_mountroot();
+
+	/*
+	 * Remove the GELI passphrase from the kernel environment before exec'ing init, so
+	 * that the secret is not inherited by the user process environment.
+	 */
+	/* Wipe GELI passphrase from the environment. */
+	kern_unsetenv("kern.geom.eli.passphrase");
+
+	/* For Multicons, report which console is primary to both */
+	if (boothowto & RB_MULTIPLE) {
+		if (boothowto & RB_SERIAL)
+			printf("Dual Console: Serial Primary, Video Secondary\n");
+		else
+			printf("Dual Console: Video Primary, Serial Secondary\n");
+	}
+
+	/*
+	 * Allow the loader to override the compiled-in search path through the init_path
+	 * kernel environment variable; the copy is made with strlcpy() into the fixed-size
+	 * init_path[] and the kern_getenv() allocation is released immediately.
+	 */
+	if ((var = kern_getenv("init_path")) != NULL) {
+		strlcpy(init_path, var, sizeof(init_path));
+		freeenv(var);
+	}
+	/*
+	 * strdup() a private copy of init_path because strsep() below writes NUL bytes into
+	 * the buffer it walks; free_init_path keeps the original allocation so it can be
+	 * freed once, while tmp_init_path is advanced by strsep().
+	 */
+	free_init_path = tmp_init_path = strdup(init_path, M_TEMP);
+
+	/*
+	 * Walk the colon-separated path. For each candidate, build a fresh struct image_args
+	 * with exec_alloc_args() and add the filename plus argv[0]; RB_SINGLE adds the -s
+	 * argument so that single-user boots get a shell-style init. Every allocation
+	 * failure panics, because at this point there is no way to report an error to anyone
+	 * and no init means no system.
+	 */
+	while ((path = strsep(&tmp_init_path, ":")) != NULL) {
+		if (bootverbose)
+			printf("start_init: trying %s\n", path);
+
+		memset(&args, 0, sizeof(args));
+		error = exec_alloc_args(&args);
+		if (error != 0)
+			panic("%s: Can't allocate space for init arguments %d",
+			    __func__, error);
+
+		error = exec_args_add_fname(&args, path, UIO_SYSSPACE);
+		if (error != 0)
+			panic("%s: Can't add fname %d", __func__, error);
+		error = exec_args_add_arg(&args, path, UIO_SYSSPACE);
+		if (error != 0)
+			panic("%s: Can't add argv[0] %d", __func__, error);
+		if (boothowto & RB_SINGLE)
+			error = exec_args_add_arg(&args, "-s", UIO_SYSSPACE);
+		if (error != 0)
+			panic("%s: Can't add argv[0] %d", __func__, error);
+
+		/*
+		 * kern_execve() normally does not return: on success it arranges for the thread
+		 * to return to user mode through fork_trampoline(). It returns only when the
+		 * image could not be loaded, so EJUSTRETURN here means the exec completed and
+		 * the kernel is unwinding back to the trampoline. exec_cleanup() discards the
+		 * partially built state and the old vmspace, and the function returns to the
+		 * kthread machinery which then enters user mode as init.
+		 */
+		/*
+		 * Now try to exec the program.  If can't for any reason
+		 * other than it doesn't exist, complain.
+		 *
+		 * Otherwise, return via fork_trampoline() all the way
+		 * to user mode as init!
+		 */
+		KASSERT((td->td_pflags & TDP_EXECVMSPC) == 0,
+		    ("nested execve"));
+		memset(td->td_frame, 0, sizeof(*td->td_frame));
+		oldvmspace = p->p_vmspace;
+		error = kern_execve(td, &args, NULL, oldvmspace);
+		KASSERT(error != 0,
+		    ("kern_execve returned success, not EJUSTRETURN"));
+		if (error == EJUSTRETURN) {
+			exec_cleanup(td, oldvmspace);
+			free(free_init_path, M_TEMP);
+			TSEXIT();
+			return;
+		}
+		/*
+		 * ENOENT simply means this candidate does not exist, which is normal while
+		 * walking the path; any other error is worth printing because the file was found
+		 * but could not be executed.
+		 */
+		if (error != ENOENT)
+			printf("exec %s: error %d\n", path, error);
+	}
+	/*
+	 * The whole path was exhausted: free the strdup() copy, report the searched path and
+	 * panic. A system without init cannot continue, so this is a deliberate fatal error
+	 * rather than a fallback.
+	 */
+	free(free_init_path, M_TEMP);
+	printf("init: not found in path %s\n", init_path);
+	panic("no init");
+}
+
+/*
+ * create_init() creates PID 1 by forking from thread0 rather than by building a process
+ * by hand, so that init inherits a complete, consistent copy of proc0 and vmspace0. It
+ * runs at SI_SUB_CREATE_INIT and deliberately leaves the new thread stopped (RFSTOPPED);
+ * kick_init() makes it runnable later, at SI_SUB_KTHREAD_INIT, once userspace can
+ * actually be served.
+ */
+/*
+ * Like kproc_create(), but runs in its own address space.  We do this
+ * early to reserve pid 1.  Note special case - do not make it
+ * runnable yet, init execution is started when userspace can be served.
+ */
+/*
+ * SI_SUB_CREATE_INIT sysinit that creates process 1 by forking from thread0 with
+ * fork1(). The RFSTOPPED flag is essential: init is created but left not runnable, so
+ * that the pid is reserved early while its execution is deferred until userspace can
+ * actually be served (kick_init() at SI_SUB_KTHREAD_INIT). After the fork, create_init()
+ * gives init its own credentials with crget()/crcopy() so they are divorced from the
+ * kernel's, applies the MAC and audit hooks (mac_cred_create_init(),
+ * audit_cred_proc1()), installs them with proc_set_cred(), and fixes up the thread's
+ * copy-on-write credential pointers (crcowfree() then crcowget() into
+ * td_realucred/td_ucred). proctree_lock is held exclusively across the change because
+ * the process tree and credentials must be consistent, and the old credential is
+ * released with crfree() afterwards. Finally cpu_fork_kthread_handler() arranges for
+ * start_init() to run on this thread's next dispatch.
+ */
+static void
+create_init(const void *udata __unused)
+{
+	struct fork_req fr;
+	struct ucred *newcred, *oldcred;
+	struct thread *td;
+	int error;
+
+	/*
+	 * RFFDG | RFPROC | RFSTOPPED: create a new process with its own file descriptor
+	 * group, and leave the child stopped. fr_procp receives the new proc in initproc,
+	 * and the KASSERT below confirms that PID 1 was really assigned, since much of the
+	 * kernel special-cases that pid.
+	 */
+	bzero(&fr, sizeof(fr));
+	fr.fr_flags = RFFDG | RFPROC | RFSTOPPED;
+	fr.fr_procp = &initproc;
+	error = fork1(&thread0, &fr);
+	if (error)
+		panic("cannot fork init: %d\n", error);
+	KASSERT(initproc->p_pid == 1, ("create_init: initproc->p_pid != 1"));
+	/*
+	 * Divorce init's credentials from the kernel's. A fresh credential is copied from
+	 * proc0's, tagged for MAC and audit, and installed with proc_set_cred(); the
+	 * thread's copy-on-write credential is then released and re-pointed at the new
+	 * process credential so that init does not share proc0's uidinfo, prison or MAC
+	 * label. proctree_lock is held exclusively across the change because the process
+	 * tree and credential must stay consistent, and the old credential is freed only
+	 * after the locks are dropped.
+	 */
+	/* divorce init's credentials from the kernel's */
+	newcred = crget();
+	sx_xlock(&proctree_lock);
+	PROC_LOCK(initproc);
+	initproc->p_flag |= P_SYSTEM | P_INMEM;
+	initproc->p_treeflag |= P_TREE_REAPER;
+	oldcred = initproc->p_ucred;
+	crcopy(newcred, oldcred);
+#ifdef MAC
+	mac_cred_create_init(newcred);
+#endif
+#ifdef AUDIT
+	audit_cred_proc1(newcred);
+#endif
+	proc_set_cred(initproc, newcred);
+	td = FIRST_THREAD_IN_PROC(initproc);
+	crcowfree(td);
+	td->td_realucred = crcowget(initproc->p_ucred);
+	td->td_ucred = td->td_realucred;
+	PROC_UNLOCK(initproc);
+	sx_xunlock(&proctree_lock);
+	crfree(oldcred);
+	/*
+	 * Install start_init() as the entry point of the init thread with
+	 * cpu_fork_kthread_handler(). The thread is still stopped, so this only records what
+	 * will run when kick_init() makes it runnable; from that point the boot thread's
+	 * work is done and control transfers to user mode.
+	 */
+	cpu_fork_kthread_handler(FIRST_THREAD_IN_PROC(initproc),
+	    start_init, NULL);
+}
+/*
+ * Register create_init() at SI_SUB_CREATE_INIT, which sits after SI_SUB_INTRINSIC
+ * (proc0_init) and before SI_SUB_KTHREAD_INIT (kick_init), so that PID 1 exists before
+ * anything tries to schedule it.
+ */
+SYSINIT(init, SI_SUB_CREATE_INIT, SI_ORDER_FIRST, create_init, NULL);
+
+/*
+ * kick_init() makes PID 1 runnable. Splitting creation (SI_SUB_CREATE_INIT) from
+ * scheduling (SI_SUB_KTHREAD_INIT) leaves a window in which the rest of the kernel can
+ * finish initialising while PID 1 is reserved but parked, so that init cannot run before
+ * the subsystems it depends on are ready.
+ */
+/*
+ * Make it runnable now.
+ */
+/*
+ * SI_SUB_KTHREAD_INIT sysinit that makes process 1 runnable. Until now init was created
+ * with RFSTOPPED so that its pid was reserved but it could not be scheduled before the
+ * system was able to serve userspace; kick_init() sets TD_CAN_RUN and queues the thread
+ * with sched_add(td, SRQ_BORING), after which start_init() runs and execs /sbin/init.
+ */
+static void
+kick_init(const void *udata __unused)
+{
+	struct thread *td;
+
+	/*
+	 * Take the thread lock before setting TD_CAN_RUN and calling sched_add() with
+	 * SRQ_BORING, the standard request queue for a thread that is being made runnable
+	 * rather than preempting the current one.
+	 */
+	td = FIRST_THREAD_IN_PROC(initproc);
+	thread_lock(td);
+	TD_SET_CAN_RUN(td);
+	sched_add(td, SRQ_BORING);
+}
+/*
+ * Register kick_init() at SI_ORDER_MIDDLE of SI_SUB_KTHREAD_INIT, the subsystem whose
+ * whole purpose is to start the kernel threads that were created earlier.
+ */
+SYSINIT(kickinit, SI_SUB_KTHREAD_INIT, SI_ORDER_MIDDLE, kick_init, NULL);
+
+/*
+ * DDB support for inspecting the sysinit machinery at a debugger prompt: show sysinit
+ * dumps every entry, first those already executed and then those still pending.
+ */
+/*
+ * DDB(4).
+ */
+#ifdef DDB
+/*
+ * Print one sysinit entry, resolving both the struct sysinit address and its function
+ * pointer to symbol names when DDB can. The xprint macro routes output to db_printf()
+ * when called from the debugger and to printf() otherwise, so the same code serves both
+ * contexts.
+ */
+static void
+db_show_print_syinit(struct sysinit *sip, bool ddb)
+{
+	const char *sname, *funcname;
+	c_db_sym_t sym;
+	db_expr_t  offset;
+
+/*
+ * Local helper macro for db_show_print_syinit() that routes output to db_printf() when
+ * the caller is running inside DDB and to printf() otherwise. It is undefined at the end
+ * of the function so the name does not leak into the rest of the file; the ddb flag
+ * exists because the same formatting code is reused from contexts where db_printf()
+ * would be inappropriate.
+ */
+#define xprint(...)							\
+	if (ddb)							\
+		db_printf(__VA_ARGS__);					\
+	else								\
+		printf(__VA_ARGS__)
+
+	if (sip == NULL) {
+		xprint("%s: no sysinit * given\n", __func__);
+		return;
+	}
+
+	sym = db_search_symbol((vm_offset_t)sip, DB_STGY_ANY, &offset);
+	db_symbol_values(sym, &sname, NULL);
+	sym = db_search_symbol((vm_offset_t)sip->func, DB_STGY_PROC, &offset);
+	db_symbol_values(sym, &funcname, NULL);
+	xprint("%s(%p)\n", (sname != NULL) ? sname : "", sip);
+	xprint("  %#08x %#08x\n", sip->subsystem, sip->order);
+	xprint("  %p(%s)(%p)\n",
+	    sip->func, (funcname != NULL) ? funcname : "", sip->udata);
+#undef xprint
+}
+
+/*
+ * The show sysinit command. It walks sysinit_done_list first (entries already run) and
+ * then sysinit_list (entries still queued), printing subsystem, order and the resolved
+ * function and argument for each. DB_CMD_MEMSAFE marks the command as safe to run with
+ * memory that may be inaccessible, and db_pager_quit lets the operator abort a long
+ * listing.
+ */
+DB_SHOW_COMMAND_FLAGS(sysinit, db_show_sysinit, DB_CMD_MEMSAFE)
+{
+	struct sysinit *sip;
+
+	db_printf("SYSINIT vs Name(Ptr)\n");
+	db_printf("  Subsystem  Order\n");
+	db_printf("  Function(Name)(Arg)\n");
+	STAILQ_FOREACH(sip, &sysinit_done_list, next) {
+		db_show_print_syinit(sip, true);
+		if (db_pager_quit)
+			return;
+	}
+	STAILQ_FOREACH(sip, &sysinit_list, next) {
+		db_show_print_syinit(sip, true);
+		if (db_pager_quit)
+			break;
+	}
+}
+#endif /* DDB */
