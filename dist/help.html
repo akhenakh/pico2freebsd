@@ -34,10 +34,11 @@
     </a>
     <nav class="nav" aria-label="Primary">
       <a class="" href="index.html">Home</a>
+      <a class="" href="boot.html">Boot Guide</a>
       <a class="" href="boot-sequence.html">Boot Sequence</a>
       <a class="" href="files.html">Source Files</a>
       <a class="" href="demo/index.html">Web Demo</a>
-      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream FreeBSD ↗</a>
+      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream ↗</a>
       <a class="active" href="help.html">Help</a>
     </nav>
     <div class="topbar-actions">
@@ -67,6 +68,7 @@
     <a href="#scope">Scope: port code + mirrors</a>
     <a href="#map">Source map</a>
     <a href="#ai">AI annotations</a>
+    <a href="#bootguide">Boot Guide</a>
     <a href="#boot">Follow the boot sequence</a>
     <a href="#demo">Web Demo</a>
     <a href="#search">Search, anchors &amp; theme</a>
@@ -98,9 +100,15 @@
       <p>Annotated files carry an <span class="badge annotated">Annotated</span> badge and open on the <strong>Side by side</strong> tab: the real Pygments-highlighted source on the left, with the explanations aligned to the exact original line on the right by diffing comment-stripped code lines. The <strong>Source</strong> tab shows the unmodified source and the <strong>Commented code</strong> tab shows the complete annotated copy with the comments inserted. Files longer than 400 lines are paginated with a pager on each tab; page links keep the active view via <code>?view=annotated|source|commented</code> and line anchors remain global (<code>#L</code>, <code>#S</code>, <code>#A</code>). Sidecars live under <code>annotations/</code> as <code>&lt;file&gt;.annotated.Qwen4-35B-A3B</code>; the annotator used the same <code>freebsd-src-comment</code> binary, local llama.cpp server, boot-context summaries in <code>scripts/annotator-content/</code>, and a port-specific symbol/call-graph SQLite index. Generated headers under <code>freebsd/include/opt/</code> are shown unannotated because they are one-line configuration snippets.</p>
     </section>
 
+    <section id="bootguide" class="help-section">
+      <h2>Boot Guide</h2>
+      <p>The <a href="boot.html">Boot Guide</a> is a curated reading path through how Pico2BSD boots on the RP2350: the two-core image handoff from the Pico SDK program to the FreeBSD reset vector, <code>start.S</code> and <code>mi_startup()</code>, the real FreeBSD SYSINIT walk with the port's own handlers, no-MMU VM/UMA, the Cortex-M33 timer and ULE scheduler, MPU/PSP userland, imported FreeBSD networking, the CYW43439 raw bridge, flash-backed SSH host keys, kernel SSH-2 and the interactive <code>/dev/console</code> shell.</p>
+      <p>The guide has explanatory prose followed by an ordered <strong>Boot and reading sequence</strong>. Each step opens the local source file at the relevant line and offers a direct <strong>Read annotated</strong> link when a sidecar exists. Guide prose and sequence summaries link source paths and <code>path:line</code> references to local port or mirrored upstream pages (and to <code>freebsd-commented</code> only for files outside the mirror).</p>
+    </section>
+
     <section id="boot" class="help-section">
       <h2>Follow the boot sequence</h2>
-      <p><strong>Follow Boot Sequence</strong> is a real console capture of the final <code>build/freebsd.elf</code> image booting on the rp2350sim <code>pico2bsd</code> board. Every line is collapsed by default; click a line to expand its explanation and source references.</p>
+      <p><strong>Follow Boot Sequence</strong> is the real console capture of the final <code>build/freebsd.elf</code> image booting on the rp2350sim <code>pico2bsd</code> board; it is the chronological companion to the curated <a href="boot.html">Boot Guide</a>. Every line is collapsed by default; click a line to expand its explanation and source references.</p>
       <ul class="help-list">
         <li><strong>Stages</strong> — kernel entry/banner, SYSINIT subsystems, userland VFS tests, loopback/Ethernet/SSH startup, console prompt with concurrent fork tests, and self-test completion.</li>
         <li><strong>Local references</strong> open the port source file or mirrored upstream file (for example <code>sys/kern/init_main.c</code>, <code>sys/netinet/if_ether.c</code>, <code>sys/netinet/tcp_input.c</code>) at the exact line in this viewer.</li>
@@ -134,7 +142,7 @@
     <section id="pipeline" class="help-section">
       <h2>How it is built</h2>
       <ul class="help-list">
-        <li><code>scripts/build_site.py</code> collects the port-specific file set, loads the <code>annotations/</code> sidecars, aligns comments to original lines with the same diffview rules as <code>freebsd-src-comment</code>, highlights source with Pygments using Chroma-compatible token classes, renders pages and writes <code>data/search.js</code>. Static assets (CSS, JS, Iosevka font, Beastie) are vendored under <code>scripts/site/assets/</code> from the same design as <code>freebsd-src-comment</code>.</li>
+        <li><code>scripts/build_site.py</code> collects the port files plus the 39 mirrored upstream files under <code>sys/</code>, loads the <code>annotations/</code> sidecars, aligns comments to original lines with the same diffview rules as <code>freebsd-src-comment</code>, highlights source with Pygments using Chroma-compatible token classes, renders pages (including <code>boot.html</code> from <code>scripts/site/boot-guide.md</code> + <code>boot-sequence.json</code> and the captured boot trace), and writes <code>data/search.js</code>. Static assets (CSS, JS, Iosevka font, Beastie) are vendored under <code>scripts/site/assets/</code> from the same design as <code>freebsd-src-comment</code>.</li>
         <li>Annotations are generated with <code>freebsd-src-comment annotate -provider openaicompat -base-url http://127.0.0.1:11434/v1 -model Qwen4-35B-A3B -annotation-version Qwen4-35B-A3B ...</code> against the local llama.cpp server and a port-only SQLite index built from this repository; sidecars are committed under <code>annotations/</code>.</li>
         <li><code>scripts/build_wasm_dist.sh</code> applies the minimal <code>scripts/rp2350sim-pico2bsd.patch</code> (Pico2BSD board, browser-local CYW43439 responder, keep the CYW43439 model in the browser) to the pinned upstream rp2350sim snapshot (hardware-parity fixes included), builds the Shirei UI into <code>dist/demo/</code>, injects <code>rp2350simDefaults</code>, and preserves the viewer at the site root.</li>
         <li>The GitHub Pages workflow checks out the same pinned rp2350sim commit, rebuilds the viewer, rebuilds the WASM demo and deploys <code>dist/</code>.</li>

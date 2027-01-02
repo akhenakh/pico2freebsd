@@ -34,10 +34,11 @@
     </a>
     <nav class="nav" aria-label="Primary">
       <a class="active" href="index.html">Home</a>
+      <a class="" href="boot.html">Boot Guide</a>
       <a class="" href="boot-sequence.html">Boot Sequence</a>
       <a class="" href="files.html">Source Files</a>
       <a class="" href="demo/index.html">Web Demo</a>
-      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream FreeBSD ↗</a>
+      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream ↗</a>
       <a class="" href="help.html">Help</a>
     </nav>
     <div class="topbar-actions">
@@ -63,7 +64,7 @@
     <div class="hero-stats">
       <div><strong>134</strong><span>port files</span></div>
       <div><strong>39</strong><span>upstream mirrors</span></div>
-      <div><strong>86,495</strong><span>source lines</span></div>
+      <div><strong>86,746</strong><span>source lines</span></div>
       <div><strong>69</strong><span>annotated files</span></div>
       <div><strong>64</strong><span>boot trace lines</span></div>
       <div><strong>6</strong><span>boot stages</span></div>
@@ -82,14 +83,21 @@
 
 <div class="path-grid">
   <div class="path-card path-card-primary">
-    <div class="path-tag">Path 01 · Guided</div>
+    <div class="path-tag">Path 01 · Guided reading</div>
+    <h2><a href="boot.html">How Pico2BSD boots on the RP2350</a></h2>
+    <p>The curated boot guide: RP2350 reset and two-core handoff, <code>mi_startup()</code> and the SYSINIT walk, no-MMU VM/UMA, ULE scheduler, MPU/PSP userland, imported FreeBSD networking, CYW43439 raw Ethernet, kernel SSH-2 and the interactive shell. A numbered sequence links every step to local port and mirrored upstream source, with annotated views where available.</p>
+    <div class="path-meta">Guided prose + ordered sequence <span>·</span> RP2350 · Cortex-M33 · no MMU</div>
+    <a class="path-cta" href="boot.html">Open the boot guide →</a>
+  </div>
+  <div class="path-card">
+    <div class="path-tag">Path 02 · Guided capture</div>
     <h2><a href="boot-sequence.html">Follow the boot sequence</a></h2>
     <p>A real console capture of the final combined image booting on rp2350sim: kernel entry, FreeBSD SYSINITs, UMA/ramfs/userland tests, loopback TCP, DHCP/ARP/NTP, kernel SSH-2 and the interactive console shell. Click any line to expand its explanation and source references.</p>
-    <div class="path-meta">64 console lines <span>·</span> 6 boot stages <span>·</span> local port refs + upstream FreeBSD refs</div>
+    <div class="path-meta">64 console lines <span>·</span> 6 boot stages <span>·</span> local port/mirror refs + external upstream refs</div>
     <a class="path-cta" href="boot-sequence.html">Open the captured boot trace →</a>
   </div>
   <div class="path-card">
-    <div class="path-tag">Path 02 · Reference</div>
+    <div class="path-tag">Path 03 · Reference</div>
     <h2><a href="files.html">Browse the local source files</a></h2>
     <p>The code that differs from upstream FreeBSD 15.2 — port glue under <code>freebsd/sys/arm/rp2350/</code>, userland and port headers, the two patches, the core-1 raw CYW43439 bridge, board definitions and build/test tooling — plus 39 mirrored unmodified FreeBSD 15.2 kernel files under <code>sys/</code>. 69 files carry side-by-side AI annotations generated with the local <code>Qwen4-35B-A3B</code> model.</p>
     <div class="path-meta">173 files (134 port + 39 upstream mirrors) across 18 directory groups <span>·</span> 69 annotated <span>·</span> 2 upstream patches</div>
@@ -97,14 +105,14 @@
     <a class="link" href="files.annotated.html">Browse annotated files only →</a>
   </div>
   <div class="path-card">
-    <div class="path-tag">Path 03 · Live</div>
+    <div class="path-tag">Path 04 · Live</div>
     <h2><a href="demo/index.html">Run the Web Demo</a></h2>
     <p>The rp2350sim Shirei UI compiled to WebAssembly with this same <code>pico2bsd</code> firmware. Boots FreeBSD 15.2 on core 0 with the raw CYW43439 bridge on core 1, entirely in the browser. Open the Console tab, click the panel and type <code>help</code>, <code>uname -a</code> or <code>ifconfig -a</code>.</p>
     <div class="path-meta">WASM rp2350sim · console shell · no host sockets</div>
     <a class="path-cta" href="demo/index.html">Open the Web Demo →</a>
   </div>
   <div class="path-card">
-    <div class="path-tag">Path 04 · External</div>
+    <div class="path-tag">Path 05 · External</div>
     <h2><a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Full FreeBSD tree on freebsd-commented ↗</a></h2>
     <p>The 39 imported FreeBSD 15.2 kernel sources compiled by this port — <code>init_main.c</code>, <code>sched_ule.c</code>, VM/UMA, locks, mbuf/socket/netinet, Ethernet/ARP/route — are mirrored locally under <code>sys/</code>, including the 25 upstream annotation sidecars available for them. The full upstream tree and the remaining upstream annotations stay in the external browser.</p>
     <div class="path-meta">Mirror in <code>sys/</code> · <code>39</code> files · external <code>https://akhenakh.github.io/freebsd-commented</code></div>
@@ -255,7 +263,7 @@
   <div class="feature-grid">
     <div class="feature"><h3>Annotated by local AI</h3><p>Port code is annotated with the same <code>freebsd-src-comment</code> annotator and local llama.cpp <code>Qwen4-35B-A3B</code> model used for the upstream browser. File pages offer side-by-side annotations aligned by line diff plus the full commented copy.</p></div>
     <div class="feature"><h3>Honest scope boundary</h3><p>Port-specific and patched code is rendered locally together with the 39 mirrored imported FreeBSD 15.2 kernel files; the rest of upstream stays external. Port pages carry chips for the upstream files they wrap, and boot-trace references open local mirror pages when available, otherwise <code>freebsd-commented</code>.</p></div>
-    <div class="feature"><h3>Real trace, real demo</h3><p>The boot trace is captured from a real rp2350sim console run of the final ELF image. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
+    <div class="feature"><h3>Guided path + real trace</h3><p>The <a href="boot.html">Boot Guide</a> curates the reading order from reset to shell; <a href="boot-sequence.html">Follow Boot Sequence</a> shows the real captured rp2350sim console run, line by line. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
   </div>
 </section>
 

@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Boot Guide · Pico2BSD (FreeBSD 15.2 on RP2350)</title>
+<meta name="description" content="Guided reading path through how Pico2BSD boots on the RP2350, from reset and mi_startup() through VM/UMA, scheduler, userland, networking, SSH and shell.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("theme");
+    if (saved !== "light" && saved !== "dark") {
+      saved = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) {
+    document.documentElement.setAttribute("data-theme", "dark");
+  }
+})();
+</script>
+<link rel="stylesheet" href="assets/chroma.css">
+<link rel="stylesheet" href="assets/chroma-light.css">
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/pico2bsd.css">
+</head>
+<body data-root="" data-search-src="data/search.js">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">P</span>
+      <span class="brand-text">Pico2BSD <small>RP2350 · FreeBSD 15.2</small></span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a class="" href="index.html">Home</a>
+      <a class="active" href="boot.html">Boot Guide</a>
+      <a class="" href="boot-sequence.html">Boot Sequence</a>
+      <a class="" href="files.html">Source Files</a>
+      <a class="" href="demo/index.html">Web Demo</a>
+      <a class="" href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">Upstream ↗</a>
+      <a class="" href="help.html">Help</a>
+    </nav>
+    <div class="topbar-actions">
+      <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>
+      </button>
+      <button class="search-trigger" id="search-open" type="button" aria-label="Search files">
+        <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+        <span class="search-label">Search files</span>
+        <kbd>/</kbd>
+      </button>
+    </div>
+  </div>
+</header>
+<main id="main">
+
+<header class="page-head">
+  <div class="eyebrow">Path 01 · Guided reading</div>
+  <h1>How Pico2BSD boots on the RP2350</h1>
+  <p class="page-lede">From the RP2350 boot ROM and the two-core image handoff to <code>mi_startup()</code>, the SYSINIT walk, no-MMU VM/UMA, the Cortex-M33 scheduler, unprivileged Thumb userland, imported FreeBSD networking, kernel SSH-2 and the <code>/dev/console</code> shell. Every numbered step links to local port or mirrored upstream source, with annotated views where available.</p>
+  <div class="page-meta">
+    <span class="pill">28 sequence steps</span>
+    <span class="pill">24 of 28 files annotated</span>
+    <span class="pill">RP2350 · Cortex-M33 · no MMU</span>
+    <a class="pill" href="boot-sequence.html">Follow captured Pico2BSD boot →</a>
+  </div>
+</header>
+
+<article class="prose">
+<p>This guide follows Pico2BSD on the Raspberry Pi RP2350 from the boot ROM and the two-core image handoff, through the Cortex-M33 reset code and the real FreeBSD <code>mi_startup()</code> SYSINIT walk, into the no-MMU VM/UMA setup, the ramfs and unprivileged Thumb userland, the imported FreeBSD mbuf/socket/netinet stack, the CYW43439 <code>et0</code> raw Ethernet bridge, the kernel SSH-2 server and the interactive <code>/dev/console</code> shell.</p>
+<p>Pico2BSD has no bootloader and no <code>init(8)</code>: the RP2350 boot ROM starts a combined image from flash, a small Pico SDK program runs on core 0 and launches a raw CYW43439 Ethernet bridge on core 1, then core 0 jumps to the FreeBSD 15.2 kernel linked at <code>0x10100000</code>. Port glue lives under <code>src/</code> and <code>freebsd/sys/arm/rp2350/</code>; the 39 imported FreeBSD 15.2 kernel files are mirrored under <code>sys/</code> for reading and annotations, while the build itself compiles them from the external FreeBSD 15.2 source tree with the two small patches in <code>freebsd/patches/</code>.</p>
+<p>Files marked <strong>Annotated</strong> have an AI-assisted walkthrough in side-by-side and commented-code tabs. The captured simulator boot is also available separately in <strong>Follow Boot Sequence</strong> (<code>boot-sequence.html</code>), line by line with its own source references.</p>
+<h2>1. From the RP2350 boot ROM to C code</h2>
+<p>The RP2350 boot ROM loads the packaged image from flash at <code>0x10000000</code>. In the combined build the core-1 Pico SDK runtime occupies <code>0x10000000</code>, while the FreeBSD kernel is linked at <code>0x10100000</code>; <code><a class="ref file-ref" href="file/freebsd/merge_image.py.html">freebsd/merge_image.py</a></code> preserves each PT_LOAD segment&#x27;s VMA/LMA pair (<code>.data</code> has a flash load image in SRAM) and <code><a class="ref file-ref" href="file/scripts/build_uf2.sh.html">scripts/build_uf2.sh</a></code> packs every flash segment for UF2 flashing. On reset core 0 enters the Pico SDK <code>main()</code> in <code><a class="ref file-ref" href="file/src/main.c.html">src/main.c</a></code>: it launches <code>core1_main()</code> on core 1 with a private stack, then waits up to 15 seconds for <code>rb_shared.ready</code> while core 1 initialises the CYW43439, joins Wi-Fi and starts the raw bridge. Core 0 then masks interrupts, reads the reset vector at <code>FREEBSD_FLASH_BASE</code> (<code>0x10100000</code>) and branches to it. Core 1 stays in its poll loop forever, forwarding raw Ethernet frames through the shared-SRAM rings and parking itself in SRAM whenever core 0 needs the boot ROM flash service.</p>
+<p>Control lands at <code>reset</code> in <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/start.S.html">freebsd/sys/arm/rp2350/start.S</a></code>. The vector table wires every fault to <code>fault_handler</code> (<code>rp_fault_report</code>), USBCTRL IRQ 14 to <code>usbctrl_irq_handler</code>, and PendSV/SysTick to the scheduler handlers in <code>context.S</code>. <code>reset</code> sets <code>msp</code> to <code>__stack_top</code>, copies initialized <code>.data</code> from its flash LMA to SRAM, zeroes <code>.bss</code>, calls <code>rp2350_console_init()</code> to configure UART0 (PL011, 115200 8N1) and the USB device pins, calls <code>rp2350_sched_early_init()</code> to establish the early lock/scheduler state, enables interrupts with <code>cpsie i</code>, and calls FreeBSD&#x27;s <code>mi_startup()</code>.</p>
+<h2>2. <code>mi_startup()</code> and the SYSINIT walk</h2>
+<p>Pico2BSD runs the real upstream <code><a class="ref file-ref" href="file/sys/kern/init_main.c.html">sys/kern/init_main.c</a></code>. The first patch, <code><a class="ref file-ref" href="file/freebsd/patches/0001-rp2350-init-main-no-proc0.patch.html">freebsd/patches/0001-rp2350-init-main-no-proc0.patch</a></code>, compiles out the proc0/PID-1 glue block (<code>proc0_init</code> and the <code>create_init</code>/<code>start_init</code>/<code>kick_init</code> SYSINITs) when <code>RP2350_INIT_NO_PROC0</code> is defined, because this port has no <code>init(8)</code> process table bootstrapped from proc0; the port boots its own kernel threads and flat Thumb userland instead. Everything else in <code>mi_startup()</code> is untouched: it sorts the linker set <code>sysinit_set</code> by <code>(subsystem, order)</code> and invokes each <code>struct sysinit</code> function in order. The banner&#x27;s copyright, version, compiler and 32-bit deprecation lines all come from this real FreeBSD SYSINIT path.</p>
+<p>The port adds its own SYSINIT handlers alongside the imported FreeBSD ones:</p>
+<ul><li>At <code>SI_SUB_VM</code>, <code>rp2350_vm_init()</code> (<code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.p2.html#L413">freebsd/sys/arm/rp2350/vm_stubs.c:413</a></code>) populates the FreeBSD <code>vm_page</code> array from SRAM and bootstraps UMA; <code>rp2350_vm_selftest()</code> runs at <code>SI_SUB_VM_CONF</code>.</li><li>At <code>SI_SUB_VFS</code>, <code>rp_vfs_init()</code> (<code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p8.html#L2843">freebsd/sys/arm/rp2350/vfs.c:2843</a></code>) mounts the in-memory ramfs over real FreeBSD vnode/VOP interfaces, creates <code>/dev</code> vnodes and copies the flat userland blob into SRAM at <code>0x20078000</code>.</li><li>At <code>SI_SUB_PROTO_DOMAIN</code>, <code>rp_net_init()</code> (<code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/net.c.p3.html#L1016">freebsd/sys/arm/rp2350/net.c:1016</a></code>) brings up loopback <code>lo0</code> around the imported mbuf/socket/netinet stack, and <code>rp_eth_init()</code> (<code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.p2.html#L614">freebsd/sys/arm/rp2350/ethernet.c:614</a></code>) registers <code>et0</code> over the core-1 raw bridge and calls FreeBSD <code>ether_ifattach()</code>.</li><li>At <code>SI_SUB_LAST</code>, the port&#x27;s ordered SYSINITs spawn the selftest and service kthreads: <code>rp_sched_start()</code> (sx/sleepqueue/callout selftest), <code>rp_vfs_start()</code> (enter userland), <code>rp_net_start()</code> (TCP/UDP loopback and retransmit stress tests), <code>rp_eth_start()</code> (DHCP/ARP/NTP selftest), <code>rp_sshd_start()</code> (kernel SSH-2 listener), <code>rp_console_shell_start()</code> (interactive <code>/dev/console</code> shell), plus <code>rp2350_machdep_init()</code> reporting machine-dependent initialization complete and SysTick enabled.</li></ul>
+<h2>3. Memory, scheduler and user isolation without an MMU</h2>
+<p>The Cortex-M33 has no MMU, so <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.html">freebsd/sys/arm/rp2350/vm_stubs.c</a></code> supplies an identity pmap, contiguous physical-page allocation, and a minimal <code>kmem</code> layer on top of the real imported FreeBSD <code><a class="ref file-ref" href="file/sys/vm/uma_core.c.html">sys/vm/uma_core.c</a></code> and <code><a class="ref file-ref" href="file/sys/vm/vm_page.c.html">sys/vm/vm_page.c</a></code>. The linker script places the combined kernel at <code>0x20008000</code> with the flat userland image at <code>0x20078000</code> and the FreeBSD stack top at <code>0x2007f000</code>; only about 61 4 KiB VM pages (~244 KiB) remain free after boot, so kernel kthread stacks are 4 KiB and large buffers are kept off stacks. <code>vm_page_startup()</code> and UMA start with <code>uma_startup1()</code>, while <code>uma_startup2()</code> through <code>uma_startup4()</code> run from later SYSINIT stages; <code>uma_zalloc_arg()</code> and <code>uma_zfree_arg()</code> allocate and free all kernel objects and network mbufs.</p>
+<p>The scheduler is the real imported FreeBSD ULE (<code><a class="ref file-ref" href="file/sys/kern/sched_ule.c.html">sys/kern/sched_ule.c</a></code>), with the second patch <code><a class="ref file-ref" href="file/freebsd/patches/0002-rp2350-sched-shim-no-ifunc.patch.html">freebsd/patches/0002-rp2350-sched-shim-no-ifunc.patch</a></code> replacing IFUNC dispatch in <code>sched_shim.c</code> with direct ULE calls that the soft-float Thumb toolchain can link. <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/sched.c.html">freebsd/sys/arm/rp2350/sched.c</a></code> supplies the Cortex-M33 machine layer: RP2350 TIMER0 timebase and 100 Hz SysTick, DPCPU bootstrap, cooperative <code>cpu_idle()</code> polling of callouts and the console, kthread creation (<code>rp_kthreads</code>, nine or ten 4 KiB stacks), <code>cpu_switch</code>, and PendSV userland preemption. <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/context.S.html">freebsd/sys/arm/rp2350/context.S</a></code> holds the <code>rp2350_switch</code>/<code>rp2350_throw</code> context switches, <code>rp_user_enter</code>, the SVC syscall trampoline and the SysTick/PendSV/USBCTRL exception entry stubs. Userland executes unprivileged on PSP inside PMSAv8 MPU regions configured by <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html">freebsd/sys/arm/rp2350/vfs.c</a></code>, with per-process stacks isolated from kernel SRAM.</p>
+<p>The console is owned by <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/machdep.c.html">freebsd/sys/arm/rp2350/machdep.c</a></code>: UART0 before USB enumeration, then the USB CDC ACM device in <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/usb_cdc.c.html">freebsd/sys/arm/rp2350/usb_cdc.c</a></code> (EP0 control, EP2 bulk IN/OUT, USBCTRL IRQ 14 plus polled fallback, and a TX ring that buffers boot output until the host asserts DTR). Input from UART0 and USB bulk OUT feeds one shared RX ring used by <code>/dev/console</code>. Reserved flash sectors at <code>0x3fe000</code> and <code>0x3ff000</code> store <code>authorized_keys</code> and the SSH host key through <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/rp_flash.c.html">freebsd/sys/arm/rp2350/rp_flash.c</a></code>, which invokes the RP2350 boot ROM <code>flash_op</code> service with the flash lock held while core 1 parks in SRAM; <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/trng.c.html">freebsd/sys/arm/rp2350/trng.c</a></code> supplies hardware entropy for ECDSA host-key generation.</p>
+<h2>4. Networking, SSH and the interactive shell</h2>
+<p>Core 1 in <code><a class="ref file-ref" href="file/src/main.c.html">src/main.c</a></code> and <code><a class="ref file-ref" href="file/src/rawbridge.c.html">src/rawbridge.c</a></code> drives the CYW43439 with <code>CYW43_LWIP=0</code> and no lwIP, mbedTLS or SSH. It polls the Wi-Fi firmware, tracks association with an asynchronous join/retry state machine, and exchanges raw Ethernet frames with core 0 through the shared-SRAM TX/RX rings defined in <code><a class="ref file-ref" href="file/src/rawbridge_abi.h.html">src/rawbridge_abi.h</a></code>. Core 0&#x27;s <code>et0</code> driver (<code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html">freebsd/sys/arm/rp2350/ethernet.c</a></code>) wraps those rings in a FreeBSD <code>ifnet</code>: <code>rp_eth_transmit()</code> writes outgoing mbufs into the TX ring, and the receive path drains the RX ring into the imported <code><a class="ref file-ref" href="file/sys/net/if_ethersubr.c.html">sys/net/if_ethersubr.c</a></code> <code>ether_input()</code> path. Unmodified FreeBSD 15.2 files mirrored under <code>sys/net</code>, <code>sys/netinet</code> and <code>sys/crypto/siphash</code> provide the Ethernet framing, ARP (<code><a class="ref file-ref" href="file/sys/netinet/if_ether.c.html">sys/netinet/if_ether.c</a></code> + <code><a class="ref file-ref" href="file/sys/net/if_llatbl.c.html">sys/net/if_llatbl.c</a></code>), route/radix lookup, mbuf/socket handling and IPv4/TCP/UDP transport.</p>
+<p><code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/dhcp.c.html">freebsd/sys/arm/rp2350/dhcp.c</a></code> sends DHCPDISCOVER/REQUEST through a FreeBSD UDP socket, parses OFFER/ACK and reconfigures <code>et0</code>, the default route and resolver; <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/dns.c.html">freebsd/sys/arm/rp2350/dns.c</a></code> resolves A records over UDP; <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html">freebsd/sys/arm/rp2350/ethernet.c</a></code>&#x27;s boot selftest performs the ARP and UDP/NTP checks. The kernel-resident SSH-2 server in <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/sshd.c.html">freebsd/sys/arm/rp2350/sshd.c</a></code> runs on a FreeBSD TCP listening socket, uses mbedTLS for key exchange and encryption with the per-device ECDSA P-256 host key (or a provisioned RSA key), verifies password or RSA public-key authentication through <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/ssh_auth.c.html">freebsd/sys/arm/rp2350/ssh_auth.c</a></code>, and serves exec/interactive shell sessions. Both SSH and the local <code>/dev/console</code> shell (<code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/console_shell.c.html">freebsd/sys/arm/rp2350/console_shell.c</a></code>) dispatch commands through the shared engine in <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/shell.c.html">freebsd/sys/arm/rp2350/shell.c</a></code>.</p>
+<h2>5. How to read this tree</h2>
+<p>Use the ordered sequence below as a guided tour: it follows the reset and handoff path into the FreeBSD SYSINIT framework, then visits memory, scheduling, user isolation, console, networking, SSH, flash persistence and the shell in the order they come alive at boot.</p>
+<p>Each step opens a local source page: port code lives under <code>src/</code> and <code>freebsd/</code>, while the imported FreeBSD 15.2 files mirrored under <code>sys/</code> are unmodified copies with their existing upstream <code>Qwen4-35B-A3B</code> annotation sidecars where available. A file page shows the untouched source and, when an annotation sidecar exists, <strong>Side by side</strong> and <strong>Commented code</strong> tabs aligned by line diff. References to the 39 mirrored upstream files open locally at the exact line; other upstream FreeBSD files open in <code>freebsd-commented</code>. For a live chronological view of the same boot, open <strong>Follow Boot Sequence</strong>.</p>
+</article>
+
+<section class="sequence" id="sequence">
+  <div class="section-head">
+    <div>
+      <div class="eyebrow">Ordered walkthrough</div>
+      <h2>Boot and reading sequence</h2>
+    </div>
+    <span class="muted">24 of 28 files annotated</span>
+  </div>
+  <ol class="sequence-list">
+    <li class="seq-step" id="step-1">
+      <div class="seq-num">1</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Boot entry</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/src/main.c.html#L180">Two-core handoff into the FreeBSD image</a></h3>
+        <p class="seq-summary">The RP2350 boot ROM starts the Pico SDK program on core 0. main() launches core1_main() on core 1, waits for rb_shared.ready, masks interrupts and jumps to the FreeBSD reset vector at 0x10100000.</p>
+        <div class="seq-file">
+          <code>src/main.c</code>
+          <span class="seq-links"><a class="link" href="file/src/main.c.html#L180">Read source</a><a class="link strong" href="file/src/main.c.html#annotated">Read annotated</a></span>
+          <span class="muted">199 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-2">
+      <div class="seq-num">2</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Core 1 bridge</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/src/rawbridge_abi.h.html#L29">Shared-SRAM raw bridge ABI</a></h3>
+        <p class="seq-summary">struct rb_shared defines the TX/RX ring slots, link and Wi-Fi status, and the flash parking handshake exchanged between the Pico SDK core-1 program and FreeBSD et0 on core 0.</p>
+        <div class="seq-file">
+          <code>src/rawbridge_abi.h</code>
+          <span class="seq-links"><a class="link" href="file/src/rawbridge_abi.h.html#L29">Read source</a><a class="link strong" href="file/src/rawbridge_abi.h.html#annotated">Read annotated</a></span>
+          <span class="muted">52 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-3">
+      <div class="seq-num">3</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Core 1 bridge</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/src/rawbridge.c.html#L156">Core-1 CYW43439 raw Ethernet frame pump</a></h3>
+        <p class="seq-summary">rawbridge_init(), cyw43 callbacks and rawbridge_poll() move raw Ethernet frames between the CYW43439 firmware and the shared-SRAM rings without lwIP or SSH on core 1.</p>
+        <div class="seq-file">
+          <code>src/rawbridge.c</code>
+          <span class="seq-links"><a class="link" href="file/src/rawbridge.c.html#L156">Read source</a><a class="link strong" href="file/src/rawbridge.c.html#annotated">Read annotated</a></span>
+          <span class="muted">183 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-4">
+      <div class="seq-num">4</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Boot entry</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/start.S.html#L41">RP2350 reset vector and .data copy</a></h3>
+        <p class="seq-summary">reset sets the stack, copies initialized .data from its flash LMA into SRAM, zeros .bss, calls rp2350_console_init() and rp2350_sched_early_init(), enables interrupts and calls FreeBSD mi_startup().</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/start.S</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/start.S.html#L41">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/start.S.html#annotated">Read annotated</a></span>
+          <span class="muted">64 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-5">
+      <div class="seq-num">5</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Boot entry</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/machdep.c.html#L216">Console, panic, dmesg and machine SYSINIT</a></h3>
+        <p class="seq-summary">Owns UART0 early setup and the shared console RX ring, multiplexes output to USB CDC once enumerated, provides the dmesg ring and panic path, and registers rp2350_machdep_init() at SI_SUB_LAST.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/machdep.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/machdep.c.html#L216">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/machdep.c.html#annotated">Read annotated</a></span>
+          <span class="muted">234 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-6">
+      <div class="seq-num">6</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Scheduler</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/sched.c.p2.html#L773">Cortex-M33 timebase, kthreads and ULE glue</a></h3>
+        <p class="seq-summary">rp2350_sched_early_init() establishes early locks, DPCPU and SysTick; the file supplies TIMER0 time, cpu_switch, kthread creation, cooperative callout polling, PendSV userland preemption and the sx/sleepqueue/callout selftest.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/sched.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/sched.c.p2.html#L773">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/sched.c.p2.html#annotated">Read annotated</a></span>
+          <span class="muted">927 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-7">
+      <div class="seq-num">7</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Startup core</span>
+        </div>
+        <h3><a href="file/freebsd/patches/0001-rp2350-init-main-no-proc0.patch.html">Guarding proc0 and init SYSINITs</a></h3>
+        <p class="seq-summary">Compiles out the upstream proc0/PID-1 glue block in init_main.c under RP2350_INIT_NO_PROC0, because Pico2BSD boots its own kthreads and flat userland instead of an init(8) process tree.</p>
+        <div class="seq-file">
+          <code>freebsd/patches/0001-rp2350-init-main-no-proc0.patch</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/patches/0001-rp2350-init-main-no-proc0.patch.html">Read source</a></span>
+          <span class="muted">18 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-8">
+      <div class="seq-num">8</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Startup core</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/sys/kern/init_main.c.html#L259">mi_startup and the SYSINIT walk</a></h3>
+        <p class="seq-summary">The real FreeBSD entry point sorts sysinit_set and invokes every struct sysinit in (subsystem, order) sequence, printing the FreeBSD copyright, version, compiler and 32-bit warning along the way.</p>
+        <div class="seq-file">
+          <code>sys/kern/init_main.c</code>
+          <span class="seq-links"><a class="link" href="file/sys/kern/init_main.c.html#L259">Read source</a><a class="link strong" href="file/sys/kern/init_main.c.html#annotated">Read annotated</a></span>
+          <span class="muted">927 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-9">
+      <div class="seq-num">9</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Memory</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/vm_stubs.c.p2.html#L413">No-MMU VM, UMA bootstrap and identity pmap</a></h3>
+        <p class="seq-summary">Sets up the FreeBSD vm_page free list and UMA over SRAM at SI_SUB_VM, provides identity pmap and contiguous kmem helpers, and runs the UMA malloc/free self-test at SI_SUB_VM_CONF.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/vm_stubs.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.p2.html#L413">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.p2.html#annotated">Read annotated</a></span>
+          <span class="muted">482 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-10">
+      <div class="seq-num">10</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Memory</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/sys/vm/uma_core.c.p8.html#L3132">Universal Memory Allocator (UMA)</a></h3>
+        <p class="seq-summary">The imported slab allocator behind uma_zalloc_arg() and uma_zfree_arg(): typed kernel caches on top of VM pages, with startup phases driven by SYSINITs.</p>
+        <div class="seq-file">
+          <code>sys/vm/uma_core.c</code>
+          <span class="seq-links"><a class="link" href="file/sys/vm/uma_core.c.p8.html#L3132">Read source</a><a class="link strong" href="file/sys/vm/uma_core.c.p8.html#annotated">Read annotated</a></span>
+          <span class="muted">6,044 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-11">
+      <div class="seq-num">11</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Memory</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/sys/vm/vm_page.c.p2.html#L568">vm_page: physical RAM descriptors</a></h3>
+        <p class="seq-summary">Manages the vm_page array over RP2350 SRAM: free/active/inactive queues, allocation, wiring and page accounting used by UMA, mbufs and kernel buffers.</p>
+        <div class="seq-file">
+          <code>sys/vm/vm_page.c</code>
+          <span class="seq-links"><a class="link" href="file/sys/vm/vm_page.c.p2.html#L568">Read source</a><a class="link strong" href="file/sys/vm/vm_page.c.p2.html#annotated">Read annotated</a></span>
+          <span class="muted">5,974 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-12">
+      <div class="seq-num">12</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Scheduler</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/sys/kern/sched_ule.c.p5.html#L1889">ULE scheduler policy and switching</a></h3>
+        <p class="seq-summary">The real imported FreeBSD ULE scheduler: run queues, priority classes, load balancing and sched_ule_switch()/sleep/wakeup hooks, driven by the RP2350 machine layer.</p>
+        <div class="seq-file">
+          <code>sys/kern/sched_ule.c</code>
+          <span class="seq-links"><a class="link" href="file/sys/kern/sched_ule.c.p5.html#L1889">Read source</a><a class="link strong" href="file/sys/kern/sched_ule.c.p5.html#annotated">Read annotated</a></span>
+          <span class="muted">3,508 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-13">
+      <div class="seq-num">13</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Scheduler</span>
+        </div>
+        <h3><a href="file/freebsd/patches/0002-rp2350-sched-shim-no-ifunc.patch.html">Direct ULE dispatch instead of IFUNCs</a></h3>
+        <p class="seq-summary">Replaces IFUNC-based sched_shim.c dispatchers with direct calls into the active ULE scheduler structure so the Thumb soft-float Cortex-M33 toolchain can link the imported scheduler.</p>
+        <div class="seq-file">
+          <code>freebsd/patches/0002-rp2350-sched-shim-no-ifunc.patch</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/patches/0002-rp2350-sched-shim-no-ifunc.patch.html">Read source</a></span>
+          <span class="muted">24 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-14">
+      <div class="seq-num">14</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">User isolation</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/context.S.html#L123">Exception frames, context switch and PSP entry</a></h3>
+        <p class="seq-summary">Provides rp2350_switch/rp2350_throw, rp_user_enter, the SVC syscall frame handler and the SysTick, PendSV and USBCTRL IRQ trampolines used for userland preemption and console interrupts.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/context.S</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/context.S.html#L123">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/context.S.html#annotated">Read annotated</a></span>
+          <span class="muted">182 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-15">
+      <div class="seq-num">15</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Console</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/usb_cdc.c.p2.html#L674">RP2350 USB CDC ACM console</a></h3>
+        <p class="seq-summary">Drives the RP2350 USB device controller directly: EP0 control transfers, EP1 notification, EP2 bulk IN/OUT, USBCTRL IRQ 14 with polled fallback, and a TX ring that buffers boot output until host DTR.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/usb_cdc.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/usb_cdc.c.p2.html#L674">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/usb_cdc.c.p2.html#annotated">Read annotated</a></span>
+          <span class="muted">734 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-16">
+      <div class="seq-num">16</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">VFS &amp; userland</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/vfs.c.p8.html#L2843">Ramfs, sysent syscalls and MPU/PSP userland</a></h3>
+        <p class="seq-summary">Mounts an in-memory ramfs over FreeBSD vnode/VOP interfaces, loads the flat userland blob at 0x20078000, provides /dev vnodes, the focused sysent table, ELF32 exec loader, PMSAv8 MPU isolation and user thread startup.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/vfs.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/vfs.c.p8.html#L2843">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/vfs.c.p8.html#annotated">Read annotated</a></span>
+          <span class="muted">2,894 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-17">
+      <div class="seq-num">17</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">VFS &amp; userland</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/userland/user.c.html#L313">Flat FreeBSD-ABI Thumb userland self-test</a></h3>
+        <p class="seq-summary">Runs unprivileged on PSP and exercises ramfs file I/O, lseek/fstat/fstatat, rename/truncate/statfs, getdirentries, /dev vnodes, sigaction/sigreturn, process groups, fork/wait4, vfork and execve(/bin/hello).</p>
+        <div class="seq-file">
+          <code>freebsd/userland/user.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/userland/user.c.html#L313">Read source</a><a class="link strong" href="file/freebsd/userland/user.c.html#annotated">Read annotated</a></span>
+          <span class="muted">666 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-18">
+      <div class="seq-num">18</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Networking</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/net.c.p3.html#L1016">Loopback ifnet and FreeBSD networking glue</a></h3>
+        <p class="seq-summary">Brings up lo0 around the imported FreeBSD mbuf/socket/netinet stack, supplies minimal ifnet/credential/RX-queue glue, and runs TCP, UDP and deterministic drop/retransmit loopback selftests.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/net.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/net.c.p3.html#L1016">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/net.c.p3.html#annotated">Read annotated</a></span>
+          <span class="muted">1,549 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-19">
+      <div class="seq-num">19</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Networking</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/sys/kern/uipc_socket.c.html">FreeBSD socket layer</a></h3>
+        <p class="seq-summary">The imported socket implementation behind userland networking, DHCP, DNS and the kernel SSH listener: socket creation, send/receive buffers, listen queues and socket upcalls.</p>
+        <div class="seq-file">
+          <code>sys/kern/uipc_socket.c</code>
+          <span class="seq-links"><a class="link" href="file/sys/kern/uipc_socket.c.html">Read source</a><a class="link strong" href="file/sys/kern/uipc_socket.c.html#annotated">Read annotated</a></span>
+          <span class="muted">5,145 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-20">
+      <div class="seq-num">20</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Networking</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/ethernet.c.p2.html#L614">et0 over the core-1 CYW43439 raw bridge</a></h3>
+        <p class="seq-summary">Registers et0 with ether_ifattach(), connects if_transmit and the RX poll path to the shared-SRAM rings, configures the bootstrap address and default route, and runs the DHCP/ARP/NTP selftest kthread.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/ethernet.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/ethernet.c.p2.html#L614">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/ethernet.c.p2.html#annotated">Read annotated</a></span>
+          <span class="muted">871 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-21">
+      <div class="seq-num">21</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Networking</span>
+        </div>
+        <h3><a href="file/sys/net/if_ethersubr.c.p3.html#L976">Ethernet framing and if_ethersubr</a></h3>
+        <p class="seq-summary">Unmodified FreeBSD Ethernet layer used by et0: ether_ifattach(), ether_output() and ether_input() hand frames between the ifnet, ARP, IPv4 and the bridge rings.</p>
+        <div class="seq-file">
+          <code>sys/net/if_ethersubr.c</code>
+          <span class="seq-links"><a class="link" href="file/sys/net/if_ethersubr.c.p3.html#L976">Read source</a></span>
+          <span class="muted">1,530 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-22">
+      <div class="seq-num">22</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Networking</span>
+        </div>
+        <h3><a href="file/sys/netinet/if_ether.c.p2.html#L598">ARP resolution over LLTABLE</a></h3>
+        <p class="seq-summary">Imported ARP implementation behind arpresolve() and in_arpinput(); resolves the DHCP gateway MAC through the LLTABLE and if_llatbl.c before frames can be transmitted.</p>
+        <div class="seq-file">
+          <code>sys/netinet/if_ether.c</code>
+          <span class="seq-links"><a class="link" href="file/sys/netinet/if_ether.c.p2.html#L598">Read source</a></span>
+          <span class="muted">1,529 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-23">
+      <div class="seq-num">23</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Networking</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/dhcp.c.html#L265">DHCPv4 client over FreeBSD UDP sockets</a></h3>
+        <p class="seq-summary">rp_dhcp_run() sends DHCPDISCOVER/DHCPREQUEST through a FreeBSD UDP socket, parses the OFFER/ACK lease options, and updates et0&#x27;s address, netmask, gateway, DNS server and default route.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/dhcp.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/dhcp.c.html#L265">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/dhcp.c.html#annotated">Read annotated</a></span>
+          <span class="muted">357 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-24">
+      <div class="seq-num">24</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Crypto</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/trng.c.html#L29">RP2350 hardware TRNG entropy</a></h3>
+        <p class="seq-summary">rp2350_trng_bytes() samples the RP2350 TRNG registers to seed mbedTLS entropy for generating the per-device ECDSA P-256 SSH host key.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/trng.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/trng.c.html#L29">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/trng.c.html#annotated">Read annotated</a></span>
+          <span class="muted">65 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-25">
+      <div class="seq-num">25</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Storage</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/rp_flash.c.html#L89">Flash key store through the boot ROM flash_op</a></h3>
+        <p class="seq-summary">Saves and loads authorized_keys and the SSH host key DER in reserved flash sectors via the boot ROM flash_op service, using runtime XIP addresses, the boot flash lock and a core-1 SRAM park handshake.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/rp_flash.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/rp_flash.c.html#L89">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/rp_flash.c.html#annotated">Read annotated</a></span>
+          <span class="muted">183 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-26">
+      <div class="seq-num">26</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">SSH</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/sshd.c.p5.html#L1805">Kernel-resident SSH-2 server</a></h3>
+        <p class="seq-summary">runs SSH-2 inside the FreeBSD kernel over a TCP listening socket: host-key load/generation with mbedTLS and TRNG, key exchange, password and public-key authentication, and exec/interactive shell channels.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/sshd.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/sshd.c.p5.html#L1805">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/sshd.c.p5.html#annotated">Read annotated</a></span>
+          <span class="muted">1,811 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-27">
+      <div class="seq-num">27</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Shell</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/shell.c.p2.html#L455">Shared shell command engine</a></h3>
+        <p class="seq-summary">rp_shell_exec() parses and executes commands over the FreeBSD VFS, networking stack and observability helpers for both sshd sessions and the local console shell.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/shell.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/shell.c.p2.html#L455">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/shell.c.p2.html#annotated">Read annotated</a></span>
+          <span class="muted">505 lines</span>
+        </div>
+      </div>
+    </li>
+    <li class="seq-step" id="step-28">
+      <div class="seq-num">28</div>
+      <div class="seq-body">
+        <div class="seq-meta">
+          <span class="stage">Shell</span> <span class="badge annotated">Annotated</span>
+        </div>
+        <h3><a href="file/freebsd/sys/arm/rp2350/console_shell.c.html#L115">Interactive /dev/console shell and boot completion</a></h3>
+        <p class="seq-summary">The SI_SUB_LAST console shell kthread polls the shared UART0/USB RX ring, echoes line editing and dispatches commands through shell.c with the pico2bsd# prompt while the userland and selftest kthreads finish boot.</p>
+        <div class="seq-file">
+          <code>freebsd/sys/arm/rp2350/console_shell.c</code>
+          <span class="seq-links"><a class="link" href="file/freebsd/sys/arm/rp2350/console_shell.c.html#L115">Read source</a><a class="link strong" href="file/freebsd/sys/arm/rp2350/console_shell.c.html#annotated">Read annotated</a></span>
+          <span class="muted">123 lines</span>
+        </div>
+      </div>
+    </li>
+  </ol>
+</section>
+
+</main>
+<footer class="footer">
+  <div class="footer-inner">
+    <span>Pico2BSD · FreeBSD 15.2 RP2350 port source viewer · port-specific and patched code only · unmodified upstream FreeBSD is on <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a></span>
+    <span>Generated by <code>scripts/build_site.py</code></span>
+  </div>
+</footer>
+<div class="search-overlay" id="search-overlay" hidden>
+  <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search files">
+    <div class="search-input-row">
+      <svg class="search-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+      <input id="search-input" type="search" placeholder="Jump to a source file…" autocomplete="off" spellcheck="false">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="search-results" id="search-results"></div>
+    <div class="search-hint">Use <kbd>↑</kbd> <kbd>↓</kbd> to move, <kbd>Enter</kbd> to open. Files are matched by path.</div>
+  </div>
+</div>
+<script src="assets/app.js" defer></script>
+</body>
+</html>

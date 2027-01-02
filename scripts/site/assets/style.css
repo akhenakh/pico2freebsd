@@ -186,6 +186,7 @@ kbd {
   background: var(--brand-mark-bg);
   color: var(--brand-mark-fg); font-family: var(--mono); font-weight: 800;
 }
+.brand-text { white-space: nowrap; }
 .brand-text small { color: var(--muted); font-weight: 450; font-size: 12px; margin-left: 2px; }
 .nav { display: flex; align-items: center; gap: 4px; }
 .nav a {
@@ -194,6 +195,8 @@ kbd {
   border-radius: 7px;
   font-size: 14px;
   font-weight: 500;
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 .nav a:hover { color: var(--text); background: var(--panel-2); text-decoration: none; }
 .nav a.active { color: var(--text); background: var(--panel-3); box-shadow: inset 0 0 0 1px var(--border); }
