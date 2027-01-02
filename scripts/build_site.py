@@ -1191,7 +1191,7 @@ def render_help(home: dict) -> str:
     <section id="pipeline" class="help-section">
       <h2>How it is built</h2>
       <ul class="help-list">
-        <li><code>scripts/build_site.py</code> collects the port files plus the 39 mirrored upstream files under <code>sys/</code>, loads the <code>annotations/</code> sidecars, aligns comments to original lines with the same diffview rules as <code>freebsd-src-comment</code>, highlights source with Pygments using Chroma-compatible token classes, renders pages (including <code>boot.html</code> from the self-contained <code>scripts/site/boot2.html</code> template and the separate captured boot trace), and writes <code>data/search.js</code>. Static assets (CSS, JS, Iosevka font, Beastie) are vendored under <code>scripts/site/assets/</code> from the same design as <code>freebsd-src-comment</code>.</li>
+        <li><code>scripts/build_site.py</code> collects the port files plus the 39 mirrored upstream files under <code>sys/</code>, loads the <code>annotations/</code> sidecars, aligns comments to original lines with the same diffview rules as <code>freebsd-src-comment</code>, highlights source with Pygments using Chroma-compatible token classes, renders pages (including <code>boot.html</code> from the self-contained <code>scripts/site/boot2.html</code> template and the separate captured boot trace), and writes <code>data/search.js</code>. Static assets (CSS, JS, Iosevka font, brand art) are vendored under <code>scripts/site/assets/</code> from the same design as <code>freebsd-src-comment</code>.</li>
         <li>Annotations are generated with <code>freebsd-src-comment annotate -provider openaicompat -base-url http://127.0.0.1:11434/v1 -model Qwen4-35B-A3B -annotation-version Qwen4-35B-A3B ...</code> against the local llama.cpp server and a port-only SQLite index built from this repository; sidecars are committed under <code>annotations/</code>.</li>
         <li><code>scripts/build_wasm_dist.sh</code> applies the minimal <code>scripts/rp2350sim-pico2bsd.patch</code> (Pico2BSD board, browser-local CYW43439 responder, keep the CYW43439 model in the browser) to the pinned upstream rp2350sim snapshot (hardware-parity fixes included), builds the Shirei UI into <code>dist/demo/</code>, injects <code>rp2350simDefaults</code>, and preserves the viewer at the site root.</li>
         <li>The GitHub Pages workflow checks out the same pinned rp2350sim commit, rebuilds the viewer, rebuilds the WASM demo and deploys <code>dist/</code>.</li>
@@ -1314,15 +1314,45 @@ def render_home(
       <div><strong>{stage_count}</strong><span>boot stages</span></div>
     </div>
   </div>
-  <div class="hero-art beastie-hover" tabindex="0" role="group" aria-describedby="beastie-tip" aria-label="Beastie, the classic BSD Daemon mascot. Hover or focus for copyright and history.">
-    <img class="beastie" src="assets/beastie.png" alt="Beastie, the classic FreeBSD daemon mascot" width="172" height="191">
-    <span class="beastie-info" aria-hidden="true">i</span>
-    <div class="beastie-tip" id="beastie-tip" role="tooltip">
-      <div class="beastie-tip-head">Beastie · the old BSD Daemon</div>
-      <p><strong>Why we prefer the old logo.</strong> FreeBSD’s 2005 redesign was meant to be scalable, corporate-friendly and unique to FreeBSD, but this is a source-reading and BSD-history project, not a product brand. We keep John Lasseter’s classic red daemon of 1988 because it is the face generations of Unix and BSD readers grew up with.</p>
-      <p><strong>Copyright.</strong> All BSD Daemon artwork is copyright © Marshall Kirk McKusick, except as otherwise specified. Shown here with copyright notice and attribution for a BSD-history/source-browsing project; McKusick controls the image and reproduction in quantity requires his permission. See <a href="https://www.mckusick.com/beastie/" target="_blank" rel="noopener">mckusick.com/beastie ↗</a>.</p>
-    </div>
-  </div>
+  <aside class="board-card hero-board" aria-label="Pico 2 W board diagram">
+    <div class="eyebrow">The hardware · Pico 2 W</div>
+    <svg viewBox="0 0 300 210" role="img" aria-label="Pico 2 W board layout: RP2350A, 4 MB QSPI flash, CYW43439 Wi-Fi with pin wiring">
+      <defs>
+        <linearGradient id="pcb" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#0f3d24"/><stop offset="1" stop-color="#14532d"/>
+        </linearGradient>
+      </defs>
+      <rect x="8" y="8" width="284" height="194" rx="12" fill="url(#pcb)" stroke="#2f7d4f" stroke-width="1.5"/>
+      <rect x="128" y="2" width="44" height="18" rx="3" fill="#b9c2cc" stroke="#7c8792"/>
+      <text x="150" y="15" text-anchor="middle" font-size="8" fill="#22272e" font-family="monospace">USB</text>
+      <rect x="42" y="64" width="86" height="86" rx="6" fill="#1b1f26" stroke="#ff5b73" stroke-width="1.6"/>
+      <text x="85" y="100" text-anchor="middle" font-size="12" fill="#ff9eaa" font-family="monospace" font-weight="700">RP2350A</text>
+      <text x="85" y="116" text-anchor="middle" font-size="8" fill="#98a1ad" font-family="monospace">2× Cortex-M33</text>
+      <text x="85" y="128" text-anchor="middle" font-size="8" fill="#98a1ad" font-family="monospace">150 MHz · 520 KiB</text>
+      <rect x="46" y="164" width="58" height="24" rx="4" fill="#242932" stroke="#d9822b" stroke-width="1.4"/>
+      <text x="75" y="179" text-anchor="middle" font-size="9" fill="#ffb86b" font-family="monospace">4 MB QSPI</text>
+      <rect x="196" y="64" width="72" height="60" rx="6" fill="#10233f" stroke="#4a86d9" stroke-width="1.6"/>
+      <text x="232" y="90" text-anchor="middle" font-size="10" fill="#8ab4f8" font-family="monospace" font-weight="700">CYW43439</text>
+      <text x="232" y="104" text-anchor="middle" font-size="8" fill="#7d95b8" font-family="monospace">2.4 GHz Wi-Fi</text>
+      <path d="M268 70 l14 -14 M276 70 l6 -6 M268 62 l8 -8" stroke="#3fb950" stroke-width="2" fill="none" stroke-linecap="round"/>
+      <g stroke="#4a86d9" stroke-width="1.6" fill="none">
+        <path d="M128 84 H196"/><path d="M128 96 H196"/><path d="M128 108 H196"/><path d="M128 120 H196"/>
+      </g>
+      <g font-family="monospace" font-size="8.5" fill="#c9d6ea">
+        <text x="136" y="81">GP23 REG_ON</text>
+        <text x="136" y="93">GP24 DATA</text>
+        <text x="136" y="105">GP25 CS</text>
+        <text x="136" y="117">GP29 CLK</text>
+      </g>
+      <g font-family="monospace" font-size="8.5" fill="#98a1ad">
+        <text x="20" y="44">GP0 UART TX →</text>
+        <text x="20" y="56">GP1 UART RX ←</text>
+      </g>
+      <circle cx="262" cy="176" r="6" fill="#3fb950"><animate attributeName="opacity" values="1;.25;1" dur="2.2s" repeatCount="indefinite"/></circle>
+      <text x="252" y="196" font-size="8" fill="#7d95b8" font-family="monospace">LED</text>
+    </svg>
+    <p class="board-cap"><b>Core 0</b> runs FreeBSD; <b>core 1</b> bit-bangs the CYW43439 over gSPI on the four highlighted pins. Package QFN60, 4&nbsp;MB flash. UART0 and USB both reach the console.</p>
+  </aside>
 </section>
 
 <div class="path-grid">

@@ -12,3 +12,11 @@
 .hero-actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 18px; }
 .hero-btn { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); font-weight: 600; }
 .hero-btn:hover { border-color: var(--accent); color: var(--text); }
+/* Homepage board logo (same Pico 2 W illustration as the Boot Guide) */
+.hero-board { flex: 0 0 340px; max-width: 100%; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; box-shadow: var(--shadow); }
+.hero-board .eyebrow { margin-bottom: 8px; }
+.hero-board svg { display: block; width: 100%; height: auto; }
+.board-cap { font-size: 12px; color: var(--muted); margin: 8px 0 0; line-height: 1.5; }
+.board-cap b { color: var(--text-soft); }
+@media (max-width: 1060px) { .hero-board { flex-basis: 300px; } }
+@media (max-width: 860px) { .hero-board { flex: 0 0 auto; align-self: flex-start; width: min(100%, 360px); } }
