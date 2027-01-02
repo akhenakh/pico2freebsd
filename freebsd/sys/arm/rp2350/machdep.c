@@ -106,11 +106,29 @@ rp2350_console_init(void)
 static char rp_dmesg_ring[RP_DMESG_RING];
 static size_t rp_dmesg_len;
 
+static int rp_console_channel_ready;
+
+static void
+rp_console_wait_usb_ready(void)
+{
+	if (rp_console_channel_ready)
+		return;
+	rp_console_channel_ready = 1;
+	/* Give an already-enumerating USB host a brief grace period to
+	 * configure the CDC interface before the first console byte.  When a
+	 * host is present we emit on USB CDC only, keeping rp2350sim's merged
+	 * console stream single-channel; hardware without a USB host falls
+	 * back to UART0 and still buffers the boot log for a later attach. */
+	for (unsigned i = 0; i < 20000 && !rp_usb_cdc_configured(); i++)
+		rp_usb_cdc_poll();
+}
+
 static void rp2350_putc(int c)
 {
 	static int dmesg_depth;
 	uint32_t spins = 0;
 
+	rp_console_wait_usb_ready();
 	rp_usb_cdc_poll();
 	if (rp_usb_cdc_configured()) {
 		rp_usb_cdc_putc(c);
