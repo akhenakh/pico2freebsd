@@ -9,3 +9,6 @@
 @media (max-width: 760px) {
   .boot-callout .clang-chips { gap: 5px; }
 }
+.hero-actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 18px; }
+.hero-btn { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); font-weight: 600; }
+.hero-btn:hover { border-color: var(--accent); color: var(--text); }
