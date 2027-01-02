@@ -1,0 +1,1977 @@
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Copyright (c) 2007 Stephan Uphoff <ups@FreeBSD.org>
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the author nor the names of any co-contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Machine-independent implementation of two related synchronization primitives. The
+ * first is the reader/writer lock documented in rmlock(9): readers are cheap and
+ * untracked by a global counter, but each reader registers a struct rm_priotracker on
+ * its CPU so that a writer can find and drain it with an IPI, and priority propagates
+ * from blocked writers back to readers. The second is the much simpler read-mostly
+ * sleepable lock (rmslock) at the end of this file, which tracks readers only per-CPU,
+ * has no priority propagation, and is intended for locks that are write-locked almost
+ * never. Both are built on top of the generic lock_object/lock_class machinery in
+ * sys/kern/subr_lock.c and on the turnstile code in sys/kern/subr_turnstile.c.
+ */
+/*
+ * Machine independent bits of reader/writer lock implementation.
+ */
+
+/*
+ * Standard C declarations; supplies the compiler attribute and hint macros used
+ * throughout, notably __noinline on the slow paths and __containerof() in the rmslock
+ * IPI argument handling.
+ */
+#include <sys/cdefs.h>
+/*
+ * Generated kernel option header; defines DDB when the kernel is built with the
+ * debugger, gating db_show_rm() and the lc_ddb_show hook in both lock classes.
+ */
+#include "opt_ddb.h"
+
+/* Basic kernel parameters and machine-independent type definitions. */
+#include <sys/param.h>
+/*
+ * critical_enter()/critical_exit(), SCHEDULER_STOPPED(), msleep() and mtx_name(); the
+ * critical-section and interrupt-fence primitives are the backbone of every acquire and
+ * release path below.
+ */
+#include <sys/systm.h>
+
+/*
+ * Kernel global state, including all_cpus and cpuid_to_pcpu used by the writer
+ * rendezvous and by the per-CPU tracker lookups.
+ */
+#include <sys/kernel.h>
+/*
+ * kdb_active, checked by the LOCK_DEBUG wrappers so that lock assertions do not fire
+ * while the kernel debugger owns the machine.
+ */
+#include <sys/kdb.h>
+/*
+ * Kernel tracing support, included for the tracing hooks that the generic lock machinery
+ * may invoke on behalf of these lock classes.
+ */
+#include <sys/ktr.h>
+/*
+ * struct lock_object, struct lock_class, the LC_* and LO_* flags, and
+ * lock_init()/lock_destroy(); this file supplies two lock_class instances against that
+ * interface.
+ */
+#include <sys/lock.h>
+/*
+ * mtx_init()/mtx_destroy(), mtx_lock()/mtx_trylock()/mtx_unlock(),
+ * mtx_lock_spin()/mtx_unlock_spin(), mtx_owned() and the
+ * MTX_DEF/MTX_SPIN/MTX_NEW/MTX_NOWITNESS flags used for the backing write lock and for
+ * rm_spinlock.
+ */
+#include <sys/mutex.h>
+/*
+ * struct thread and curthread, TD_LOCKS_INC()/TD_LOCKS_DEC() for the per-thread lock
+ * counters, TD_IS_IDLETHREAD() for the debug assertions, and
+ * THREAD_NO_SLEEPING()/THREAD_SLEEPING_OK() for the sleepable rmlock variant.
+ */
+#include <sys/proc.h>
+/*
+ * The public rmlock(9) API: struct rmlock, struct rm_priotracker, struct rm_args, the
+ * RM_* initialization flags, the RA_* assertion codes, and the inline
+ * rm_rlock()/rm_wlock() wrappers that expand into the _rm_* functions defined here.
+ */
+#include <sys/rmlock.h>
+/*
+ * sched_pin()/sched_unpin(), used to keep a reader on its CPU for as long as its tracker
+ * is linked into that CPU's queue.
+ */
+#include <sys/sched.h>
+/*
+ * smp_rendezvous_cpus(), smp_rendezvous_cpus_retry(), smp_no_rendezvous_barrier(),
+ * CPU_FOREACH and struct smp_rendezvous_cpus_retry_arg, which drive the writer IPIs in
+ * _rm_wlock() and rms_block_readers().
+ */
+#include <sys/smp.h>
+/*
+ * TS_EXCLUSIVE_QUEUE, the turnstile queue class used to park a writer against the
+ * readers it has collected.
+ */
+#include <sys/turnstile.h>
+/*
+ * LOCK_LOG_LOCK()/LOCK_LOG_TRY() and the lock profiling hooks compiled into the
+ * LOCK_DEBUG wrappers.
+ */
+#include <sys/lock_profile.h>
+/*
+ * Machine-dependent CPU helpers, including cpu_spinwait() used by rms_wait_func() and
+ * the pcpu/cpuset definitions behind rm_writecpus.
+ */
+#include <machine/cpu.h>
+/*
+ * uma_zalloc_pcpu()/uma_zfree_pcpu(), used by rms_init()/rms_destroy() to allocate the
+ * per-CPU reader counters from pcpu_zone_8.
+ */
+#include <vm/uma.h>
+
+#ifdef DDB
+/*
+ * db_printf(), ddb_display_cpuset() and the debugger command plumbing used by
+ * db_show_rm().
+ */
+#include <ddb/ddb.h>
+#endif
+
+/*
+ * Sentinel value stored in the head of rm_activeReaders by rm_destroy() so that the
+ * LOCK_DEBUG wrappers can detect a use of a destroyed rmlock and report it instead of
+ * corrupting memory.
+ */
+/*
+ * A cookie to mark destroyed rmlocks.  This is stored in the head of
+ * rm_activeReaders.
+ */
+/*
+ * Cookie value written into the head of rm_activeReaders by rm_destroy() to mark an
+ * rmlock that has been torn down. The rm_destroyed() macro tests for it, and the
+ * KASSERTs in the lock-debug entry points turn a use of a destroyed rmlock into an
+ * immediate, named panic instead of undefined behaviour. It is deliberately an
+ * impossible pointer value so that a stale reader cannot be confused with a real
+ * tracker.
+ */
+#define	RM_DESTROYED	((void *)0xdead)
+
+/*
+ * Predicate used by the debug wrappers: an rmlock is considered destroyed once the
+ * active-reader list head holds the RM_DESTROYED cookie.
+ */
+#define	rm_destroyed(rm)						\
+	(LIST_FIRST(&(rm)->rm_activeReaders) == RM_DESTROYED)
+
+/*
+ * Per-tracker flags. RMPF_ONQUEUE records that the tracker has been linked into
+ * rm->rm_activeReaders by the writer IPI (or by a recursive reader); RMPF_SIGNAL records
+ * that the writer is currently turnstile-waiting on this reader, so the reader must
+ * signal the turnstile when it releases.
+ */
+#define RMPF_ONQUEUE	1
+/*
+ * Second tracker flag, set by _rm_wlock() together with RMPF_ONQUEUE when it parks a
+ * reader on a turnstile. Its presence tells _rm_unlock_hard() that, once this reader
+ * finally releases, it must look up the turnstile for the rmlock and signal the
+ * TS_EXCLUSIVE_QUEUE before unpending, which is what wakes the blocked writer. Without
+ * the flag the reader only unlinks itself from rm_activeReaders.
+ */
+#define RMPF_SIGNAL	2
+
+/*
+ * Without INVARIANTS the assertion helper compiles to nothing, so the _rm_assert() calls
+ * in the LOCK_DEBUG wrappers cost only an unused argument list.
+ */
+#ifndef INVARIANTS
+/*
+ * Compile-time stub for the lock assertion macro used by the debug entry points. It
+ * expands to nothing unless INVARIANT_SUPPORT is enabled; the real _rm_assert() is
+ * defined further down in this file and the macro is redefined there, so the same source
+ * builds with or without invariant checking.
+ */
+#define	_rm_assert(c, what, file, line)
+#endif
+
+/*
+ * Forward declarations of the lock_class method implementations. lock_rm()/unlock_rm()
+ * are the generic lock(9) entry points that let witness, lock profiling and the debugger
+ * operate on an rmlock without knowing its internals; owner_rm() is only present when
+ * KDTRACE_HOOKS is enabled.
+ */
+static void	assert_rm(const struct lock_object *lock, int what);
+#ifdef DDB
+static void	db_show_rm(const struct lock_object *lock);
+#endif
+static void	lock_rm(struct lock_object *lock, uintptr_t how);
+#ifdef KDTRACE_HOOKS
+static int	owner_rm(const struct lock_object *lock, struct thread **owner);
+#endif
+static uintptr_t unlock_rm(struct lock_object *lock);
+
+/*
+ * The lock_class for the default (non-sleepable) rmlock. LC_SLEEPLOCK marks it as a lock
+ * that may be held across a sleep point in the writer path, LC_RECURSABLE allows a
+ * thread that already holds a read token to acquire again without blocking behind a
+ * waiting writer. The four method pointers wire this object into the generic lock
+ * machinery: assert_rm() for rm_assert(), db_show_rm() for the show lock DDB command,
+ * lock_rm()/unlock_rm() for the generic lock/unlock entry points, and owner_rm() for
+ * DTrace.
+ */
+struct lock_class lock_class_rm = {
+	.lc_name = "rm",
+	.lc_flags = LC_SLEEPLOCK | LC_RECURSABLE,
+	.lc_assert = assert_rm,
+#ifdef DDB
+	.lc_ddb_show = db_show_rm,
+#endif
+	.lc_lock = lock_rm,
+	.lc_unlock = unlock_rm,
+#ifdef KDTRACE_HOOKS
+	.lc_owner = owner_rm,
+#endif
+};
+
+/*
+ * Identical to lock_class_rm except for the added LC_SLEEPABLE flag, which tells witness
+ * and the lock-order checkers that this lock may be acquired in a context where sleeping
+ * is permitted. It is selected by rm_init_flags() when RM_SLEEPABLE is passed.
+ */
+struct lock_class lock_class_rm_sleepable = {
+	.lc_name = "sleepable rm",
+	.lc_flags = LC_SLEEPLOCK | LC_SLEEPABLE | LC_RECURSABLE,
+	.lc_assert = assert_rm,
+#ifdef DDB
+	.lc_ddb_show = db_show_rm,
+#endif
+	.lc_lock = lock_rm,
+	.lc_unlock = unlock_rm,
+#ifdef KDTRACE_HOOKS
+	.lc_owner = owner_rm,
+#endif
+};
+
+/*
+ * Thin adapter that discards the generic lock_object pointer and calls the typed
+ * rm_assert() with the RA_* codes; this is what the lock_class machinery invokes for
+ * show lock and for witness assertions.
+ */
+static void
+assert_rm(const struct lock_object *lock, int what)
+{
+
+	rm_assert((const struct rmlock *)lock, what);
+}
+
+/*
+ * Generic lock entry point. The how argument disambiguates the mode: zero means an
+ * exclusive (write) acquisition, while a non-zero value is the address of the caller's
+ * struct rm_priotracker and means a read acquisition. This indirection exists so that
+ * code holding only a struct lock_object can lock an rmlock correctly.
+ */
+static void
+lock_rm(struct lock_object *lock, uintptr_t how)
+{
+	struct rmlock *rm;
+	struct rm_priotracker *tracker;
+
+	rm = (struct rmlock *)lock;
+	if (how == 0)
+		rm_wlock(rm);
+	else {
+		tracker = (struct rm_priotracker *)how;
+		rm_rlock(rm, tracker);
+	}
+}
+
+/*
+ * Generic unlock entry point, returning the same uintptr_t encoding that lock_rm()
+ * consumed so that a caller which only has a lock_object can still release the right
+ * mode. Because a read unlock needs the tracker pointer, this function must locate the
+ * tracker that curthread registered for this rmlock by walking the current CPU's queue;
+ * the preceding RA_NOTRECURSED assertion guarantees that at most one such tracker
+ * exists.
+ */
+static uintptr_t
+unlock_rm(struct lock_object *lock)
+{
+	struct thread *td;
+	struct pcpu *pc;
+	struct rmlock *rm;
+	struct rm_queue *queue;
+	struct rm_priotracker *tracker;
+	uintptr_t how;
+
+	rm = (struct rmlock *)lock;
+	tracker = NULL;
+	how = 0;
+	rm_assert(rm, RA_LOCKED | RA_NOTRECURSED);
+	if (rm_wowned(rm))
+		rm_wunlock(rm);
+	else {
+		/*
+		 * Find the right rm_priotracker structure for curthread.
+		 * The guarantee about its uniqueness is given by the fact
+		 * we already asserted the lock wasn't recursively acquired.
+		 */
+		/*
+		 * The per-CPU queue walk runs in a critical section because an interrupt on this
+		 * CPU could otherwise be traversing the same list concurrently. The search
+		 * matches both the lock and the thread, so a tracker belonging to another thread
+		 * holding the same lock is skipped.
+		 */
+		critical_enter();
+		td = curthread;
+		pc = get_pcpu();
+		for (queue = pc->pc_rm_queue.rmq_next;
+		    queue != &pc->pc_rm_queue; queue = queue->rmq_next) {
+			tracker = (struct rm_priotracker *)queue;
+				if ((tracker->rmp_rmlock == rm) &&
+				    (tracker->rmp_thread == td)) {
+					how = (uintptr_t)tracker;
+					break;
+				}
+		}
+		KASSERT(tracker != NULL,
+		    ("rm_priotracker is non-NULL when lock held in read mode"));
+		critical_exit();
+		rm_runlock(rm, tracker);
+	}
+	return (how);
+}
+
+/*
+ * DTrace owner lookup. An rmlock does not itself record an owner; the exclusive owner is
+ * the backing mutex or sx, so the query is delegated to that lock's own lc_owner.
+ */
+#ifdef KDTRACE_HOOKS
+/*
+ * owner_rm() is the .lc_owner hook installed in both rmlock classes when KDTRACE_HOOKS
+ * is enabled. It is reached through the generic lock manager (LOCK_OWNER() and the ddb
+ * show locks command) rather than by direct callers, and its contract is to return the
+ * thread that currently holds the lock. Because an rmlock is a read-mostly front end
+ * over a backing write lock, only the writer has a single identifiable owner: the
+ * function therefore looks up the lock class of rm_wlock_object and delegates to that
+ * class's lc_owner, which for the sleepable variant is the sx owner and otherwise the
+ * mutex owner. Readers are deliberately not reported here, since an rmlock may have many
+ * concurrent readers tracked only per-CPU in rm_priotracker structures.
+ */
+static int
+owner_rm(const struct lock_object *lock, struct thread **owner)
+{
+	const struct rmlock *rm;
+	struct lock_class *lc;
+
+	rm = (const struct rmlock *)lock;
+	lc = LOCK_CLASS(&rm->rm_wlock_object);
+	return (lc->lc_owner(&rm->rm_wlock_object, owner));
+}
+#endif
+
+/*
+ * Single global spin mutex protecting rm_activeReaders lists across all rmlocks. It is
+ * deliberately coarse: the list is only touched on the slow paths (writer acquisition,
+ * recursive reader acquisition, and reader release when the writer has signalled), never
+ * on the uncontended read fast path.
+ */
+static struct mtx rm_spinlock;
+
+MTX_SYSINIT(rm_spinlock, &rm_spinlock, "rm_spinlock", MTX_SPIN);
+
+/*
+ * The per-CPU tracker queue is a doubly linked list embedded in each struct
+ * rm_priotracker (rmp_cpuQueue) and headed by pc->pc_rm_queue. Only forward traversal is
+ * safe from interrupt context, which is why rm_tracker_add() leaves the new node's
+ * rmq_prev stale and why rm_tracker_remove() repairs it.
+ */
+/*
+ * Add or remove tracker from per-cpu list.
+ *
+ * The per-cpu list can be traversed at any time in forward direction from an
+ * interrupt on the *local* cpu.
+ */
+/*
+ * Push the tracker onto the head of the current CPU's queue. Callers must already be in
+ * a critical section and must have the scheduler pinned, since the list can be walked at
+ * any time by an IPI on this CPU.
+ */
+static void inline
+rm_tracker_add(struct pcpu *pc, struct rm_priotracker *tracker)
+{
+	struct rm_queue *next;
+
+	/* Initialize all tracker pointers */
+	tracker->rmp_cpuQueue.rmq_prev = &pc->pc_rm_queue;
+	next = pc->pc_rm_queue.rmq_next;
+	tracker->rmp_cpuQueue.rmq_next = next;
+
+	/* rmq_prev is not used during froward traversal. */
+	next->rmq_prev = &tracker->rmp_cpuQueue;
+
+	/* Update pointer to first element. */
+	pc->pc_rm_queue.rmq_next = &tracker->rmp_cpuQueue;
+}
+
+/*
+ * Counts how many trackers curthread has already registered for this rmlock on this CPU.
+ * Used both to allow recursive read acquisition on a recursive rmlock and by
+ * _rm_assert() to determine how many read tokens the thread holds.
+ */
+/*
+ * Return a count of the number of trackers the thread 'td' already
+ * has on this CPU for the lock 'rm'.
+ */
+/*
+ * rm_trackers_present() counts how many rm_priotracker entries on the given CPU's
+ * per-CPU rm queue belong to the pair (rm, td). It is the primitive behind the
+ * recursive-read check in _rm_rlock_hard() and behind the read-side assertions in
+ * _rm_assert() and _rm_rlock_debug(), where the exact number of read locks held by the
+ * current thread is computable and therefore preferred over a witness count. Callers
+ * must be in a critical section (or otherwise non-preemptible and pinned) because the
+ * queue is modified by rm_tracker_add() and rm_tracker_remove() on this CPU; the loop
+ * walks rmq_next only, which is the direction that is safe from interrupt context.
+ */
+static int
+rm_trackers_present(const struct pcpu *pc, const struct rmlock *rm,
+    const struct thread *td)
+{
+	struct rm_queue *queue;
+	struct rm_priotracker *tracker;
+	int count;
+
+	count = 0;
+	for (queue = pc->pc_rm_queue.rmq_next; queue != &pc->pc_rm_queue;
+	    queue = queue->rmq_next) {
+		tracker = (struct rm_priotracker *)queue;
+		if ((tracker->rmp_rmlock == rm) && (tracker->rmp_thread == td))
+			count++;
+	}
+	return (count);
+}
+
+/*
+ * Unlink the tracker from its CPU queue. The stale rmq_prev of the removed node is not
+ * repaired, which is safe because forward traversal never reads it.
+ */
+static void inline
+rm_tracker_remove(struct pcpu *pc, struct rm_priotracker *tracker)
+{
+	struct rm_queue *next, *prev;
+
+	next = tracker->rmp_cpuQueue.rmq_next;
+	prev = tracker->rmp_cpuQueue.rmq_prev;
+
+	/* Not used during forward traversal. */
+	next->rmq_prev = prev;
+
+	/* Remove from list. */
+	prev->rmq_next = next;
+}
+
+/*
+ * IPI action executed on a remote CPU by _rm_wlock() to collect that CPU's outstanding
+ * read tokens for this rmlock. Every tracker matching the lock with rmp_flags == 0 is
+ * marked RMPF_ONQUEUE and linked into rm->rm_activeReaders under rm_spinlock, so the
+ * writer can then wait on each reader in turn. Trackers that already have flags set are
+ * skipped: they belong either to a recursive acquisition or to a reader that is already
+ * being waited on.
+ */
+static void
+rm_cleanIPI(void *arg)
+{
+	struct pcpu *pc;
+	struct rmlock *rm = arg;
+	struct rm_priotracker *tracker;
+	struct rm_queue *queue;
+	pc = get_pcpu();
+
+	for (queue = pc->pc_rm_queue.rmq_next; queue != &pc->pc_rm_queue;
+	    queue = queue->rmq_next) {
+		tracker = (struct rm_priotracker *)queue;
+		if (tracker->rmp_rmlock == rm && tracker->rmp_flags == 0) {
+			tracker->rmp_flags = RMPF_ONQUEUE;
+			mtx_lock_spin(&rm_spinlock);
+			LIST_INSERT_HEAD(&rm->rm_activeReaders, tracker,
+			    rmp_qentry);
+			mtx_unlock_spin(&rm_spinlock);
+		}
+	}
+}
+
+/*
+ * Initialize an rmlock. The RM_* options map onto lock_object flags: RM_NOWITNESS
+ * suppresses witness for the outer lock, RM_RECURSE sets LO_RECURSABLE, and
+ * RM_NEW/RM_DUPOK are forwarded to the backing lock so that double initialization is
+ * diagnosed. RM_SLEEPABLE selects an sx as the backing exclusive lock and the sleepable
+ * lock class; otherwise a plain mutex is used. Both backing locks are created with
+ * MTX_NOWITNESS/SX_NOWITNESS because witness is applied to the outer lock_object
+ * instead, avoiding a duplicate witness entry for the same logical lock. rm_writecpus
+ * starts as all_cpus, meaning no CPU has granted a read token yet, so the very first
+ * reader must take the exclusive lock to obtain one.
+ */
+void
+rm_init_flags(struct rmlock *rm, const char *name, int opts)
+{
+	struct lock_class *lc;
+	int liflags, xflags;
+
+	liflags = 0;
+	if (!(opts & RM_NOWITNESS))
+		liflags |= LO_WITNESS;
+	if (opts & RM_RECURSE)
+		liflags |= LO_RECURSABLE;
+	if (opts & RM_NEW)
+		liflags |= LO_NEW;
+	if (opts & RM_DUPOK)
+		liflags |= LO_DUPOK;
+	rm->rm_writecpus = all_cpus;
+	LIST_INIT(&rm->rm_activeReaders);
+	if (opts & RM_SLEEPABLE) {
+		liflags |= LO_SLEEPABLE;
+		lc = &lock_class_rm_sleepable;
+		xflags = (opts & RM_NEW ? SX_NEW : 0);
+		sx_init_flags(&rm->rm_lock_sx, "rmlock_sx",
+		    xflags | SX_NOWITNESS);
+	} else {
+		lc = &lock_class_rm;
+		xflags = (opts & RM_NEW ? MTX_NEW : 0);
+		mtx_init(&rm->rm_lock_mtx, name, "rmlock_mtx",
+		    xflags | MTX_NOWITNESS);
+	}
+	lock_init(&rm->lock_object, lc, name, NULL, liflags);
+}
+
+/*
+ * Convenience wrapper for the common case of a non-sleepable, non-recursive rmlock with
+ * witness enabled.
+ */
+void
+rm_init(struct rmlock *rm, const char *name)
+{
+
+	rm_init_flags(rm, name, 0);
+}
+
+/*
+ * Destroy an rmlock. The RM_DESTROYED cookie is planted in the active-reader list head
+ * before the backing lock is torn down so that any subsequent LOCK_DEBUG acquire reports
+ * a use-after-free rather than dereferencing freed memory. The caller must guarantee
+ * that no thread holds the lock in either mode.
+ */
+void
+rm_destroy(struct rmlock *rm)
+{
+
+	rm_assert(rm, RA_UNLOCKED);
+	LIST_FIRST(&rm->rm_activeReaders) = RM_DESTROYED;
+	if (rm->lock_object.lo_flags & LO_SLEEPABLE)
+		sx_destroy(&rm->rm_lock_sx);
+	else
+		mtx_destroy(&rm->rm_lock_mtx);
+	lock_destroy(&rm->lock_object);
+}
+
+/*
+ * Report whether the current thread holds the lock exclusively, by asking the backing
+ * mutex or sx. This is what unlock_rm() and rms_unlock() use to decide which release
+ * path to take.
+ */
+int
+rm_wowned(const struct rmlock *rm)
+{
+
+	if (rm->lock_object.lo_flags & LO_SLEEPABLE)
+		return (sx_xlocked(&rm->rm_lock_sx));
+	else
+		return (mtx_owned(&rm->rm_lock_mtx));
+}
+
+/*
+ * SYSINIT callback for locks declared with RM_SYSINIT()/RM_SYSINIT_FLAGS() in
+ * sys/sys/rmlock.h; unpacks the struct rm_args descriptor and forwards it to
+ * rm_init_flags().
+ */
+void
+rm_sysinit(const void *arg)
+{
+	const struct rm_args *args;
+
+	args = arg;
+	rm_init_flags(args->ra_rm, args->ra_desc, args->ra_flags);
+}
+
+/*
+ * Slow path of the read acquisition, reached only when the reader's CPU is in
+ * rm_writecpus (no read token has been granted for this CPU) or when the thread is about
+ * to be preempted. It must obtain a token by briefly taking the exclusive lock, then
+ * remove this CPU from rm_writecpus so that later readers on the same CPU take the fast
+ * path. Marked __noinline to keep the fast path in _rm_rlock() small.
+ */
+static __noinline int
+_rm_rlock_hard(struct rmlock *rm, struct rm_priotracker *tracker, int trylock)
+{
+	struct pcpu *pc;
+
+	critical_enter();
+	pc = get_pcpu();
+
+	/*
+	 * Recheck under the critical section: the writer may have completed and cleared this
+	 * CPU from rm_writecpus between the caller's test and this one, in which case no
+	 * token is needed and the tracker is left in place.
+	 */
+	/* Check if we just need to do a proper critical_exit. */
+	if (!CPU_ISSET(pc->pc_cpuid, &rm->rm_writecpus)) {
+		critical_exit();
+		return (1);
+	}
+
+	/*
+	 * The tracker is unlinked before the flags are examined, and an interrupt fence
+	 * separates the two. This ordering is what makes the protocol safe: the writer IPI
+	 * can only see a tracker that is still on the per-CPU list, so if the IPI ran after
+	 * the unlink it could not have set rmp_flags, and if it ran before the unlink the
+	 * flag will be visible here.
+	 */
+	/* Remove our tracker from the per-cpu list. */
+	rm_tracker_remove(pc, tracker);
+
+	/*
+	 * Check to see if the IPI granted us the lock after all.  The load of
+	 * rmp_flags must happen after the tracker is removed from the list.
+	 */
+	atomic_interrupt_fence();
+	if (tracker->rmp_flags) {
+		/* Just add back tracker - we hold the lock. */
+		rm_tracker_add(pc, tracker);
+		critical_exit();
+		return (1);
+	}
+
+	/*
+	 * Recursive read acquisition is allowed even while a writer is blocked, provided
+	 * this thread already holds a token for this lock on this CPU. The new tracker is
+	 * linked into rm_activeReaders and marked RMPF_ONQUEUE so that a later writer will
+	 * still find and wait on it, keeping the accounting consistent.
+	 */
+	/*
+	 * We allow readers to acquire a lock even if a writer is blocked if
+	 * the lock is recursive and the reader already holds the lock.
+	 */
+	if ((rm->lock_object.lo_flags & LO_RECURSABLE) != 0) {
+		/*
+		 * Just grant the lock if this thread already has a tracker
+		 * for this lock on the per-cpu queue.
+		 */
+		if (rm_trackers_present(pc, rm, curthread) != 0) {
+			mtx_lock_spin(&rm_spinlock);
+			LIST_INSERT_HEAD(&rm->rm_activeReaders, tracker,
+			    rmp_qentry);
+			tracker->rmp_flags = RMPF_ONQUEUE;
+			mtx_unlock_spin(&rm_spinlock);
+			rm_tracker_add(pc, tracker);
+			critical_exit();
+			return (1);
+		}
+	}
+
+	/*
+	 * The scheduler is unpinned and the critical section left before touching the
+	 * backing lock, because mtx_lock()/sx_xlock() may sleep and must not run with the
+	 * CPU pinned or in a critical section. The trylock variants use the non-blocking
+	 * forms instead.
+	 */
+	sched_unpin();
+	critical_exit();
+
+	if (trylock) {
+		if (rm->lock_object.lo_flags & LO_SLEEPABLE) {
+			if (!sx_try_xlock(&rm->rm_lock_sx))
+				return (0);
+		} else {
+			if (!mtx_trylock(&rm->rm_lock_mtx))
+				return (0);
+		}
+	} else {
+		if (rm->lock_object.lo_flags & LO_SLEEPABLE) {
+			THREAD_SLEEPING_OK();
+			sx_xlock(&rm->rm_lock_sx);
+			THREAD_NO_SLEEPING();
+		} else
+			mtx_lock(&rm->rm_lock_mtx);
+	}
+
+	/*
+	 * Having acquired the exclusive lock, claim this CPU as a reader CPU by clearing it
+	 * from rm_writecpus, restore the tracker and the scheduler pin, and then drop the
+	 * exclusive lock. From this point on, readers on this CPU need no token until a
+	 * writer resets rm_writecpus.
+	 */
+	critical_enter();
+	pc = get_pcpu();
+	CPU_CLR(pc->pc_cpuid, &rm->rm_writecpus);
+	rm_tracker_add(pc, tracker);
+	sched_pin();
+	critical_exit();
+
+	if (rm->lock_object.lo_flags & LO_SLEEPABLE)
+		sx_xunlock(&rm->rm_lock_sx);
+	else
+		mtx_unlock(&rm->rm_lock_mtx);
+
+	return (1);
+}
+
+/*
+ * Core read acquisition shared by the inline rm_rlock() wrapper and the LOCK_DEBUG
+ * variants. Returns non-zero if the lock is held in read mode (either immediately or
+ * after the slow path), zero only when trylock is set and the token could not be
+ * obtained. The tracker must be a caller-owned structure that stays valid for the whole
+ * read section.
+ */
+int
+_rm_rlock(struct rmlock *rm, struct rm_priotracker *tracker, int trylock)
+{
+	struct thread *td = curthread;
+	struct pcpu *pc;
+
+	/*
+	 * When the scheduler is stopped (for example under the kernel debugger) the whole
+	 * tracking protocol is bypassed and the acquisition is reported as successful, so
+	 * that debugging code can proceed without deadlocking.
+	 */
+	if (SCHEDULER_STOPPED())
+		return (1);
+
+	/*
+	 * Initialize the tracker before publishing it: rmp_flags is cleared so that a
+	 * concurrent writer IPI will recognize it as a fresh token, and the lock and thread
+	 * are recorded so the IPI and the release path can identify it.
+	 */
+	tracker->rmp_flags  = 0;
+	tracker->rmp_thread = td;
+	tracker->rmp_rmlock = rm;
+
+	if (rm->lock_object.lo_flags & LO_SLEEPABLE)
+		THREAD_NO_SLEEPING();
+
+	/*
+	 * td_critnest is incremented directly rather than through critical_enter(), as the
+	 * trailing comment records, and the matching decrement below is likewise direct.
+	 * This brackets the tracker insertion with the two atomic_interrupt_fence() calls,
+	 * which order the queue update against the writer IPI handler without invoking the
+	 * preemption bookkeeping of critical_exit(); any preemption owed by the thread is
+	 * handled later in _rm_unlock_hard().
+	 */
+	td->td_critnest++;	/* critical_enter(); */
+	atomic_interrupt_fence();
+
+	pc = cpuid_to_pcpu[td->td_oncpu];
+	rm_tracker_add(pc, tracker);
+	sched_pin();
+
+	atomic_interrupt_fence();
+	td->td_critnest--;
+
+	/*
+	 * Fast path: if the thread is not about to be preempted and this CPU is not in
+	 * rm_writecpus, the reader needs neither a token nor the slow path and returns
+	 * holding the lock. Combining the two conditions into one test keeps the uncontended
+	 * read acquisition to a handful of instructions.
+	 */
+	/*
+	 * Fast path to combine two common conditions into a single
+	 * conditional jump.
+	 */
+	if (__predict_true(0 == (td->td_owepreempt |
+	    CPU_ISSET(pc->pc_cpuid, &rm->rm_writecpus))))
+		return (1);
+
+	/* We do not have a read token and need to acquire one. */
+	return _rm_rlock_hard(rm, tracker, trylock);
+}
+
+/*
+ * Slow path of the read release. It first clears any pending preemption by re-entering
+ * and exiting the critical section, then, if the tracker was on the writer's
+ * active-reader list, removes it under rm_spinlock and, when RMPF_SIGNAL is set, signals
+ * and unpends the turnstile so the waiting writer can proceed. The turnstile chain lock
+ * is taken with rm_spinlock released, since turnstile operations may need to sleep.
+ */
+static __noinline void
+_rm_unlock_hard(struct thread *td,struct rm_priotracker *tracker)
+{
+
+	if (td->td_owepreempt) {
+		td->td_critnest++;
+		critical_exit();
+	}
+
+	if (!tracker->rmp_flags)
+		return;
+
+	mtx_lock_spin(&rm_spinlock);
+	LIST_REMOVE(tracker, rmp_qentry);
+
+	if (tracker->rmp_flags & RMPF_SIGNAL) {
+		struct rmlock *rm;
+		struct turnstile *ts;
+
+		rm = tracker->rmp_rmlock;
+
+		turnstile_chain_lock(&rm->lock_object);
+		mtx_unlock_spin(&rm_spinlock);
+
+		ts = turnstile_lookup(&rm->lock_object);
+
+		turnstile_signal(ts, TS_EXCLUSIVE_QUEUE);
+		turnstile_unpend(ts);
+		turnstile_chain_unlock(&rm->lock_object);
+	} else
+		mtx_unlock_spin(&rm_spinlock);
+}
+
+/*
+ * Core read release. The tracker is unlinked from the per-CPU queue and the scheduler
+ * unpinned first, so that a writer IPI can no longer find this token; only afterwards is
+ * the slow path taken if the thread owes a preemption or the tracker was queued by a
+ * writer.
+ */
+void
+_rm_runlock(struct rmlock *rm, struct rm_priotracker *tracker)
+{
+	struct pcpu *pc;
+	struct thread *td = tracker->rmp_thread;
+
+	if (SCHEDULER_STOPPED())
+		return;
+
+	td->td_critnest++;	/* critical_enter(); */
+	atomic_interrupt_fence();
+
+	pc = cpuid_to_pcpu[td->td_oncpu];
+	rm_tracker_remove(pc, tracker);
+
+	atomic_interrupt_fence();
+	td->td_critnest--;
+	sched_unpin();
+
+	if (rm->lock_object.lo_flags & LO_SLEEPABLE)
+		THREAD_SLEEPING_OK();
+
+	if (__predict_true(0 == (td->td_owepreempt | tracker->rmp_flags)))
+		return;
+
+	_rm_unlock_hard(td, tracker);
+}
+
+/*
+ * Core exclusive acquisition. The backing mutex or sx is taken first, which serializes
+ * writers against each other. If any CPU has granted a read token (rm_writecpus differs
+ * from all_cpus), those CPUs are IPIed to hand their trackers back, and each returned
+ * reader is then waited on through a turnstile so that the writer does not proceed while
+ * a reader is still inside the protected section.
+ */
+void
+_rm_wlock(struct rmlock *rm)
+{
+	struct rm_priotracker *prio;
+	struct turnstile *ts;
+	cpuset_t readcpus;
+
+	if (SCHEDULER_STOPPED())
+		return;
+
+	if (rm->lock_object.lo_flags & LO_SLEEPABLE)
+		sx_xlock(&rm->rm_lock_sx);
+	else
+		mtx_lock(&rm->rm_lock_mtx);
+
+	/*
+	 * readcpus is computed as all_cpus minus rm_writecpus, i.e. exactly the CPUs that
+	 * handed out a read token. Publishing rm_writecpus = all_cpus before the rendezvous
+	 * is what stops new readers from taking the fast path while the IPIs are in flight;
+	 * the rendezvous then collects the tokens already granted.
+	 */
+	if (CPU_CMP(&rm->rm_writecpus, &all_cpus)) {
+		/* Get all read tokens back */
+		readcpus = all_cpus;
+		CPU_ANDNOT(&readcpus, &readcpus, &rm->rm_writecpus);
+		rm->rm_writecpus = all_cpus;
+
+		/*
+		 * Assumes rm->rm_writecpus update is visible on other CPUs
+		 * before rm_cleanIPI is called.
+		 */
+#ifdef SMP
+		smp_rendezvous_cpus(readcpus,
+		    smp_no_rendezvous_barrier,
+		    rm_cleanIPI,
+		    smp_no_rendezvous_barrier,
+		    rm);
+
+#else
+		rm_cleanIPI(rm);
+#endif
+
+		/*
+		 * Drain the collected readers one at a time. Each is marked RMPF_ONQUEUE |
+		 * RMPF_SIGNAL and the writer blocks on a turnstile in the TS_EXCLUSIVE_QUEUE
+		 * class; the reader's _rm_runlock() notices RMPF_SIGNAL, signals and unpends the
+		 * turnstile, and the loop re-reads the list head because the signalled reader
+		 * may have removed it.
+		 */
+		mtx_lock_spin(&rm_spinlock);
+		while ((prio = LIST_FIRST(&rm->rm_activeReaders)) != NULL) {
+			ts = turnstile_trywait(&rm->lock_object);
+			prio->rmp_flags = RMPF_ONQUEUE | RMPF_SIGNAL;
+			mtx_unlock_spin(&rm_spinlock);
+			turnstile_wait(ts, prio->rmp_thread,
+			    TS_EXCLUSIVE_QUEUE);
+			mtx_lock_spin(&rm_spinlock);
+		}
+		mtx_unlock_spin(&rm_spinlock);
+	}
+}
+
+/*
+ * Exclusive release is simply the release of the backing lock; the reader tokens were
+ * already reclaimed during acquisition.
+ */
+void
+_rm_wunlock(struct rmlock *rm)
+{
+
+	if (rm->lock_object.lo_flags & LO_SLEEPABLE)
+		sx_xunlock(&rm->rm_lock_sx);
+	else
+		mtx_unlock(&rm->rm_lock_mtx);
+}
+
+/*
+ * When LOCK_DEBUG is greater than zero the _rm_*_debug() entry points add witness
+ * ordering checks, lock logging, the destroyed-lock assertions and the per-thread lock
+ * counters. The #else branch below provides stripped versions with the same signatures
+ * so that loadable modules built against either configuration link correctly.
+ */
+#if LOCK_DEBUG > 0
+
+/*
+ * Debug wrapper for the exclusive acquisition. It rejects acquisition by an idle thread
+ * (unless the debugger is active), rejects a destroyed rmlock, asserts that the lock is
+ * currently unlocked, and runs the witness lock-order check before delegating to
+ * _rm_wlock().
+ */
+void
+_rm_wlock_debug(struct rmlock *rm, const char *file, int line)
+{
+
+	if (SCHEDULER_STOPPED())
+		return;
+
+	KASSERT(kdb_active != 0 || !TD_IS_IDLETHREAD(curthread),
+	    ("rm_wlock() by idle thread %p on rmlock %p @ %s:%d",
+	    curthread, rm, file, line));
+	KASSERT(!rm_destroyed(rm),
+	    ("rm_wlock() of destroyed rmlock %p @ %s:%d", rm, file, line));
+	_rm_assert(rm, RA_UNLOCKED, file, line);
+
+	WITNESS_CHECKORDER(&rm->lock_object, LOP_NEWORDER | LOP_EXCLUSIVE,
+	    file, line, NULL);
+
+	_rm_wlock(rm);
+
+	LOCK_LOG_LOCK("RMWLOCK", &rm->lock_object, 0, 0, file, line);
+	WITNESS_LOCK(&rm->lock_object, LOP_EXCLUSIVE, file, line);
+	TD_LOCKS_INC(curthread);
+}
+
+/*
+ * Debug wrapper for the exclusive release; the witness unlock is recorded before the
+ * backing lock is actually released so that the ordering graph matches the acquisition
+ * side.
+ */
+void
+_rm_wunlock_debug(struct rmlock *rm, const char *file, int line)
+{
+
+	if (SCHEDULER_STOPPED())
+		return;
+
+	KASSERT(!rm_destroyed(rm),
+	    ("rm_wunlock() of destroyed rmlock %p @ %s:%d", rm, file, line));
+	_rm_assert(rm, RA_WLOCKED, file, line);
+	WITNESS_UNLOCK(&rm->lock_object, LOP_EXCLUSIVE, file, line);
+	LOCK_LOG_LOCK("RMWUNLOCK", &rm->lock_object, 0, 0, file, line);
+	_rm_wunlock(rm);
+	TD_LOCKS_DEC(curthread);
+}
+
+/*
+ * Debug wrapper for the read acquisition. Under INVARIANTS it additionally verifies that
+ * a non-recursive rmlock is not being re-entered by scanning the per-CPU queue for an
+ * existing tracker. For a blocking acquisition it also asserts that no writer currently
+ * owns the lock, since otherwise the caller would be about to block behind itself.
+ */
+int
+_rm_rlock_debug(struct rmlock *rm, struct rm_priotracker *tracker,
+    int trylock, const char *file, int line)
+{
+
+	if (SCHEDULER_STOPPED())
+		return (1);
+
+#ifdef INVARIANTS
+	if (!(rm->lock_object.lo_flags & LO_RECURSABLE) && !trylock) {
+		critical_enter();
+		KASSERT(rm_trackers_present(get_pcpu(), rm,
+		    curthread) == 0,
+		    ("rm_rlock: recursed on non-recursive rmlock %p @ %s:%d\n",
+		    rm, file, line));
+		critical_exit();
+	}
+#endif
+	KASSERT(kdb_active != 0 || !TD_IS_IDLETHREAD(curthread),
+	    ("rm_rlock() by idle thread %p on rmlock %p @ %s:%d",
+	    curthread, rm, file, line));
+	KASSERT(!rm_destroyed(rm),
+	    ("rm_rlock() of destroyed rmlock %p @ %s:%d", rm, file, line));
+	if (!trylock) {
+		KASSERT(!rm_wowned(rm),
+		    ("rm_rlock: wlock already held for %s @ %s:%d",
+		    rm->lock_object.lo_name, file, line));
+		WITNESS_CHECKORDER(&rm->lock_object,
+		    LOP_NEWORDER | LOP_NOSLEEP, file, line, NULL);
+	}
+
+	if (_rm_rlock(rm, tracker, trylock)) {
+		if (trylock)
+			LOCK_LOG_TRY("RMRLOCK", &rm->lock_object, 0, 1, file,
+			    line);
+		else
+			LOCK_LOG_LOCK("RMRLOCK", &rm->lock_object, 0, 0, file,
+			    line);
+		WITNESS_LOCK(&rm->lock_object, LOP_NOSLEEP, file, line);
+		TD_LOCKS_INC(curthread);
+		return (1);
+	} else if (trylock)
+		LOCK_LOG_TRY("RMRLOCK", &rm->lock_object, 0, 0, file, line);
+
+	return (0);
+}
+
+/*
+ * Debug wrapper for the read release; the witness unlock and lock logging happen before
+ * the tracker is unlinked.
+ */
+void
+_rm_runlock_debug(struct rmlock *rm, struct rm_priotracker *tracker,
+    const char *file, int line)
+{
+
+	if (SCHEDULER_STOPPED())
+		return;
+
+	KASSERT(!rm_destroyed(rm),
+	    ("rm_runlock() of destroyed rmlock %p @ %s:%d", rm, file, line));
+	_rm_assert(rm, RA_RLOCKED, file, line);
+	WITNESS_UNLOCK(&rm->lock_object, 0, file, line);
+	LOCK_LOG_LOCK("RMRUNLOCK", &rm->lock_object, 0, 0, file, line);
+	_rm_runlock(rm, tracker);
+	TD_LOCKS_DEC(curthread);
+}
+
+#else
+
+/*
+ * Without lock debugging the file and line arguments are simply discarded. These
+ * definitions still exist so that kernel modules compiled against a LOCK_DEBUG kernel
+ * keep working on a kernel built without it.
+ */
+/*
+ * Just strip out file and line arguments if no lock debugging is enabled in
+ * the kernel - we are called from a kernel module.
+ */
+/*
+ * Non-debug variant of the write-lock entry point used by kernel modules. When
+ * LOCK_DEBUG is 0 the file and line arguments are meaningless, but the symbol must still
+ * exist because modules built against the lock-debug interface call it, so this is a
+ * thin wrapper that discards them and calls _rm_wlock() directly. The corresponding
+ * debug version above performs the witness, lock-order and TD_LOCKS bookkeeping.
+ */
+void
+_rm_wlock_debug(struct rmlock *rm, const char *file, int line)
+{
+
+	_rm_wlock(rm);
+}
+
+/*
+ * Non-debug variant of the write-unlock entry point for modules: drops the file and line
+ * arguments and calls _rm_wunlock(), which simply releases the backing sx or mutex. No
+ * witness, lock logging or TD_LOCKS accounting is performed when LOCK_DEBUG is 0.
+ */
+void
+_rm_wunlock_debug(struct rmlock *rm, const char *file, int line)
+{
+
+	_rm_wunlock(rm);
+}
+
+/*
+ * Non-debug variant of the read-lock entry point for modules. It forwards to _rm_rlock()
+ * unchanged and returns its result, so a caller using rm_try_rlock() still gets 0 when
+ * the lock could not be granted without blocking. The tracker passed in by the caller is
+ * the object that gets linked onto the per-CPU queue and, if needed, onto
+ * rm_activeReaders.
+ */
+int
+_rm_rlock_debug(struct rmlock *rm, struct rm_priotracker *tracker,
+    int trylock, const char *file, int line)
+{
+
+	return _rm_rlock(rm, tracker, trylock);
+}
+
+/*
+ * Non-debug variant of the read-unlock entry point for modules. It forwards to
+ * _rm_runlock() with the caller's tracker, which unlinks the tracker from the per-CPU
+ * queue and, if the tracker was queued on rm_activeReaders or flagged for signalling,
+ * performs the turnstile handoff in _rm_unlock_hard().
+ */
+void
+_rm_runlock_debug(struct rmlock *rm, struct rm_priotracker *tracker,
+    const char *file, int line)
+{
+
+	_rm_runlock(rm, tracker);
+}
+
+#endif
+
+/*
+ * The assertion helper is compiled whenever INVARIANT_SUPPORT is enabled, even in a
+ * kernel without INVARIANTS, because other code may call rm_assert() unconditionally.
+ */
+#ifdef INVARIANT_SUPPORT
+#ifndef INVARIANTS
+#undef _rm_assert
+#endif
+
+/*
+ * Read-lock assertions do not need witness: the number of read tokens held by this
+ * thread is exactly computable by counting its trackers on the current CPU, so the check
+ * is done directly and panics with a message naming the lock and the source location.
+ */
+/*
+ * Note that this does not need to use witness_assert() for read lock
+ * assertions since an exact count of read locks held by this thread
+ * is computable.
+ */
+/*
+ * Implement the RA_* assertion codes. The RA_LOCKED family accepts either mode, with
+ * RA_RECURSED/RA_NOTRECURSED distinguishing whether more than one read token is allowed;
+ * writers can never recurse, so a write-owned lock immediately satisfies or fails those
+ * cases. RA_WLOCKED and RA_UNLOCKED check only the exclusive side plus the tracker
+ * count.
+ */
+void
+_rm_assert(const struct rmlock *rm, int what, const char *file, int line)
+{
+	int count;
+
+	if (SCHEDULER_STOPPED())
+		return;
+	switch (what) {
+	case RA_LOCKED:
+	case RA_LOCKED | RA_RECURSED:
+	case RA_LOCKED | RA_NOTRECURSED:
+	case RA_RLOCKED:
+	case RA_RLOCKED | RA_RECURSED:
+	case RA_RLOCKED | RA_NOTRECURSED:
+		/*
+		 * Handle the write-locked case.  Unlike other
+		 * primitives, writers can never recurse.
+		 */
+		if (rm_wowned(rm)) {
+			if (what & RA_RLOCKED)
+				panic("Lock %s exclusively locked @ %s:%d\n",
+				    rm->lock_object.lo_name, file, line);
+			if (what & RA_RECURSED)
+				panic("Lock %s not recursed @ %s:%d\n",
+				    rm->lock_object.lo_name, file, line);
+			break;
+		}
+
+		/*
+		 * The tracker count is read under a critical section because the per-CPU queue
+		 * can be modified by an interrupt on this CPU.
+		 */
+		critical_enter();
+		count = rm_trackers_present(get_pcpu(), rm, curthread);
+		critical_exit();
+
+		if (count == 0)
+			panic("Lock %s not %slocked @ %s:%d\n",
+			    rm->lock_object.lo_name, (what & RA_RLOCKED) ?
+			    "read " : "", file, line);
+		if (count > 1) {
+			if (what & RA_NOTRECURSED)
+				panic("Lock %s recursed @ %s:%d\n",
+				    rm->lock_object.lo_name, file, line);
+		} else if (what & RA_RECURSED)
+			panic("Lock %s not recursed @ %s:%d\n",
+			    rm->lock_object.lo_name, file, line);
+		break;
+	/*
+	 * RA_WLOCKED requires the backing write lock to be held by this thread, checked with
+	 * rm_wowned() which queries the sx or mutex directly. Unlike the read side there is
+	 * no counting involved, because an rmlock writer can never recurse.
+	 */
+	case RA_WLOCKED:
+		if (!rm_wowned(rm))
+			panic("Lock %s not exclusively locked @ %s:%d\n",
+			    rm->lock_object.lo_name, file, line);
+		break;
+	/*
+	 * RA_UNLOCKED requires both halves to be free: the backing write lock must not be
+	 * owned, and the thread must have no rm_priotracker entries for this lock on this
+	 * CPU. This is the assertion used by rm_destroy() and by the debug entry points
+	 * before acquiring, so it catches both a leaked read token and a still-held write
+	 * lock.
+	 */
+	case RA_UNLOCKED:
+		if (rm_wowned(rm))
+			panic("Lock %s exclusively locked @ %s:%d\n",
+			    rm->lock_object.lo_name, file, line);
+
+		critical_enter();
+		count = rm_trackers_present(get_pcpu(), rm, curthread);
+		critical_exit();
+
+		if (count != 0)
+			panic("Lock %s read locked @ %s:%d\n",
+			    rm->lock_object.lo_name, file, line);
+		break;
+	/*
+	 * Any assertion request that is not one of the RA_* combinations handled above is a
+	 * programming error in the caller and panics with the offending value and source
+	 * location rather than silently passing.
+	 */
+	default:
+		panic("Unknown rm lock assertion: %d @ %s:%d", what, file,
+		    line);
+	}
+}
+#endif /* INVARIANT_SUPPORT */
+
+/*
+ * DDB support: show lock on an rmlock prints the write-token bitmap, every per-CPU
+ * tracker registered for this lock on every CPU, and the active-reader list collected by
+ * the last writer, then delegates to the backing lock's own show routine.
+ */
+#ifdef DDB
+/*
+ * Print one tracker: the owning thread with its tid, pid and name, plus the tracker
+ * flags so that a reader parked behind a writer is visible as ONQUEUE,SIGNAL.
+ */
+static void
+print_tracker(struct rm_priotracker *tr)
+{
+	struct thread *td;
+
+	td = tr->rmp_thread;
+	db_printf("   thread %p (tid %d, pid %d, \"%s\") {", td, td->td_tid,
+	    td->td_proc->p_pid, td->td_name);
+	if (tr->rmp_flags & RMPF_ONQUEUE) {
+		db_printf("ONQUEUE");
+		if (tr->rmp_flags & RMPF_SIGNAL)
+			db_printf(",SIGNAL");
+	} else
+		db_printf("0");
+	db_printf("}\n");
+}
+
+/*
+ * DDB show handler for an rmlock, installed as .lc_ddb_show in both lock classes and
+ * invoked by the show lock command. It prints the rm_writecpus mask, then walks every
+ * CPU's per-CPU rm queue via cpuhead to find and print the rm_priotracker entries that
+ * name this lock (the readers that are currently blocking a writer), then the readers
+ * queued on rm_activeReaders, and finally delegates to the backing write lock's own show
+ * handler so the writer state is visible too. The ddb_display_cpuset() call needs
+ * __DEQUALIFY() because the lock is passed as const while the cpuset printer takes a
+ * non-const pointer.
+ */
+static void
+db_show_rm(const struct lock_object *lock)
+{
+	struct rm_priotracker *tr;
+	struct rm_queue *queue;
+	const struct rmlock *rm;
+	struct lock_class *lc;
+	struct pcpu *pc;
+
+	rm = (const struct rmlock *)lock;
+	db_printf(" writecpus: ");
+	ddb_display_cpuset(__DEQUALIFY(const cpuset_t *, &rm->rm_writecpus));
+	db_printf("\n");
+	db_printf(" per-CPU readers:\n");
+	STAILQ_FOREACH(pc, &cpuhead, pc_allcpu)
+		for (queue = pc->pc_rm_queue.rmq_next;
+		    queue != &pc->pc_rm_queue; queue = queue->rmq_next) {
+			tr = (struct rm_priotracker *)queue;
+			if (tr->rmp_rmlock == rm)
+				print_tracker(tr);
+		}
+	db_printf(" active readers:\n");
+	LIST_FOREACH(tr, &rm->rm_activeReaders, rmp_qentry)
+		print_tracker(tr);
+	lc = LOCK_CLASS(&rm->rm_wlock_object);
+	db_printf("Backing write-lock (%s):\n", lc->lc_name);
+	lc->lc_ddb_show(&rm->rm_wlock_object);
+}
+#endif
+
+/*
+ * Read-mostly sleepable locks. Both readers and writers may sleep here, but readers are
+ * tracked only per-CPU and are not individually identified, so there is no priority
+ * propagation and no way for a writer to wait on a specific reader. Writers therefore
+ * IPI every CPU, both to collect the per-CPU reader counts and to block new readers, and
+ * concurrent writers take turns by going off CPU. The design comment also records the
+ * known scaling limitation: because CPUs that have never read-locked are not tracked, a
+ * writer must interrupt all of them.
+ */
+/*
+ * Read-mostly sleepable locks.
+ *
+ * These primitives allow both readers and writers to sleep. However, neither
+ * readers nor writers are tracked and subsequently there is no priority
+ * propagation.
+ *
+ * They are intended to be only used when write-locking is almost never needed
+ * (e.g., they can guard against unloading a kernel module) while read-locking
+ * happens all the time.
+ *
+ * Concurrent writers take turns taking the lock while going off cpu. If this is
+ * of concern for your usecase, this is not the right primitive.
+ *
+ * Neither rms_rlock nor rms_runlock use thread fences. Instead interrupt
+ * fences are inserted to ensure ordering with the code executed in the IPI
+ * handler.  Writers interrupt all CPUs both to block readers and to unblock
+ * them, so a reader that sees no writer also sees what the last writer
+ * stored.
+ *
+ * No attempt is made to track which CPUs read locked at least once,
+ * consequently write locking sends IPIs to all of them. This will become a
+ * problem at some point. The easiest way to lessen it is to provide a bitmap.
+ */
+
+/*
+ * Values stored in rms->owner, which is a pointer used as a small state machine:
+ * RMS_NOOWNER when the lock is free, RMS_TRANSIENT while a second writer is queued and
+ * the ownership is being handed over, and otherwise the owning thread pointer.
+ * RMS_FLAGMASK documents that the low four bits are reserved for these sentinels and can
+ * never collide with a real thread address.
+ */
+#define	RMS_NOOWNER	((void *)0x1)
+/*
+ * Sentinel stored in rms->owner while no writer holds the rmslock. It is a small
+ * non-pointer value so that it can never alias a real struct thread pointer, which lets
+ * rms_wlock() and rms_wunlock() distinguish the free state from an owned state with a
+ * single comparison.
+ */
+#define	RMS_TRANSIENT	((void *)0x2)
+/*
+ * Sentinel stored in rms->owner by rms_wunlock() when a second writer is still queued:
+ * the lock is not free, but the current owner is about to leave, so the next writer must
+ * not treat owner as a live thread. rms_wlock() asserts this value when it wakes from
+ * msleep() on the queued-writer path. RMS_FLAGMASK is also defined here as 0xf, the
+ * low-bit mask that would separate these sentinels from a thread pointer, but nothing in
+ * this file uses it.
+ */
+#define	RMS_FLAGMASK	0xf
+
+/*
+ * Per-CPU reader state for an rmslock: influx is a one-bit marker that a reader is in
+ * the middle of the non-blocking acquisition sequence, and readers is this CPU's count
+ * of outstanding read locks. The two ints are kept in one cache line and the size is
+ * asserted below so that the remote-CPU updates in the IPI path stay cheap.
+ */
+struct rmslock_pcpu {
+	int influx;
+	int readers;
+};
+
+/*
+ * Guards the layout assumption that the per-CPU structure is exactly two ints; a change
+ * here would silently alter the IPI accounting.
+ */
+_Static_assert(sizeof(struct rmslock_pcpu) == 8, "bad size");
+
+/*
+ * Internal routines
+ */
+/*
+ * Fetch this CPU's counters. The caller must be in a critical section, which is
+ * asserted, because the structure is also read by the writer IPI on this CPU.
+ */
+static struct rmslock_pcpu *
+rms_int_pcpu(struct rmslock *rms)
+{
+
+	CRITICAL_ASSERT(curthread);
+	return (zpcpu_get(rms->pcpu));
+}
+
+/*
+ * Fetch another CPU's counters by index; used by the writer side of the rendezvous,
+ * which runs on the initiating CPU.
+ */
+static struct rmslock_pcpu *
+rms_int_remote_pcpu(struct rmslock *rms, int cpu)
+{
+
+	return (zpcpu_get_cpu(rms->pcpu, cpu));
+}
+
+/*
+ * Mark this CPU as being inside a reader acquisition sequence. The MPASS documents the
+ * invariant that influx is only ever set by a CPU that is not already inside one, which
+ * is what lets the writer IPI treat influx as a retry signal.
+ */
+static void
+rms_int_influx_enter(struct rmslock *rms, struct rmslock_pcpu *pcpu)
+{
+
+	CRITICAL_ASSERT(curthread);
+	MPASS(pcpu->influx == 0);
+	pcpu->influx = 1;
+}
+
+/* Clear the influx marker, allowing a pending writer IPI on this CPU to complete. */
+static void
+rms_int_influx_exit(struct rmslock *rms, struct rmslock_pcpu *pcpu)
+{
+
+	CRITICAL_ASSERT(curthread);
+	MPASS(pcpu->influx == 1);
+	pcpu->influx = 0;
+}
+
+/*
+ * Under INVARIANTS a global reader count is maintained atomically and cross-checked
+ * against the sum of the per-CPU counts, which catches accounting errors that the
+ * per-CPU counters alone would hide. Without INVARIANTS both helpers compile to empty
+ * functions.
+ */
+#ifdef INVARIANTS
+/*
+ * INVARIANTS-only helper that maintains rms->debug_readers, a global atomic mirror of
+ * the sum of the per-CPU reader counts. It is called from rms_int_readers_inc() on every
+ * fast-path read acquisition and asserts that the counter was never negative, which
+ * catches an unbalanced or double release. The atomic operation is required because
+ * readers on other CPUs update the same counter concurrently.
+ */
+static void
+rms_int_debug_readers_inc(struct rmslock *rms)
+{
+	int old;
+	old = atomic_fetchadd_int(&rms->debug_readers, 1);
+	KASSERT(old >= 0, ("%s: bad readers count %d\n", __func__, old));
+}
+
+/*
+ * INVARIANTS-only counterpart of rms_int_debug_readers_inc(), called from
+ * rms_int_readers_dec(). It decrements rms->debug_readers and panics if the
+ * pre-decrement value was not positive, so an unbalanced rms_runlock() or a release of a
+ * lock that was never acquired is caught immediately rather than corrupting the count
+ * silently.
+ */
+static void
+rms_int_debug_readers_dec(struct rmslock *rms)
+{
+	int old;
+
+	old = atomic_fetchadd_int(&rms->debug_readers, -1);
+	KASSERT(old > 0, ("%s: bad readers count %d\n", __func__, old));
+}
+#else
+/*
+ * Empty stub used when INVARIANTS is not defined. rms_int_readers_inc() calls this
+ * unconditionally, and the compiler removes the call, so the debug reader counter costs
+ * nothing in a production kernel.
+ */
+static void
+rms_int_debug_readers_inc(struct rmslock *rms)
+{
+}
+
+/*
+ * Empty stub used when INVARIANTS is not defined, mirroring the inc() stub above so that
+ * rms_int_readers_dec() compiles to just the per-CPU decrement.
+ */
+static void
+rms_int_debug_readers_dec(struct rmslock *rms)
+{
+}
+#endif
+
+/*
+ * Increment this CPU's reader count and the debug total; the caller must be in a
+ * critical section.
+ */
+static void
+rms_int_readers_inc(struct rmslock *rms, struct rmslock_pcpu *pcpu)
+{
+
+	CRITICAL_ASSERT(curthread);
+	rms_int_debug_readers_inc(rms);
+	pcpu->readers++;
+}
+
+/* Decrement this CPU's reader count and the debug total. */
+static void
+rms_int_readers_dec(struct rmslock *rms, struct rmslock_pcpu *pcpu)
+{
+
+	CRITICAL_ASSERT(curthread);
+	rms_int_debug_readers_dec(rms);
+	pcpu->readers--;
+}
+
+/*
+ * Public API
+ */
+/*
+ * Initialize an rmslock: the owner starts as RMS_NOOWNER, both counters are zero, the
+ * backing mutex is created with MTX_NEW so that double initialization is diagnosed, and
+ * the per-CPU counters are allocated from pcpu_zone_8 with M_ZERO so that every CPU
+ * starts with influx and readers cleared.
+ */
+void
+rms_init(struct rmslock *rms, const char *name)
+{
+
+	rms->owner = RMS_NOOWNER;
+	rms->writers = 0;
+	rms->readers = 0;
+	rms->debug_readers = 0;
+	mtx_init(&rms->mtx, name, NULL, MTX_DEF | MTX_NEW);
+	rms->pcpu = uma_zalloc_pcpu(pcpu_zone_8, M_WAITOK | M_ZERO);
+}
+
+/*
+ * Destroy an rmslock. The assertions require that no writer and no reader remains, so
+ * the caller must guarantee quiescence; the per-CPU zone allocation is released last.
+ */
+void
+rms_destroy(struct rmslock *rms)
+{
+
+	MPASS(rms->writers == 0);
+	MPASS(rms->readers == 0);
+	mtx_destroy(&rms->mtx);
+	uma_zfree_pcpu(pcpu_zone_8, rms->pcpu);
+}
+
+/*
+ * Sleeping fallback for a reader that found a writer already in progress. It leaves the
+ * critical section, takes the backing mutex, waits on rms->readers until the writer
+ * count drops to zero, then re-enters the critical section to increment this CPU's
+ * reader count before dropping the mutex. Split out and marked __noinline so that the
+ * uncontended path stays free of sleep machinery.
+ */
+static void __noinline
+rms_rlock_fallback(struct rmslock *rms)
+{
+
+	rms_int_influx_exit(rms, rms_int_pcpu(rms));
+	critical_exit();
+
+	mtx_lock(&rms->mtx);
+	while (rms->writers > 0)
+		msleep(&rms->readers, &rms->mtx, PRI_MAX_KERN,
+		    mtx_name(&rms->mtx), 0);
+	critical_enter();
+	rms_int_readers_inc(rms, rms_int_pcpu(rms));
+	mtx_unlock(&rms->mtx);
+	critical_exit();
+	TD_LOCKS_INC(curthread);
+}
+
+/*
+ * Read acquisition. The whole sequence runs in a critical section with the influx marker
+ * set, so that a concurrent writer IPI on this CPU will retry rather than collect a
+ * half-updated reader count. If a writer is already active the reader falls back to the
+ * sleeping path; otherwise the per-CPU count is incremented and the influx marker
+ * cleared. The MPASS records that this lock is never recursively acquired by its own
+ * owner.
+ */
+void
+rms_rlock(struct rmslock *rms)
+{
+	struct rmslock_pcpu *pcpu;
+
+	rms_assert_rlock_ok(rms);
+	MPASS(atomic_load_ptr(&rms->owner) != curthread);
+
+	critical_enter();
+	pcpu = rms_int_pcpu(rms);
+	rms_int_influx_enter(rms, pcpu);
+	atomic_interrupt_fence();
+	if (__predict_false(rms->writers > 0)) {
+		rms_rlock_fallback(rms);
+		return;
+	}
+	atomic_interrupt_fence();
+	rms_int_readers_inc(rms, pcpu);
+	atomic_interrupt_fence();
+	rms_int_influx_exit(rms, pcpu);
+	critical_exit();
+	TD_LOCKS_INC(curthread);
+}
+
+/*
+ * Non-blocking variant of rms_rlock(): if a writer is active it clears the influx
+ * marker, leaves the critical section and returns zero instead of sleeping. Note that it
+ * does not call rms_assert_rlock_ok(), unlike the blocking form.
+ */
+int
+rms_try_rlock(struct rmslock *rms)
+{
+	struct rmslock_pcpu *pcpu;
+
+	MPASS(atomic_load_ptr(&rms->owner) != curthread);
+
+	critical_enter();
+	pcpu = rms_int_pcpu(rms);
+	rms_int_influx_enter(rms, pcpu);
+	atomic_interrupt_fence();
+	if (__predict_false(rms->writers > 0)) {
+		rms_int_influx_exit(rms, pcpu);
+		critical_exit();
+		return (0);
+	}
+	atomic_interrupt_fence();
+	rms_int_readers_inc(rms, pcpu);
+	atomic_interrupt_fence();
+	rms_int_influx_exit(rms, pcpu);
+	critical_exit();
+	TD_LOCKS_INC(curthread);
+	return (1);
+}
+
+/*
+ * Sleeping fallback for the read release, taken when a writer has appeared since the
+ * reader acquired. The global reader count is decremented under the mutex and, when it
+ * reaches zero, one waiting writer is woken; the debug counter is adjusted directly here
+ * because the per-CPU decrement is not applicable on this path.
+ */
+static void __noinline
+rms_runlock_fallback(struct rmslock *rms)
+{
+
+	rms_int_influx_exit(rms, rms_int_pcpu(rms));
+	critical_exit();
+
+	mtx_lock(&rms->mtx);
+	MPASS(rms->writers > 0);
+	MPASS(rms->readers > 0);
+	MPASS(rms->debug_readers == rms->readers);
+	rms_int_debug_readers_dec(rms);
+	rms->readers--;
+	if (rms->readers == 0)
+		wakeup_one(&rms->writers);
+	mtx_unlock(&rms->mtx);
+	TD_LOCKS_DEC(curthread);
+}
+
+/*
+ * Read release, mirroring rms_rlock(): critical section plus influx marker, then either
+ * the fast per-CPU decrement or the sleeping fallback if a writer is present.
+ */
+void
+rms_runlock(struct rmslock *rms)
+{
+	struct rmslock_pcpu *pcpu;
+
+	critical_enter();
+	pcpu = rms_int_pcpu(rms);
+	rms_int_influx_enter(rms, pcpu);
+	atomic_interrupt_fence();
+	if (__predict_false(rms->writers > 0)) {
+		rms_runlock_fallback(rms);
+		return;
+	}
+	atomic_interrupt_fence();
+	rms_int_readers_dec(rms, pcpu);
+	atomic_interrupt_fence();
+	rms_int_influx_exit(rms, pcpu);
+	critical_exit();
+	TD_LOCKS_DEC(curthread);
+}
+
+/*
+ * Argument block for the writer rendezvous: the lock being written plus the retry
+ * bookkeeping embedded by value so that __containerof() can recover the whole structure
+ * from the pointer handed to the IPI callbacks.
+ */
+struct rmslock_ipi {
+	struct rmslock *rms;
+	struct smp_rendezvous_cpus_retry_arg srcra;
+};
+
+/*
+ * IPI action run on each target CPU. If that CPU is inside a reader acquisition sequence
+ * (influx set) the function returns without calling smp_rendezvous_cpus_done(), which
+ * makes the rendezvous framework retry this CPU later; otherwise this CPU's reader count
+ * is folded into the global rms->readers and the CPU is zeroed, and the rendezvous is
+ * marked complete.
+ */
+static void
+rms_action_func(void *arg)
+{
+	struct rmslock_ipi *rmsipi;
+	struct rmslock_pcpu *pcpu;
+	struct rmslock *rms;
+
+	rmsipi = __containerof(arg, struct rmslock_ipi, srcra);
+	rms = rmsipi->rms;
+	pcpu = rms_int_pcpu(rms);
+
+	if (pcpu->influx)
+		return;
+	if (pcpu->readers != 0) {
+		atomic_add_int(&rms->readers, pcpu->readers);
+		pcpu->readers = 0;
+	}
+	smp_rendezvous_cpus_done(arg);
+}
+
+/*
+ * Rendezvous wait function, executed by the initiating CPU. It spins on the target CPU's
+ * influx flag until the target leaves its acquisition sequence, guaranteeing that the
+ * reader count collected by rms_action_func() is stable.
+ */
+static void
+rms_wait_func(void *arg, int cpu)
+{
+	struct rmslock_ipi *rmsipi;
+	struct rmslock_pcpu *pcpu;
+	struct rmslock *rms;
+
+	rmsipi = __containerof(arg, struct rmslock_ipi, srcra);
+	rms = rmsipi->rms;
+	pcpu = rms_int_remote_pcpu(rms, cpu);
+
+	while (atomic_load_int(&pcpu->influx))
+		cpu_spinwait();
+}
+
+/*
+ * Under INVARIANTS the writer verifies after blocking the readers that no CPU still
+ * reports outstanding readers, which would indicate a lost update in the rendezvous. The
+ * empty version is used otherwise.
+ */
+#ifdef INVARIANTS
+/*
+ * INVARIANTS-only check that no CPU still reports per-CPU readers for this rmslock. It
+ * is called by rms_wlock() twice: once right after rms_block_readers() has drained the
+ * per-CPU counts into rms->readers, and again after the writer has taken ownership. A
+ * non-zero count means the rendezvous failed to account for a reader, which would let a
+ * reader proceed while the writer believes it holds the lock exclusively.
+ */
+static void
+rms_assert_no_pcpu_readers(struct rmslock *rms)
+{
+	struct rmslock_pcpu *pcpu;
+	int cpu;
+	/*
+	 * CPU_FOREACH() expands to a loop over every possible CPU, using
+	 * rms_int_remote_pcpu() to reach each CPU's per-CPU instance of the pcpu_zone_8
+	 * zone. Reading a remote CPU's struct rmslock_pcpu without a fence is safe here only
+	 * because this runs after the rendezvous in rms_block_readers(), which has already
+	 * quiesced reader entry via the influx flag.
+	 */
+	/*
+	 * rms_assert_no_pcpu_readers() is an INVARIANTS-only sanity check used by
+	 * rms_wlock() after rms_block_readers() has collected every CPU's reader count into
+	 * rms->readers. It walks all CPUs with CPU_FOREACH() and reads each CPU's private
+	 * struct rmslock_pcpu via rms_int_remote_pcpu(), panicking if any per-CPU 'readers'
+	 * field is still non-zero. Because the rendezvous in rms_block_readers() has already
+	 * drained and zeroed the per-CPU counters, a non-zero value here means a reader
+	 * incremented its local count without going through the influx protocol, or that a
+	 * writer raced the IPI action function. It is compiled to an empty function when
+	 * INVARIANTS is not defined (see the #else stub below), so production kernels pay
+	 * nothing for it; the two calls in rms_wlock() bracket the window in which the
+	 * writer must observe zero readers before publishing itself as rms->owner.
+	 */
+
+	CPU_FOREACH(cpu) {
+		pcpu = rms_int_remote_pcpu(rms, cpu);
+		if (pcpu->readers != 0) {
+			panic("%s: got %d readers on cpu %d\n", __func__,
+			    pcpu->readers, cpu);
+		}
+	}
+}
+#else
+/*
+ * No-op stub for rms_assert_no_pcpu_readers() when INVARIANTS is not defined, so the two
+ * calls in rms_wlock() disappear from production builds.
+ */
+static void
+rms_assert_no_pcpu_readers(struct rmslock *rms)
+{
+}
+#endif
+
+/*
+ * Collect every outstanding read lock into the global counter using the retrying
+ * rendezvous, so that afterwards rms->readers reflects all readers system-wide and new
+ * readers will see rms->writers and block.
+ */
+static void
+rms_block_readers(struct rmslock *rms)
+{
+	struct rmslock_ipi rmsipi;
+
+	MPASS(rms->readers == 0);
+	MPASS(rms->writers == 1);
+
+	rmsipi.rms = rms;
+
+	smp_rendezvous_cpus_retry(all_cpus,
+	    smp_no_rendezvous_barrier,
+	    rms_action_func,
+	    smp_no_rendezvous_barrier,
+	    rms_wait_func,
+	    &rmsipi.srcra);
+}
+
+/*
+ * Order the writer's stores before the count readers check without a fence.
+ */
+/*
+ * A single sequential-consistency fence across all CPUs is enough to order this writer's
+ * stores before the loads that concurrent readers perform when they check rms->writers
+ * without a fence of their own.
+ */
+static void
+rms_unblock_readers(struct rmslock *rms)
+{
+
+	MPASS(rms->readers == 0);
+	MPASS(rms->writers == 1);
+
+	cpus_fence_seq_cst();
+}
+
+/*
+ * Exclusive acquisition. The mutex serializes writers; the first writer blocks all
+ * readers with the rendezvous and then waits for the collected readers to finish, while
+ * a second writer simply sleeps on rms->owner and takes over when the first releases.
+ * Ownership is published by storing curthread into rms->owner under the mutex, and the
+ * assertions confirm that no reader remains before the lock is considered held.
+ */
+void
+rms_wlock(struct rmslock *rms)
+{
+
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL, __func__);
+	MPASS(atomic_load_ptr(&rms->owner) != curthread);
+
+	mtx_lock(&rms->mtx);
+	rms->writers++;
+	/*
+	 * Second and later writers do not repeat the IPI, because readers are already
+	 * blocked and the global reader count is already zero; they wait for the handoff and
+	 * assert that the owner is RMS_TRANSIENT, the value the departing writer installs
+	 * when another writer is queued.
+	 */
+	if (rms->writers > 1) {
+		msleep(&rms->owner, &rms->mtx, PRI_MAX_KERN,
+		    mtx_name(&rms->mtx), 0);
+		MPASS(rms->readers == 0);
+		KASSERT(rms->owner == RMS_TRANSIENT,
+		    ("%s: unexpected owner value %p\n", __func__,
+		    rms->owner));
+		goto out_grab;
+	}
+
+	KASSERT(rms->owner == RMS_NOOWNER,
+	    ("%s: unexpected owner value %p\n", __func__, rms->owner));
+
+	rms_block_readers(rms);
+	rms_assert_no_pcpu_readers(rms);
+
+	/*
+	 * After the rendezvous the global reader count may still be non-zero if a reader was
+	 * mid-acquisition on a CPU that had to be retried; the writer sleeps on rms->writers
+	 * until the last reader releases and wakes it.
+	 */
+	if (rms->readers > 0) {
+		msleep(&rms->writers, &rms->mtx, PRI_MAX_KERN,
+		    mtx_name(&rms->mtx), 0);
+	}
+
+out_grab:
+	rms->owner = curthread;
+	rms_assert_no_pcpu_readers(rms);
+	mtx_unlock(&rms->mtx);
+	MPASS(rms->readers == 0);
+	TD_LOCKS_INC(curthread);
+}
+
+/*
+ * Exclusive release. If this was the last writer, readers are unblocked with a
+ * system-wide fence before the count is decremented; if another writer is queued,
+ * ownership is handed to it by waking one waiter on rms->owner and marking the owner
+ * RMS_TRANSIENT. Otherwise the owner returns to RMS_NOOWNER and all readers waiting in
+ * rms_rlock_fallback() are woken.
+ */
+void
+rms_wunlock(struct rmslock *rms)
+{
+
+	mtx_lock(&rms->mtx);
+	KASSERT(rms->owner == curthread,
+	    ("%s: unexpected owner value %p\n", __func__, rms->owner));
+	MPASS(rms->writers >= 1);
+	MPASS(rms->readers == 0);
+	if (rms->writers == 1)
+		rms_unblock_readers(rms);
+	rms->writers--;
+	if (rms->writers > 0) {
+		wakeup_one(&rms->owner);
+		rms->owner = RMS_TRANSIENT;
+	} else {
+		wakeup(&rms->readers);
+		rms->owner = RMS_NOOWNER;
+	}
+	mtx_unlock(&rms->mtx);
+	TD_LOCKS_DEC(curthread);
+}
+
+/*
+ * Mode-agnostic release used by generic code that only holds a struct lock_object:
+ * dispatch to the exclusive or the read release based on whether the backing lock is
+ * currently held exclusively.
+ */
+void
+rms_unlock(struct rmslock *rms)
+{
+
+	if (rms_wowned(rms))
+		rms_wunlock(rms);
+	else
+		rms_runlock(rms);
+}

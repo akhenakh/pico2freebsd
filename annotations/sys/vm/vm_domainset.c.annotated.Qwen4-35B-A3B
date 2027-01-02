@@ -1,0 +1,684 @@
+/*
+ * NUMA domain selection for page and kernel memory allocations. This file implements the
+ * struct vm_domainset_iter state machine that the VM subsystem's allocators use to
+ * decide which memory domain(s) to allocate from: vm_page_alloc_iter(),
+ * vm_page_alloc_contig(), vm_page_alloc_noobj(), vm_page_alloc_noobj_contig() and
+ * vm_page_reclaim_contig() in sys/vm/vm_page.c, kmem_malloc_domainset(),
+ * kmem_alloc_attr_domainset() and kmem_alloc_contig_domainset() in sys/vm/vm_kern.c,
+ * malloc_domainset() in sys/kern/kern_malloc.c, and keg_fetch_slab() and uma_prealloc()
+ * in sys/vm/uma_core.c. Two implementations are provided: the full iterator under NUMA,
+ * and trivial single-domain stubs otherwise.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2017,	Jeffrey Roberson <jeff@freebsd.org>
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice unmodified, this list of conditions, and the following
+ *    disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ */
+
+/*
+ * Compiler attribute and __unused support; the !NUMA stubs at the end of this file mark
+ * their ignored parameters with __unused.
+ */
+#include <sys/cdefs.h>
+/*
+ * Generated VM configuration header; supplies VM_NRESERVLEVEL, which selects the
+ * reservation-aware interleave coloring in vm_domainset_iter_init().
+ */
+#include "opt_vm.h"
+
+/* Basic kernel parameters and machine-independent types. */
+#include <sys/param.h>
+/*
+ * Core kernel prototypes and macros: KASSERT(), panic() and the general declarations
+ * used throughout.
+ */
+#include <sys/systm.h>
+/* Bitset primitives that the DOMAINSET_* macros in sys/sys/domainset.h are built on. */
+#include <sys/bitset.h>
+/*
+ * struct domainset, struct domainset_ref, the DOMAINSET_COPY/SET/CLR/ISSET/EMPTY/ZERO
+ * macros and the DOMAINSET_POLICY_* enumeration values dispatched on below.
+ */
+#include <sys/domainset.h>
+/*
+ * curthread and struct thread, for the per-thread td_domain.dr_policy and
+ * td_domain.dr_iter used as the default domainset reference.
+ */
+#include <sys/proc.h>
+/*
+ * Lock class and lock type definitions (struct lock_class, LC_*) required by the VM
+ * headers included below; the iterators themselves take no locks.
+ */
+#include <sys/lock.h>
+/*
+ * Sleeping mutex definitions (MTX_DEF, MTX_SPIN) pulled in by the VM headers; no mutex
+ * is used directly here.
+ */
+#include <sys/mutex.h>
+/*
+ * M_WAITOK and M_NOWAIT, which the iterator constructors use to rewrite the caller's
+ * allocation flags for the non-blocking first pass.
+ */
+#include <sys/malloc.h>
+/*
+ * Read/write lock definitions; the object write lock asserted in
+ * vm_domainset_iter_page_init() and dropped in vm_domainset_iter_page() belongs to this
+ * family.
+ */
+#include <sys/rwlock.h>
+/*
+ * struct pctrie_iter and pctrie_iter_reset(), used by vm_domainset_iter_page() to
+ * invalidate the caller's radix-tree iterator across the object lock drop.
+ */
+#include <sys/pctrie.h>
+/*
+ * vm_page_count_min_domain(), used to decide whether a domain is below v_free_min during
+ * phase 1 of the scan.
+ */
+#include <sys/vmmeter.h>
+
+/* Core VM typedefs such as vm_pindex_t used by the iterator interfaces. */
+#include <vm/vm.h>
+/*
+ * VM_LEVEL_0_ORDER and VM_LEVEL_1_ORDER, used to convert a page index into a reservation
+ * index for interleaved allocation.
+ */
+#include <vm/vm_param.h>
+/* struct vm_domainset_iter and the prototypes for every function defined in this file. */
+#include <vm/vm_domainset.h>
+/*
+ * struct vm_object, including its embedded struct domainset_ref domain field and
+ * pg_color, plus vm_object_reserv() and the
+ * VM_OBJECT_WLOCK/VM_OBJECT_WUNLOCK/VM_OBJECT_ASSERT_WLOCKED macros.
+ */
+#include <vm/vm_object.h>
+/*
+ * The VM_ALLOC_* allocation class and flag bits (VM_ALLOC_WAITOK, VM_ALLOC_WAITFAIL,
+ * VM_ALLOC_NOWAIT) that the page iterator rewrites.
+ */
+#include <vm/vm_page.h>
+/*
+ * Physical memory allocator declarations, including vm_phys_domain() and struct
+ * mem_affinity, which define the domain numbering these iterators produce.
+ */
+#include <vm/vm_phys.h>
+
+/*
+ * The iterator machinery is only compiled when the kernel has NUMA support. On a
+ * single-domain build the stubs at the end of this file provide the same entry points
+ * and always select domain 0.
+ */
+#ifdef NUMA
+/*
+ * Iterators are written such that the first nowait pass has as short a
+ * codepath as possible to eliminate bloat from the allocator.  It is
+ * assumed that most allocations are successful.
+ */
+
+/*
+ * Interleave granularity in pages: consecutive pages are spread across domains in runs
+ * of this many pages. With 4 KiB pages the default of 64 corresponds to 256 KiB runs,
+ * which keeps large sequential allocations from bouncing between domains on every page
+ * while still distributing them.
+ */
+static int vm_domainset_default_stride = 64;
+
+/*
+ * Forward declaration only: vm_domainset_iter_phase_first() and vm_domainset_iter_next()
+ * are mutually recursive, so the phase helper must see the advance function before it is
+ * defined.
+ */
+static bool vm_domainset_iter_next(struct vm_domainset_iter *di, int *domain);
+
+
+/*
+ * Determine which policy is to be used for this allocation.
+ */
+/*
+ * Program the iterator for one allocation. di_domain points at the immutable struct
+ * domainset describing the policy, di_iter points at the persistent round-robin counter
+ * owned by the caller's struct domainset_ref (the thread's td_domain.dr_iter or an
+ * object's domain.dr_iter), and di_valid_mask is a private copy of ds_mask listing the
+ * domains this allocation may use. That copy doubles as the wait mask handed to
+ * vm_wait_doms() when the allocation must block. Only DOMAINSET_POLICY_INTERLEAVE
+ * consumes di_offset; the other policies leave it unused.
+ */
+static void
+vm_domainset_iter_init(struct vm_domainset_iter *di, struct domainset *ds,
+    int *iter, struct vm_object *obj, vm_pindex_t pindex)
+{
+
+	di->di_domain = ds;
+	di->di_iter = iter;
+	di->di_policy = ds->ds_policy;
+	DOMAINSET_COPY(&ds->ds_mask, &di->di_valid_mask);
+	/*
+	 * Interleave is the only policy that needs a starting offset computed from the page
+	 * index, so the rest of this block is skipped for FIRSTTOUCH, ROUNDROBIN and PREFER.
+	 */
+	if (di->di_policy == DOMAINSET_POLICY_INTERLEAVE) {
+#if VM_NRESERVLEVEL > 0
+		if (vm_object_reserv(obj)) {
+			/*
+			 * Color the pindex so we end up on the correct
+			 * reservation boundary.
+			 */
+			/*
+			 * Add the object's colour so the interleave index corresponds to the
+			 * reservation the page will come from. Superpage reservations are sized in
+			 * units of VM_LEVEL_0_ORDER pages (and VM_LEVEL_1_ORDER pages when two
+			 * reservation levels exist), so the pindex is shifted down to a reservation
+			 * index before the modulo is taken.
+			 */
+			pindex += obj->pg_color;
+#if VM_NRESERVLEVEL > 1
+			pindex >>= VM_LEVEL_1_ORDER;
+#endif
+			pindex >>= VM_LEVEL_0_ORDER;
+		} else
+#endif
+			/*
+			 * Without reservations, spread consecutive pages in runs of
+			 * vm_domainset_default_stride pages.
+			 */
+			pindex /= vm_domainset_default_stride;
+		/*
+		 * Offset pindex so the first page of each object does
+		 * not end up in domain 0.
+		 */
+		/*
+		 * Folding the object's own address into the offset keeps the first page of every
+		 * object from always hashing to the same domain.
+		 */
+		if (obj != NULL)
+			pindex += (((uintptr_t)obj) / sizeof(*obj));
+		di->di_offset = pindex;
+	}
+}
+
+/*
+ * Advance the round-robin counter and map it through ds_order[], the domainset's own
+ * ordering of its member domains, so the visit order follows the configured sequence
+ * rather than raw domain ids. The counter increment is not atomic:
+ * vm_domainset_iter_page_init() requires the object write lock when the policy comes
+ * from an object, and a thread's td_domain.dr_iter is only touched by its owner.
+ */
+static void
+vm_domainset_iter_rr(struct vm_domainset_iter *di, int *domain)
+{
+
+	/* Grab the next domain in 'ds_order'. */
+	*domain = di->di_domain->ds_order[
+	    (*di->di_iter)++ % di->di_domain->ds_cnt];
+}
+
+/*
+ * Select the domain by taking the interleave offset modulo the number of domains in the
+ * set and indexing ds_order[], which keeps the offset-to-domain mapping consistent with
+ * the domainset's ordering.
+ */
+static void
+vm_domainset_iter_interleave(struct vm_domainset_iter *di, int *domain)
+{
+	int d;
+
+	d = di->di_offset % di->di_domain->ds_cnt;
+	*domain = di->di_domain->ds_order[d];
+}
+
+/*
+ * Internal function determining the current phase's first candidate domain.
+ *
+ * Returns whether these is an eligible domain, which is returned through
+ * '*domain'.  '*domain' can be modified even if there is no eligible domain.
+ *
+ * See herald comment of vm_domainset_iter_first() below about phases.
+ */
+/*
+ * Choose the first candidate domain for the current phase according to di_policy, then
+ * filter it against the remaining-domain and minimum-free-page masks. Returns true when
+ * *domain is usable and false when no domain is left; *domain may be modified in either
+ * case. FIRSTTOUCH uses the domain of the CPU the thread is running on, PREFER uses
+ * ds_prefer, and ROUNDROBIN and INTERLEAVE compute a starting point and then walk the
+ * set.
+ */
+static bool
+vm_domainset_iter_phase_first(struct vm_domainset_iter *di, int *domain)
+{
+	switch (di->di_policy) {
+	case DOMAINSET_POLICY_FIRSTTOUCH:
+		*domain = PCPU_GET(domain);
+		break;
+	case DOMAINSET_POLICY_ROUNDROBIN:
+		vm_domainset_iter_rr(di, domain);
+		break;
+	case DOMAINSET_POLICY_PREFER:
+		*domain = di->di_domain->ds_prefer;
+		break;
+	case DOMAINSET_POLICY_INTERLEAVE:
+		vm_domainset_iter_interleave(di, domain);
+		break;
+	/*
+	 * An unrecognised policy value means the domainset was corrupted or a new policy was
+	 * added without updating this switch. Bring the system down rather than allocating
+	 * from an arbitrary domain; see panic(9).
+	 */
+	default:
+		panic("%s: Unknown policy %d", __func__, di->di_policy);
+	}
+	KASSERT(*domain < vm_ndomains,
+	    ("%s: Invalid domain %d", __func__, *domain));
+
+	/*
+	 * Has the policy's start domain already been visited?
+	 */
+	/*
+	 * If the policy's preferred domain has already been visited, or was removed by
+	 * vm_domainset_iter_ignore(), fall through to the generic advance instead of
+	 * returning it.
+	 */
+	if (!DOMAINSET_ISSET(*domain, &di->di_remain_mask))
+		return (vm_domainset_iter_next(di, domain));
+
+	DOMAINSET_CLR(*domain, &di->di_remain_mask);
+
+	/*
+	 * Phase 1 only accepts domains that are above v_free_min. A domain below the
+	 * threshold is recorded in di_min_mask and revisited in phase 2, so an allocation
+	 * never digs into a domain's reserved free pages while another domain still has
+	 * plenty.
+	 */
+	/* Does it have enough free pages (phase 1)? */
+	if (di->di_minskip && vm_page_count_min_domain(*domain)) {
+		/* Mark the domain as eligible for phase 2. */
+		DOMAINSET_SET(*domain, &di->di_min_mask);
+		return (vm_domainset_iter_next(di, domain));
+	}
+
+	return (true);
+}
+
+/*
+ * Resets an iterator to point to the first candidate domain.
+ *
+ * Returns whether there is an eligible domain to start with.  '*domain' may be
+ * modified even if there is none.
+ *
+ * There must have been one call to vm_domainset_iter_init() before.
+ *
+ * This function must be called at least once before calling
+ * vm_domainset_iter_next().  Note that functions wrapping
+ * vm_domainset_iter_init() usually do that themselves.
+ *
+ * This function may be called again to reset the iterator to the policy's first
+ * candidate domain.  After each reset, the iterator will visit the same domains
+ * as in the previous iteration minus those on which vm_domainset_iter_ignore()
+ * has been called.  Note that the first candidate domain may change at each
+ * reset (at time of this writing, only on the DOMAINSET_POLICY_ROUNDROBIN
+ * policy).
+ *
+ * Domains which have a number of free pages over 'v_free_min' are always
+ * visited first (this is called the "phase 1" in comments, "phase 2" being the
+ * examination of the remaining domains; no domains are ever visited twice).
+ */
+/*
+ * Reset the iterator for a new pass over the domainset. di_remain_mask is reloaded from
+ * di_valid_mask, so domains removed by vm_domainset_iter_ignore() stay excluded across
+ * restarts, and di_min_mask is cleared because phase 2 candidates are discovered during
+ * phase 1. Setting di_minskip enables the free-page filter. Callers must invoke this at
+ * least once before vm_domainset_iter_next().
+ */
+static bool
+vm_domainset_iter_first(struct vm_domainset_iter *di, int *domain)
+{
+	/* Initialize the mask of domains to visit. */
+	DOMAINSET_COPY(&di->di_valid_mask, &di->di_remain_mask);
+	/*
+	 * No candidate domains for phase 2 at start.  This will be filled by
+	 * phase 1.
+	 */
+	DOMAINSET_ZERO(&di->di_min_mask);
+	/* Skip domains below 'v_free_min' on phase 1. */
+	di->di_minskip = true;
+
+	return (vm_domainset_iter_phase_first(di, domain));
+}
+
+/*
+ * Advances the iterator to the next candidate domain.
+ *
+ * Returns whether there was another domain to visit.  '*domain' may be modified
+ * even if there is none.
+ *
+ * vm_domainset_iter_first() must have been called at least once before using
+ * this function (see its herald comment for more details on iterators).
+ */
+/*
+ * Advance to the next unvisited domain, always walking in ds_order sequence through
+ * vm_domainset_iter_rr(). Each candidate is cleared from di_remain_mask as it is
+ * considered, so no domain is visited twice within a phase.
+ */
+static bool
+vm_domainset_iter_next(struct vm_domainset_iter *di, int *domain)
+{
+	/* Loop while there remains domains to visit in the current phase. */
+	while (!DOMAINSET_EMPTY(&di->di_remain_mask)) {
+		/* Grab the next domain in 'ds_order'. */
+		vm_domainset_iter_rr(di, domain);
+		KASSERT(*domain < vm_ndomains,
+		    ("%s: Invalid domain %d", __func__, *domain));
+
+		if (DOMAINSET_ISSET(*domain, &di->di_remain_mask)) {
+			DOMAINSET_CLR(*domain, &di->di_remain_mask);
+			if (!di->di_minskip || !vm_page_count_min_domain(*domain))
+				return (true);
+			DOMAINSET_SET(*domain, &di->di_min_mask);
+		}
+	}
+
+	/*
+	 * If phase 1 (skip low memory domains) is over, start phase 2 (consider
+	 * low memory domains).
+	 */
+	/*
+	 * Phase 1 is exhausted: promote the domains that were below v_free_min into
+	 * di_remain_mask and restart the phase logic with di_minskip cleared, so the second
+	 * pass accepts any remaining domain regardless of its free page count.
+	 */
+	if (di->di_minskip) {
+		di->di_minskip = false;
+		/* Browse domains that were under 'v_free_min'. */
+		DOMAINSET_COPY(&di->di_min_mask, &di->di_remain_mask);
+		return (vm_domainset_iter_phase_first(di, domain));
+	}
+
+	return (false);
+}
+
+/*
+ * Entry point used by the page allocators. The caller's request flags are saved in
+ * di_flags and *req is rewritten to a non-blocking form (VM_ALLOC_NOWAIT, with
+ * VM_ALLOC_WAITOK and VM_ALLOC_WAITFAIL stripped) so the first pass over the domains
+ * never sleeps; the saved flags are consulted by vm_domainset_iter_page() to decide
+ * whether it may block. Returns 0 with *domain set to the first candidate, or ENOMEM
+ * when the domainset has no eligible domain.
+ */
+int
+vm_domainset_iter_page_init(struct vm_domainset_iter *di, struct vm_object *obj,
+    vm_pindex_t pindex, int *domain, int *req)
+{
+	struct domainset_ref *dr;
+
+	di->di_flags = *req;
+	*req = (di->di_flags & ~(VM_ALLOC_WAITOK | VM_ALLOC_WAITFAIL)) |
+	    VM_ALLOC_NOWAIT;
+
+	/*
+	 * Object policy takes precedence over thread policy.  The policies
+	 * are immutable and unsynchronized.  Updates can race but pointer
+	 * loads are assumed to be atomic.
+	 */
+	/*
+	 * The object's policy takes precedence over the thread's. The write lock assertion
+	 * is required because vm_domainset_iter_rr() increments dr_iter non-atomically; the
+	 * object lock serialises concurrent allocations against the same object.
+	 */
+	if (obj != NULL && obj->domain.dr_policy != NULL) {
+		/*
+		 * This write lock protects non-atomic increments of the
+		 * iterator index in vm_domainset_iter_rr().
+		 */
+		VM_OBJECT_ASSERT_WLOCKED(obj);
+		dr = &obj->domain;
+	} else
+		/*
+		 * With no object policy, fall back to the calling thread's own domainset
+		 * reference, whose dr_iter is private to that thread and therefore needs no
+		 * locking.
+		 */
+		dr = &curthread->td_domain;
+
+	vm_domainset_iter_init(di, dr->dr_policy, &dr->dr_iter, obj, pindex);
+	/*
+	 * XXXOC: Shouldn't we just panic on 'false' if VM_ALLOC_WAITOK was
+	 * passed?
+	 */
+	return (vm_domainset_iter_first(di, domain) ? 0 : ENOMEM);
+}
+
+/*
+ * Advance the iterator to the next domain, or block and restart the search. This is the
+ * hard path, reached only after every domain in the set has been tried without success.
+ */
+int
+vm_domainset_iter_page(struct vm_domainset_iter *di, struct vm_object *obj,
+    int *domain, struct pctrie_iter *pages)
+{
+	if (vm_domainset_iter_next(di, domain))
+		return (0);
+
+	/* If we visited all domains and this was a NOWAIT we return error. */
+	/*
+	 * A caller that did not ask to wait gets ENOMEM immediately and is expected to fall
+	 * back or fail the allocation.
+	 */
+	if ((di->di_flags & (VM_ALLOC_WAITOK | VM_ALLOC_WAITFAIL)) == 0)
+		return (ENOMEM);
+
+	/* Wait for one of the domains to accumulate some free pages. */
+	/*
+	 * The object write lock must be dropped before sleeping in vm_wait_doms(), and the
+	 * caller's pctrie iterator has to be reset because it cannot survive the lock drop;
+	 * the allocators in sys/vm/vm_page.c re-establish it before retrying.
+	 */
+	if (obj != NULL) {
+		VM_OBJECT_WUNLOCK(obj);
+		if (pages != NULL)
+			pctrie_iter_reset(pages);
+	}
+	/*
+	 * Sleep until free pages accumulate in at least one of the domains in di_valid_mask.
+	 * Domains removed with vm_domainset_iter_ignore() are excluded from the wait as
+	 * well, so the allocation never blocks on a domain that cannot satisfy it.
+	 */
+	vm_wait_doms(&di->di_valid_mask, 0);
+	if (obj != NULL)
+		VM_OBJECT_WLOCK(obj);
+	/*
+	 * VM_ALLOC_WAITFAIL means the caller wants to sleep once and then give up rather
+	 * than loop, so return ENOMEM and let the caller retry.
+	 */
+	if ((di->di_flags & VM_ALLOC_WAITFAIL) != 0)
+		return (ENOMEM);
+
+	/* Restart the search. */
+	/* XXXOC: Shouldn't we just panic on 'false'? */
+	return (vm_domainset_iter_first(di, domain) ? 0 : ENOMEM);
+}
+
+/*
+ * Shared tail of the two policy iterator constructors: record the caller's flags, force
+ * M_NOWAIT for the first pass, and start the scan. The original flags stay in di_flags
+ * for vm_domainset_iter_policy() to consult later.
+ */
+static int
+_vm_domainset_iter_policy_init(struct vm_domainset_iter *di, int *domain,
+    int *flags)
+{
+	di->di_flags = *flags;
+	*flags = (di->di_flags & ~M_WAITOK) | M_NOWAIT;
+	/* XXXOC: Shouldn't we just panic on 'false' if M_WAITOK was passed? */
+	return (vm_domainset_iter_first(di, domain) ? 0 : ENOMEM);
+}
+
+/*
+ * Construct a policy iterator for an arbitrary struct domainset, as used by the kmem and
+ * malloc domainset entry points in sys/vm/vm_kern.c and sys/kern/kern_malloc.c and by
+ * vm_thread_stack_create() in sys/vm/vm_glue.c. The round-robin counter is the calling
+ * thread's td_domain.dr_iter, so successive allocations from the same thread rotate
+ * through the domains even though the domainset itself is immutable and shared.
+ */
+int
+vm_domainset_iter_policy_init(struct vm_domainset_iter *di,
+    struct domainset *ds, int *domain, int *flags)
+{
+
+	vm_domainset_iter_init(di, ds, &curthread->td_domain.dr_iter, NULL, 0);
+	return (_vm_domainset_iter_policy_init(di, domain, flags));
+}
+
+/*
+ * Construct a policy iterator against a caller-owned struct domainset_ref, as UMA does
+ * with keg->uk_dr in keg_fetch_slab() and uma_prealloc() in sys/vm/uma_core.c. The
+ * reference carries both the policy pointer and the round-robin counter, so the caller
+ * controls the lifetime and the serialisation of the iteration state.
+ */
+int
+vm_domainset_iter_policy_ref_init(struct vm_domainset_iter *di,
+    struct domainset_ref *dr, int *domain, int *flags)
+{
+
+	vm_domainset_iter_init(di, dr->dr_policy, &dr->dr_iter, NULL, 0);
+	return (_vm_domainset_iter_policy_init(di, domain, flags));
+}
+
+/*
+ * Policy-level counterpart of vm_domainset_iter_page(): advance, or wait for free pages
+ * and restart the search. There is no object here, so no lock has to be dropped and no
+ * pctrie iterator has to be reset.
+ */
+int
+vm_domainset_iter_policy(struct vm_domainset_iter *di, int *domain)
+{
+	if (vm_domainset_iter_next(di, domain))
+		return (0);
+
+	/* If we visited all domains and this was a NOWAIT we return error. */
+	if ((di->di_flags & M_WAITOK) == 0)
+		return (ENOMEM);
+
+	/* Wait for one of the domains to accumulate some free pages. */
+	vm_wait_doms(&di->di_valid_mask, 0);
+
+	/* Restart the search. */
+	/* XXXOC: Shouldn't we just panic on 'false'? */
+	return (vm_domainset_iter_first(di, domain) ? 0 : ENOMEM);
+}
+
+/*
+ * Remove a domain from further consideration for this allocation. Clearing the bit in
+ * di_valid_mask both stops the iterator from visiting the domain on the current and
+ * later passes and excludes it from the vm_wait_doms() mask. Callers such as
+ * vm_page_alloc_contig() and kmem_alloc_contig_domainset() use it when
+ * vm_phys_find_range() shows that no physical range in that domain can meet the low,
+ * high, alignment or boundary constraints.
+ */
+void
+vm_domainset_iter_ignore(struct vm_domainset_iter *di, int domain)
+{
+	KASSERT(DOMAINSET_ISSET(domain, &di->di_valid_mask),
+	    ("%s: domain %d not present in di_valid_mask for di %p",
+	    __func__, domain, di));
+	DOMAINSET_CLR(domain, &di->di_valid_mask);
+}
+
+/*
+ * Non-NUMA build: every entry point collapses to a single-domain operation. The advance
+ * functions return EJUSTRETURN, which is non-zero, so the do/while loops in the
+ * allocators execute exactly one iteration and then stop.
+ */
+#else /* !NUMA */
+
+/*
+ * Always reports that there is no next domain, so callers run their allocation attempt
+ * once against domain 0.
+ */
+int
+vm_domainset_iter_page(struct vm_domainset_iter *di, struct vm_object *obj,
+    int *domain, struct pctrie_iter *pages)
+{
+
+	return (EJUSTRETURN);
+}
+
+/*
+ * Select domain 0 and report success. Note that di_flags is not initialised here, which
+ * is safe because the stub advance function never inspects it.
+ */
+int
+vm_domainset_iter_page_init(struct vm_domainset_iter *di, struct vm_object *obj,
+    vm_pindex_t pindex, int *domain, int *flags)
+{
+	*domain = 0;
+	return (0);
+}
+
+/*
+ * Stub counterpart of vm_domainset_iter_policy(); the non-zero return terminates the
+ * caller's retry loop.
+ */
+int
+vm_domainset_iter_policy(struct vm_domainset_iter *di, int *domain)
+{
+
+	return (EJUSTRETURN);
+}
+
+/*
+ * Stub counterpart of vm_domainset_iter_policy_init(); the domainset and flags arguments
+ * are irrelevant when there is only one domain.
+ */
+int
+vm_domainset_iter_policy_init(struct vm_domainset_iter *di,
+    struct domainset *ds, int *domain, int *flags)
+{
+	*domain = 0;
+	return (0);
+}
+
+/*
+ * Stub counterpart of vm_domainset_iter_policy_ref_init(); the caller's domainset_ref is
+ * not consulted.
+ */
+int
+vm_domainset_iter_policy_ref_init(struct vm_domainset_iter *di,
+    struct domainset_ref *dr, int *domain, int *flags)
+{
+	*domain = 0;
+	return (0);
+}
+
+/*
+ * Nothing to exclude when there is only one domain. Both parameters are marked __unused
+ * so the compiler does not warn about them.
+ */
+void
+vm_domainset_iter_ignore(struct vm_domainset_iter *di __unused,
+    int domain __unused)
+{
+}
+
+#endif /* NUMA */

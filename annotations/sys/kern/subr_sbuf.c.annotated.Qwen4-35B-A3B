@@ -1,0 +1,1450 @@
+/*
+ * Implementation of struct sbuf, the safe string composition buffer documented in
+ * sbuf(9). This file supplies the whole API declared in sys/sys/sbuf.h: creation and
+ * destruction (sbuf_new(), sbuf_delete()), appending (sbuf_bcat(), sbuf_cat(),
+ * sbuf_printf(), sbuf_putc()), streaming to a consumer callback (sbuf_set_drain(),
+ * sbuf_drain()), sectioning (sbuf_start_section(), sbuf_end_section()) and finalization
+ * (sbuf_finish(), sbuf_data(), sbuf_len()). The same source is also built for userland,
+ * so the _KERNEL branches below select the kernel headers and the kvprintf()-based
+ * sbuf_vprintf(), while the userland build uses calloc()/free() and vsnprintf(). Typical
+ * callers are sysctl handlers, device_printf() in sys/kern/subr_bus.c, the ELF core note
+ * emitters in sys/kern/imgact_elf.c and the ACPI drivers.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2000-2008 Poul-Henning Kamp
+ * Copyright (c) 2000-2008 Dag-Erling Smørgrav
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer
+ *    in this position and unchanged.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Basic kernel parameters and type definitions. The #ifdef PAGE_SIZE test further down
+ * depends on whether the page size macro is visible in this translation unit, so the
+ * growth limits are chosen conditionally.
+ */
+#include <sys/param.h>
+
+/*
+ * Kernel versus userland build switch. _KERNEL selects the kernel headers, the M_SBUF
+ * allocation macros and the character-at-a-time sbuf_vprintf(); otherwise the file is
+ * compiled as ordinary libc code with calloc()/free() and vsnprintf().
+ */
+#ifdef _KERNEL
+/* Kernel ctype routines; isspace() is used by sbuf_trim() to strip trailing whitespace. */
+#include <sys/ctype.h>
+/*
+ * Kernel errno values. EINVAL, ENOMEM, EDEADLK and ENAMETOOLONG are the errors stored in
+ * s->s_error and returned to callers.
+ */
+#include <sys/errno.h>
+/* Core kernel definitions pulled in for the kernel build. */
+#include <sys/kernel.h>
+/*
+ * Kernel limits; INT_MAX is used to clamp the size requested from sbuf_extend() in
+ * sbuf_put_bytes().
+ */
+#include <sys/limits.h>
+/*
+ * malloc()/free(), the M_WAITOK/M_NOWAIT/M_ZERO flags and MALLOC_DEFINE, used to create
+ * the M_SBUF zone that backs both dynamic sbuf structs and their data buffers.
+ */
+#include <sys/malloc.h>
+/* va_list support for the variadic sbuf_vprintf() and sbuf_printf(). */
+#include <sys/stdarg.h>
+/*
+ * Kernel string and memory routines plus copyin()/copyinstr(), used by sbuf_extend(),
+ * sbuf_drain() and the sbuf_bcopyin()/sbuf_copyin() userland-copy paths.
+ */
+#include <sys/systm.h>
+/*
+ * struct uio and uiomove(), used by sbuf_uionew() to pre-fill an sbuf from a user or
+ * kernel I/O vector.
+ */
+#include <sys/uio.h>
+#else /* _KERNEL */
+/* Userland ctype.h providing isspace() for sbuf_trim(). */
+#include <ctype.h>
+/* Userland errno.h providing the values stored in s->s_error. */
+#include <errno.h>
+/* Userland limits.h providing INT_MAX for the extend-size clamp. */
+#include <limits.h>
+/*
+ * Userland stdarg.h providing va_list, va_copy() and va_end() for the userland
+ * sbuf_vprintf() retry loop.
+ */
+#include <stdarg.h>
+/* Userland stdio.h, which declares the vsnprintf() used by the userland sbuf_vprintf(). */
+#include <stdio.h>
+/*
+ * Userland stdlib.h providing calloc() and free(), the primitives behind SBMALLOC() and
+ * SBFREE() here.
+ */
+#include <stdlib.h>
+/*
+ * Userland string.h providing memcpy(), memmove() and strlen() used by the append and
+ * drain paths.
+ */
+#include <string.h>
+#endif /* _KERNEL */
+
+/*
+ * The public interface: struct sbuf (s_buf, s_drain_func, s_drain_arg, s_error, s_size,
+ * s_len, s_flags, s_sect_len, s_rec_off), the sbuf_drain_func typedef and every SBUF_*
+ * flag bit tested by the predicates below.
+ */
+#include <sys/sbuf.h>
+
+#ifdef _KERNEL
+/*
+ * Declares the uma zone used for every heap object in this file. Both the dynamically
+ * allocated struct sbuf (SBUF_DYNSTRUCT) and the dynamically allocated data buffer
+ * (SBUF_DYNAMIC) come from M_SBUF, so sbuf_delete() can free either with the same
+ * SBFREE().
+ */
+static MALLOC_DEFINE(M_SBUF, "sbuf", "string buffers");
+/*
+ * Kernel allocation helper. The M_ZERO flag is always added, so a freshly allocated
+ * buffer is zero filled and therefore already nul terminated at s_buf[s_len] before
+ * anything is written.
+ */
+#define	SBMALLOC(size, flags)	malloc(size, M_SBUF, (flags) | M_ZERO)
+/*
+ * Kernel variant of the buffer-release helper: frees the data buffer with the M_SBUF
+ * malloc type registered just above. It is only ever called from sbuf_extend() and
+ * sbuf_delete(), and only when SBUF_DYNAMIC is set, i.e. when the buffer was allocated
+ * by SBMALLOC() rather than supplied by the caller as a static or pre-allocated array.
+ * Pairing the free with the same M_SBUF type is what lets malloc(9) statistics and the
+ * M_SBUF accounting in sys/kern/kern_malloc.c attribute the memory correctly.
+ */
+#define	SBFREE(buf)		free(buf, M_SBUF)
+#else /* _KERNEL */
+/*
+ * Userland builds have no KASSERT, so the integrity and state checks compiled into the
+ * kernel are compiled out here.
+ */
+#define	KASSERT(e, m)
+/*
+ * Userland allocation helper; calloc() gives the same zero-filled semantics as the
+ * kernel's M_ZERO.
+ */
+#define	SBMALLOC(size, flags)	calloc(1, size)
+/*
+ * Userland variant of the buffer-release helper, used when this file is compiled outside
+ * the kernel (lib/libsa and the standalone sbuf tests). It is the plain free(3)
+ * counterpart of the calloc(1, size) in the userland SBMALLOC() below, and is called
+ * from the same two places, sbuf_extend() and sbuf_delete(), guarded by the same
+ * SBUF_DYNAMIC flag.
+ */
+#define	SBFREE(buf)		free(buf)
+#endif /* _KERNEL */
+
+/*
+ * Predicates on s_flags. The internal flags SBUF_DYNAMIC and SBUF_DYNSTRUCT track
+ * ownership of the data buffer and of the struct itself respectively, and decide what
+ * sbuf_delete() is allowed to free; SBUF_FINISHED records that sbuf_finish() has run and
+ * that s_buf[s_len] holds a terminating nul.
+ */
+/*
+ * Predicates
+ */
+/*
+ * True when the sbuf's data buffer was allocated on the heap by SBMALLOC() rather than
+ * provided by the caller. This flag is the ownership marker: sbuf_extend() frees the old
+ * buffer only when it is set, and sbuf_delete() frees s_buf only when it is set, so a
+ * caller-supplied static buffer is never passed to free().
+ */
+#define	SBUF_ISDYNAMIC(s)	((s)->s_flags & SBUF_DYNAMIC)
+/*
+ * True when the struct sbuf object itself was heap-allocated by sbuf_new() because the
+ * caller passed s == NULL. sbuf_delete() uses this to decide whether to free the
+ * structure after zeroing it; a caller-supplied struct sbuf (for example one embedded in
+ * a driver softc) is only memset() and left allocated by its owner.
+ */
+#define	SBUF_ISDYNSTRUCT(s)	((s)->s_flags & SBUF_DYNSTRUCT)
+/*
+ * True once sbuf_finish() has been called. The flag enforces the sbuf state machine:
+ * assert_sbuf_state() rejects writes to a finished sbuf and sbuf_data()/sbuf_len()
+ * require one, while sbuf_clear() clears it so the buffer can be reused. It also changes
+ * the integrity check in _assert_sbuf_integrity(), which allows s_len to equal s_size
+ * once the terminating NUL has been accounted for.
+ */
+#define	SBUF_ISFINISHED(s)	((s)->s_flags & SBUF_FINISHED)
+/*
+ * SBUF_DRAINATEOL remembers whether the last character emitted was a newline. It must
+ * survive draining, because the data may already have been consumed by the time
+ * sbuf_nl_terminate() runs.
+ */
+#define	SBUF_ISDRAINATEOL(s)	((s)->s_flags & SBUF_DRAINATEOL)
+/*
+ * Space accounting always reserves one byte for the terminating nul, which is why
+ * SBUF_FREESPACE() subtracts s_len + 1 from s_size and can legitimately reach zero.
+ */
+#define	SBUF_HASROOM(s)		((s)->s_len < (s)->s_size - 1)
+/*
+ * Number of bytes that can still be written without overflowing the buffer, always
+ * reserving one byte for the terminating NUL that sbuf_finish() stores at s_buf[s_len].
+ * Every append path (sbuf_put_bytes(), sbuf_put_byte(), sbuf_bcopyin(), sbuf_copyin())
+ * tests this against the requested length and either drains or extends when it is
+ * exhausted; the userland sbuf_vprintf() also passes SBUF_FREESPACE(s) + 1 to
+ * vsnprintf() so the NUL fits.
+ */
+#define	SBUF_FREESPACE(s)	((s)->s_size - ((s)->s_len + 1))
+/*
+ * True when the SBUF_AUTOEXTEND flag was requested, meaning the buffer may be grown on
+ * demand. sbuf_extend() returns -1 immediately when this is clear, which is how
+ * fixed-length sbufs created with sbuf_new(..., SBUF_FIXEDLEN) turn overflow into an
+ * ENOMEM error instead of a reallocation.
+ */
+#define	SBUF_CANEXTEND(s)	((s)->s_flags & SBUF_AUTOEXTEND)
+/*
+ * True while the sbuf is inside a sbuf_start_section()/sbuf_end_section() pair. While
+ * set, every appended byte is also counted in s_sect_len so the caller can measure the
+ * size of just that section, and sbuf_setpos() is forbidden because truncating would
+ * desynchronise the section bookkeeping.
+ */
+#define	SBUF_ISSECTION(s)	((s)->s_flags & SBUF_INSECTION)
+/*
+ * True when the caller asked for the terminating NUL to be counted as part of the data
+ * (SBUF_INCLUDENUL). sbuf_finish() then increments s_len after writing the NUL, and
+ * sbuf_len() adds one more byte for a sbuf that has not been finished yet. sysctl
+ * handlers use sbuf_clear_flags(s, SBUF_INCLUDENUL) to drop it when the OID should not
+ * carry a trailing NUL.
+ */
+#define	SBUF_NULINCLUDED(s)	((s)->s_flags & SBUF_INCLUDENUL)
+/*
+ * SBUF_DRAINTOEOR restricts a drain to the bytes belonging to the current record
+ * (s_rec_off) instead of the whole buffer, so a section can be emitted without flushing
+ * unrelated data that precedes it.
+ */
+#define	SBUF_ISDRAINTOEOR(s)	((s)->s_flags & SBUF_DRAINTOEOR)
+/*
+ * Combined test used by sbuf_drain(): a drain that stops at end-of-record only makes
+ * sense for a sbuf that is both inside a section and flagged SBUF_DRAINTOEOR. In that
+ * mode the drain length is s_rec_off (the section boundary) rather than s_len, so only
+ * the current record is handed to the consumer.
+ */
+#define	SBUF_DODRAINTOEOR(s)	(SBUF_ISSECTION(s) && SBUF_ISDRAINTOEOR(s))
+/*
+ * Translates the user-visible SBUF_NOWAIT flag into the matching malloc(9) flag, so a
+ * caller can request non-blocking allocation for the whole sbuf.
+ */
+#define	SBUF_MALLOCFLAG(s)	\
+	(((s)->s_flags & SBUF_NOWAIT) ? M_NOWAIT : M_WAITOK)
+
+/*
+ * Set / clear flags
+ */
+/*
+ * Flag mutation helpers. They are plain non-atomic read-modify-write operations, so an
+ * sbuf is not safe for concurrent appends from multiple threads.
+ */
+#define	SBUF_SETFLAG(s, f)	do { (s)->s_flags |= (f); } while (0)
+/*
+ * Clear individual flag bits in s_flags. Used by sbuf_clear() to drop SBUF_FINISHED so a
+ * finished sbuf can be reused, by sbuf_drain() to reset SBUF_DRAINATEOL when the drained
+ * data did not end in a newline, and by sbuf_end_section() to leave the section state.
+ */
+#define	SBUF_CLEARFLAG(s, f)	do { (s)->s_flags &= ~(f); } while (0)
+
+/*
+ * Smallest usable capacity: one data byte plus the reserved terminating nul.
+ * SBUF_MINEXTENDSIZE must be a power of two because sbuf_extendsize() grows by doubling
+ * from it.
+ */
+#define	SBUF_MINSIZE		 2		/* Min is 1 byte + nulterm. */
+/*
+ * Smallest size sbuf_extendsize() will return, and the starting point for the doubling
+ * loop. It must be a power of two because the growth loop only multiplies by two and the
+ * CTASSERT below requires SBUF_MAXEXTENDSIZE and SBUF_MAXEXTENDINCR to be powers of two
+ * as well; keeping the whole growth sequence in powers of two bounds the wasted space to
+ * less than a factor of two.
+ */
+#define	SBUF_MINEXTENDSIZE	16		/* Should be power of 2. */
+
+/*
+ * Growth policy caps. Below SBUF_MAXEXTENDSIZE the buffer doubles; above it, growth is
+ * rounded up to SBUF_MAXEXTENDINCR so that one oversized request cannot allocate an
+ * unbounded amount. The CTASSERT below requires both constants to be powers of two.
+ */
+#ifdef PAGE_SIZE
+/*
+ * Growth policy switch for the kernel build: below this size the buffer doubles from
+ * SBUF_MINEXTENDSIZE, above it the buffer grows by fixed increments. Using PAGE_SIZE
+ * keeps the growth curve aligned with the vm page granularity used by the kernel
+ * allocator.
+ */
+#define	SBUF_MAXEXTENDSIZE	PAGE_SIZE
+/*
+ * Increment applied by roundup2() once the requested size reaches SBUF_MAXEXTENDSIZE, so
+ * a very large sbuf grows in PAGE_SIZE steps rather than doubling without bound. Must be
+ * a power of two for roundup2() to behave as a simple alignment, which the CTASSERT
+ * below verifies.
+ */
+#define	SBUF_MAXEXTENDINCR	PAGE_SIZE
+#else
+/*
+ * Fallback growth threshold when PAGE_SIZE is not defined, which happens in the userland
+ * build of this file. 4096 matches the kernel value so that both builds grow buffers
+ * identically.
+ */
+#define	SBUF_MAXEXTENDSIZE	4096
+/*
+ * Fallback growth increment for the userland build, matching the kernel PAGE_SIZE value
+ * so that large sbufs grow in 4096-byte steps in both environments.
+ */
+#define	SBUF_MAXEXTENDINCR	4096
+#endif
+
+/*
+ * Debugging support
+ */
+/*
+ * Integrity checking is compiled only for INVARIANTS kernels; the empty macros at the
+ * end of this block make the assert_* calls free in production builds.
+ */
+#if defined(_KERNEL) && defined(INVARIANTS)
+
+/*
+ * Verifies that the sbuf pointer and its data buffer are non-NULL and that s_len has not
+ * run past the end of the buffer. The SBUF_INCLUDENUL case tolerates s_len == s_size
+ * because sbuf_finish() may have counted the terminating nul in s_len; every other case
+ * requires s_len < s_size so that the reserved nul byte still exists.
+ */
+static void
+_assert_sbuf_integrity(const char *fun, struct sbuf *s)
+{
+
+	KASSERT(s != NULL,
+	    ("%s called with a NULL sbuf pointer", fun));
+	KASSERT(s->s_buf != NULL,
+	    ("%s called with uninitialized or corrupt sbuf", fun));
+	if (SBUF_ISFINISHED(s) && SBUF_NULINCLUDED(s)) {
+		KASSERT(s->s_len <= s->s_size,
+		    ("wrote past end of sbuf (%jd >= %jd)",
+		    (intmax_t)s->s_len, (intmax_t)s->s_size));
+	} else {
+		KASSERT(s->s_len < s->s_size,
+		    ("wrote past end of sbuf (%jd >= %jd)",
+		    (intmax_t)s->s_len, (intmax_t)s->s_size));
+	}
+}
+
+/*
+ * Checks that the finished state of the sbuf matches what the caller requires. Callers
+ * pass state 0 for operations that need an unfinished sbuf and SBUF_FINISHED for
+ * sbuf_data(), which is only meaningful after sbuf_finish().
+ */
+static void
+_assert_sbuf_state(const char *fun, struct sbuf *s, int state)
+{
+
+	KASSERT((s->s_flags & SBUF_FINISHED) == state,
+	    ("%s called with %sfinished or corrupt sbuf %p { s_flags %#010x }, "
+		"state %#010x", fun, (state ? "un" : ""), s, s->s_flags, state));
+}
+
+/*
+ * Wrappers that inject the caller name so a failed assertion identifies the offending
+ * API without every call site repeating __func__.
+ */
+#define	assert_sbuf_integrity(s) _assert_sbuf_integrity(__func__, (s))
+/*
+ * INVARIANTS-only wrapper that checks the finished/unfinished state of the sbuf, passing
+ * __func__ so the KASSERT message names the caller. Every mutating entry point calls
+ * assert_sbuf_state(s, 0) to reject writes to a finished sbuf, and sbuf_data() calls
+ * assert_sbuf_state(s, SBUF_FINISHED) to require one.
+ */
+#define	assert_sbuf_state(s, i)	 _assert_sbuf_state(__func__, (s), (i))
+
+#else /* _KERNEL && INVARIANTS */
+
+/*
+ * No-op version of the integrity check for builds without INVARIANTS (and for the
+ * userland build), so the assert_sbuf_integrity() calls scattered through the file
+ * compile away to nothing.
+ */
+#define	assert_sbuf_integrity(s) do { } while (0)
+/*
+ * No-op version of the state check for builds without INVARIANTS, matching the
+ * assert_sbuf_integrity() stub above so that the state machine is only enforced in
+ * diagnostic kernels.
+ */
+#define	assert_sbuf_state(s, i)	 do { } while (0)
+
+#endif /* _KERNEL && INVARIANTS */
+
+/*
+ * Compile-time check that the growth constants are powers of two, which the doubling
+ * loop in sbuf_extendsize() and the roundup2() call both rely on.
+ */
+#ifdef CTASSERT
+CTASSERT(powerof2(SBUF_MAXEXTENDSIZE));
+CTASSERT(powerof2(SBUF_MAXEXTENDINCR));
+#endif
+
+/*
+ * Compute the capacity needed to satisfy a request of size bytes. Small requests are
+ * served by doubling from SBUF_MINEXTENDSIZE until the request fits, giving amortized
+ * constant-time growth for the common case of appending a little at a time; large
+ * requests are rounded up to a multiple of SBUF_MAXEXTENDINCR instead, so a single huge
+ * append does not over-allocate by up to half. The function only computes the size; the
+ * caller allocates.
+ */
+static int
+sbuf_extendsize(int size)
+{
+	int newsize;
+
+	if (size < (int)SBUF_MAXEXTENDSIZE) {
+		newsize = SBUF_MINEXTENDSIZE;
+		while (newsize < size)
+			newsize *= 2;
+	} else {
+		newsize = roundup2(size, SBUF_MAXEXTENDINCR);
+	}
+	KASSERT(newsize >= size, ("%s: %d < %d\n", __func__, newsize, size));
+	return (newsize);
+}
+
+/*
+ * Extend an sbuf.
+ */
+/*
+ * Grow the data buffer so that at least addlen more bytes fit. Returns 0 on success and
+ * -1 if the sbuf was not created with SBUF_AUTOEXTEND or the allocation failed. The new
+ * buffer is allocated zero filled and the old contents are copied over; if the old
+ * buffer was already heap allocated it is freed, but if it was a caller-supplied static
+ * buffer it is deliberately abandoned rather than freed, and SBUF_DYNAMIC is set so that
+ * the replacement buffer is freed later by sbuf_delete().
+ */
+static int
+sbuf_extend(struct sbuf *s, int addlen)
+{
+	char *newbuf;
+	int newsize;
+
+	if (!SBUF_CANEXTEND(s))
+		return (-1);
+	newsize = sbuf_extendsize(s->s_size + addlen);
+	newbuf = SBMALLOC(newsize, SBUF_MALLOCFLAG(s));
+	if (newbuf == NULL)
+		return (-1);
+	memcpy(newbuf, s->s_buf, s->s_size);
+	if (SBUF_ISDYNAMIC(s))
+		SBFREE(s->s_buf);
+	else
+		SBUF_SETFLAG(s, SBUF_DYNAMIC);
+	s->s_buf = newbuf;
+	s->s_size = newsize;
+	return (0);
+}
+
+/*
+ * Initialize an sbuf.
+ * If buf is non-NULL, it points to a static or already-allocated string
+ * big enough to hold at least length characters.
+ */
+/*
+ * Create an sbuf. If s is NULL the struct itself is heap allocated and marked
+ * SBUF_DYNSTRUCT; otherwise the caller-provided struct is zeroed and reused. If buf is
+ * NULL a data buffer of length bytes is allocated and marked SBUF_DYNAMIC, and with
+ * SBUF_AUTOEXTEND the length is first rounded up by sbuf_extendsize(). Flags are masked
+ * to SBUF_USRFLAGMSK so internal flags cannot be set by the caller. SBUF_DRAINATEOL is
+ * set initially because a never-written sbuf does not need a newline appended. On
+ * allocation failure the function returns NULL; a caller-supplied struct is left
+ * partially initialized in that case and must not be used.
+ */
+struct sbuf *
+sbuf_new(struct sbuf *s, char *buf, int length, int flags)
+{
+
+	KASSERT(length >= 0,
+	    ("attempt to create an sbuf of negative length (%d)", length));
+	KASSERT((flags & ~SBUF_USRFLAGMSK) == 0,
+	    ("%s called with invalid flags", __func__));
+	KASSERT((flags & SBUF_AUTOEXTEND) || length >= SBUF_MINSIZE,
+	    ("sbuf buffer %d smaller than minimum %d bytes", length,
+	    SBUF_MINSIZE));
+
+	flags &= SBUF_USRFLAGMSK;
+
+	/*
+	 * Allocate 'DYNSTRUCT' sbuf from the heap, if NULL 's' was provided.
+	 */
+	if (s == NULL) {
+		s = SBMALLOC(sizeof(*s),
+		    (flags & SBUF_NOWAIT) ?  M_NOWAIT : M_WAITOK);
+		if (s == NULL)
+			goto out;
+		SBUF_SETFLAG(s, SBUF_DYNSTRUCT);
+	} else {
+		/*
+		 * DYNSTRUCT SBMALLOC sbufs are allocated with M_ZERO, but
+		 * user-provided sbuf objects must be initialized.
+		 */
+		memset(s, 0, sizeof(*s));
+	}
+
+	s->s_flags |= flags;
+	s->s_size = length;
+	s->s_buf = buf;
+	/*
+	 * Never-written sbufs do not need \n termination.
+	 */
+	SBUF_SETFLAG(s, SBUF_DRAINATEOL);
+
+	/*
+	 * Allocate DYNAMIC, i.e., heap data buffer backing the sbuf, if no
+	 * buffer was provided.
+	 */
+	if (s->s_buf == NULL) {
+		if (SBUF_CANEXTEND(s))
+			s->s_size = sbuf_extendsize(s->s_size);
+		s->s_buf = SBMALLOC(s->s_size, SBUF_MALLOCFLAG(s));
+		if (s->s_buf == NULL)
+			goto out;
+		SBUF_SETFLAG(s, SBUF_DYNAMIC);
+	}
+
+out:
+	if (s != NULL && s->s_buf == NULL) {
+		if (SBUF_ISDYNSTRUCT(s))
+			SBFREE(s);
+		s = NULL;
+	}
+	return (s);
+}
+
+#ifdef _KERNEL
+/*
+ * Create an sbuf with uio data
+ */
+/*
+ * Kernel-only helper that builds an sbuf pre-filled with the next uio->uio_resid bytes,
+ * copied out with uiomove(). It rejects residuals that would overflow an int or are
+ * smaller than SBUF_MINSIZE - 1, then sets s_len to s_size - 1 so the reserved
+ * terminating nul byte remains, adjusting s_sect_len as well when the sbuf is inside a
+ * section. The sbuf is returned unfinished; pfs_write() in
+ * sys/fs/pseudofs/pseudofs_vnops.c uses it to hand a write payload to a fill routine.
+ */
+struct sbuf *
+sbuf_uionew(struct sbuf *s, struct uio *uio, int *error)
+{
+
+	KASSERT(uio != NULL,
+	    ("%s called with NULL uio pointer", __func__));
+	KASSERT(error != NULL,
+	    ("%s called with NULL error pointer", __func__));
+
+	if (uio->uio_resid >= INT_MAX || uio->uio_resid < SBUF_MINSIZE - 1) {
+		*error = EINVAL;
+		return (NULL);
+	}
+	s = sbuf_new(s, NULL, uio->uio_resid + 1, 0);
+	if (s == NULL) {
+		*error = ENOMEM;
+		return (NULL);
+	}
+	*error = uiomove(s->s_buf, uio->uio_resid, uio);
+	if (*error != 0) {
+		sbuf_delete(s);
+		return (NULL);
+	}
+	s->s_len = s->s_size - 1;
+	if (SBUF_ISSECTION(s))
+		s->s_sect_len = s->s_size - 1;
+	*error = 0;
+	return (s);
+}
+#endif
+
+/*
+ * Return only the user-visible subset of flags, so internal state such as SBUF_DYNAMIC
+ * or SBUF_FINISHED is never exposed to callers.
+ */
+int
+sbuf_get_flags(struct sbuf *s)
+{
+
+	return (s->s_flags & SBUF_USRFLAGMSK);
+}
+
+/*
+ * Clear selected user-visible flags. sysctl handlers use this to drop SBUF_INCLUDENUL
+ * from a sbuf created with sbuf_new_for_sysctl(), because the sysctl wire format must
+ * not carry the trailing nul.
+ */
+void
+sbuf_clear_flags(struct sbuf *s, int flags)
+{
+
+	s->s_flags &= ~(flags & SBUF_USRFLAGMSK);
+}
+
+/* Set selected user-visible flags, again masked to SBUF_USRFLAGMSK. */
+void
+sbuf_set_flags(struct sbuf *s, int flags)
+{
+
+	s->s_flags |= (flags & SBUF_USRFLAGMSK);
+}
+
+/*
+ * Clear an sbuf and reset its position.
+ */
+/*
+ * Reset the sbuf to empty and clear the finished state, the accumulated error and the
+ * section bookkeeping. It is legal on a finished sbuf, which is how callers reuse one
+ * buffer for repeated output. It is rejected on sbufs with a drain function, because the
+ * data has already been consumed by the consumer and cannot be logically rewound.
+ */
+void
+sbuf_clear(struct sbuf *s)
+{
+
+	assert_sbuf_integrity(s);
+	/* don't care if it's finished or not */
+	KASSERT(s->s_drain_func == NULL,
+	    ("%s makes no sense on sbuf %p with drain", __func__, s));
+
+	SBUF_CLEARFLAG(s, SBUF_FINISHED);
+	s->s_error = 0;
+	s->s_len = 0;
+	s->s_rec_off = 0;
+	s->s_sect_len = 0;
+}
+
+/*
+ * Set the sbuf's end position to an arbitrary value.
+ * Effectively truncates the sbuf at the new position.
+ */
+/*
+ * Truncate the sbuf at an arbitrary position, effectively discarding everything at or
+ * after pos. The position must be within the current data and the sbuf must not be
+ * inside a section, since section lengths are tracked separately and would become
+ * inconsistent.
+ */
+int
+sbuf_setpos(struct sbuf *s, ssize_t pos)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+
+	KASSERT(pos >= 0,
+	    ("attempt to seek to a negative position (%jd)", (intmax_t)pos));
+	KASSERT(pos < s->s_size,
+	    ("attempt to seek past end of sbuf (%jd >= %jd)",
+	    (intmax_t)pos, (intmax_t)s->s_size));
+	KASSERT(!SBUF_ISSECTION(s),
+	    ("attempt to seek when in a section"));
+
+	if (pos < 0 || pos > s->s_len)
+		return (-1);
+	s->s_len = pos;
+	return (0);
+}
+
+/*
+ * Drain into a counter.  Counts amount of data without producing output.
+ * Useful for cases like sysctl, where user may first request only size.
+ * This allows to avoid pointless allocation/freeing of large buffers.
+ */
+/*
+ * A drain function that only accumulates lengths and discards the data. Installed with
+ * sbuf_set_drain() it lets a producer measure its output without building a buffer,
+ * which is what the sizing pass of sysctl output and the note emitters in
+ * sys/kern/imgact_elf.c do before allocating the real buffer.
+ */
+int
+sbuf_count_drain(void *arg, const char *data __unused, int len)
+{
+	size_t *sizep;
+
+	sizep = (size_t *)arg;
+	*sizep += len;
+	return (len);
+}
+
+/*
+ * Set up a drain function and argument on an sbuf to flush data to
+ * when the sbuf buffer overflows.
+ */
+/*
+ * Install a drain callback and its argument. The callback is invoked automatically
+ * whenever the buffer runs out of space, so the producer can stream output to a consumer
+ * instead of accumulating it. Changing the drain on a non-empty sbuf is rejected because
+ * already-buffered data would be delivered out of order or lost.
+ */
+void
+sbuf_set_drain(struct sbuf *s, sbuf_drain_func *func, void *ctx)
+{
+
+	assert_sbuf_state(s, 0);
+	assert_sbuf_integrity(s);
+	KASSERT(func == s->s_drain_func || s->s_len == 0,
+	    ("Cannot change drain to %p on non-empty sbuf %p", func, s));
+	s->s_drain_func = func;
+	s->s_drain_arg = ctx;
+}
+
+/*
+ * Call the drain and process the return.
+ */
+/*
+ * Invoke the drain function with the buffered data and consume what it accepted. With
+ * SBUF_DRAINTOEOR the length passed is s_rec_off, the end of the current record, rather
+ * than the whole buffer; a zero record length is reported as EDEADLK. A non-positive
+ * return is interpreted as a negated errno (a bare 0 becomes EDEADLK) and latched into
+ * s_error. Accepted bytes are removed from the front of the buffer with memmove(), and
+ * SBUF_DRAINATEOL is refreshed from the last drained byte so sbuf_nl_terminate() still
+ * knows whether a newline is needed.
+ */
+int
+sbuf_drain(struct sbuf *s)
+{
+	int len;
+
+	/*
+	 * Immediately return when no work to do,
+	 * or an error has already been accumulated.
+	 */
+	if ((s->s_len == 0) || (s->s_error != 0))
+		return(s->s_error);
+
+	if (SBUF_DODRAINTOEOR(s) && s->s_rec_off == 0)
+		return (s->s_error = EDEADLK);
+	len = s->s_drain_func(s->s_drain_arg, s->s_buf,
+	    SBUF_DODRAINTOEOR(s) ? s->s_rec_off : s->s_len);
+	if (len <= 0) {
+		s->s_error = len ? -len : EDEADLK;
+		return (s->s_error);
+	}
+	KASSERT(len > 0 && len <= s->s_len,
+	    ("Bad drain amount %d for sbuf %p", len, s));
+	s->s_len -= len;
+	s->s_rec_off -= len;
+	/*
+	 * Fast path for the expected case where all the data was
+	 * drained.
+	 */
+	if (s->s_len == 0) {
+		/*
+		 * When the s_buf is entirely drained, we need to remember if
+		 * the last character was a '\n' or not for
+		 * sbuf_nl_terminate().
+		 */
+		if (s->s_buf[len - 1] == '\n')
+			SBUF_SETFLAG(s, SBUF_DRAINATEOL);
+		else
+			SBUF_CLEARFLAG(s, SBUF_DRAINATEOL);
+		return (0);
+	}
+	/*
+	 * Move the remaining characters to the beginning of the
+	 * string.
+	 */
+	memmove(s->s_buf, s->s_buf + len, s->s_len);
+	return (0);
+}
+
+/*
+ * Append bytes to an sbuf.  This is the core function for appending
+ * to an sbuf and is the main place that deals with extending the
+ * buffer and marking overflow.
+ */
+/*
+ * Core append routine shared by sbuf_bcat() and sbuf_cat(). Once s_error is set the sbuf
+ * is permanently poisoned and every later append is a no-op, which is what lets callers
+ * ignore errors until the final sbuf_finish(). When the buffer is full it either drains
+ * (if a drain function is installed) or extends, clamping the request to INT_MAX so an
+ * absurd length cannot overflow the size computation; a failed extension is recorded as
+ * ENOMEM. Each iteration copies min(freespace, remaining) bytes and keeps s_sect_len in
+ * step when inside a section.
+ */
+static void
+sbuf_put_bytes(struct sbuf *s, const char *buf, size_t len)
+{
+	size_t n;
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+
+	if (s->s_error != 0)
+		return;
+	while (len > 0) {
+		if (SBUF_FREESPACE(s) <= 0) {
+			/*
+			 * If there is a drain, use it, otherwise extend the
+			 * buffer.
+			 */
+			if (s->s_drain_func != NULL)
+				(void)sbuf_drain(s);
+			else if (sbuf_extend(s, len > INT_MAX ? INT_MAX : len)
+			    < 0)
+				s->s_error = ENOMEM;
+			if (s->s_error != 0)
+				return;
+		}
+		n = SBUF_FREESPACE(s);
+		if (len < n)
+			n = len;
+		memcpy(&s->s_buf[s->s_len], buf, n);
+		s->s_len += n;
+		if (SBUF_ISSECTION(s))
+			s->s_sect_len += n;
+		len -= n;
+		buf += n;
+	}
+}
+
+/*
+ * Single-byte append, the fast path used by sbuf_putc(), sbuf_nl_terminate(),
+ * sbuf_end_section() padding and the kvprintf callback. The __predict_false hints
+ * reflect that running out of space is the uncommon case.
+ */
+static void
+sbuf_put_byte(struct sbuf *s, char c)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+
+	if (__predict_false(s->s_error != 0))
+		return;
+	if (__predict_false(SBUF_FREESPACE(s) <= 0)) {
+		/*
+		 * If there is a drain, use it, otherwise extend the
+		 * buffer.
+		 */
+		if (s->s_drain_func != NULL)
+			(void)sbuf_drain(s);
+		else if (sbuf_extend(s, 1) < 0)
+			s->s_error = ENOMEM;
+		if (s->s_error != 0)
+			return;
+	}
+	s->s_buf[s->s_len++] = c;
+	if (SBUF_ISSECTION(s))
+		s->s_sect_len++;
+}
+
+/*
+ * Append a byte string to an sbuf.
+ */
+/*
+ * Append a byte string of known length, which may contain embedded nul bytes. Returns 0
+ * on success and -1 once s_error is set.
+ */
+int
+sbuf_bcat(struct sbuf *s, const void *buf, size_t len)
+{
+
+	sbuf_put_bytes(s, buf, len);
+	if (s->s_error != 0)
+		return (-1);
+	return (0);
+}
+
+#ifdef _KERNEL
+/*
+ * Copy a byte string from userland into an sbuf.
+ */
+/*
+ * Copy len bytes from userland into the sbuf with copyin(). A drain function is rejected
+ * because the consumer would see data before the copy completes. If the buffer is too
+ * small it is extended and len is then clamped to whatever space is actually available,
+ * so a short result truncates rather than failing; a copyin() fault returns -1 without
+ * changing s_len.
+ */
+int
+sbuf_bcopyin(struct sbuf *s, const void *uaddr, size_t len)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+	KASSERT(s->s_drain_func == NULL,
+	    ("Nonsensical copyin to sbuf %p with a drain", s));
+
+	if (s->s_error != 0)
+		return (-1);
+	if (len == 0)
+		return (0);
+	if (len > SBUF_FREESPACE(s)) {
+		sbuf_extend(s, len - SBUF_FREESPACE(s));
+		if (SBUF_FREESPACE(s) < len)
+			len = SBUF_FREESPACE(s);
+	}
+	if (copyin(uaddr, s->s_buf + s->s_len, len) != 0)
+		return (-1);
+	s->s_len += len;
+
+	return (0);
+}
+#endif
+
+/*
+ * Copy a byte string into an sbuf.
+ */
+/*
+ * Replace the contents of the sbuf with a byte string: clear first, then append. Used
+ * where an sbuf is reused as an output slot rather than an accumulator.
+ */
+int
+sbuf_bcpy(struct sbuf *s, const void *buf, size_t len)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+
+	sbuf_clear(s);
+	return (sbuf_bcat(s, buf, len));
+}
+
+/*
+ * Append a string to an sbuf.
+ */
+/*
+ * Append a NUL-terminated string. The length is computed with strlen(), so the string
+ * must be valid kernel memory.
+ */
+int
+sbuf_cat(struct sbuf *s, const char *str)
+{
+	size_t n;
+
+	n = strlen(str);
+	sbuf_put_bytes(s, str, n);
+	if (s->s_error != 0)
+		return (-1);
+	return (0);
+}
+
+#ifdef _KERNEL
+/*
+ * Append a string from userland to an sbuf.
+ */
+/*
+ * Copy a NUL-terminated string from userland with copyinstr(). A zero len means 'use all
+ * remaining space'. ENAMETOOLONG is reported to the caller as ENOMEM because the string
+ * simply did not fit. On success s_len advances by the number of characters excluding
+ * the terminating nul, and the function returns the copyinstr() byte count, which
+ * includes it; any other copyinstr() failure returns -1.
+ */
+int
+sbuf_copyin(struct sbuf *s, const void *uaddr, size_t len)
+{
+	size_t done;
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+	KASSERT(s->s_drain_func == NULL,
+	    ("Nonsensical copyin to sbuf %p with a drain", s));
+
+	if (s->s_error != 0)
+		return (-1);
+
+	if (len == 0)
+		len = SBUF_FREESPACE(s);	/* XXX return 0? */
+	if (len > SBUF_FREESPACE(s)) {
+		sbuf_extend(s, len);
+		if (SBUF_FREESPACE(s) < len)
+			len = SBUF_FREESPACE(s);
+	}
+	switch (copyinstr(uaddr, s->s_buf + s->s_len, len + 1, &done)) {
+	case ENAMETOOLONG:
+		s->s_error = ENOMEM;
+		/* fall through */
+	case 0:
+		s->s_len += done - 1;
+		if (SBUF_ISSECTION(s))
+			s->s_sect_len += done - 1;
+		break;
+	default:
+		return (-1);	/* XXX */
+	}
+
+	return (done);
+}
+#endif
+
+/*
+ * Copy a string into an sbuf.
+ */
+/*
+ * Replace the contents of the sbuf with a NUL-terminated string: clear first, then
+ * append.
+ */
+int
+sbuf_cpy(struct sbuf *s, const char *str)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+
+	sbuf_clear(s);
+	return (sbuf_cat(s, str));
+}
+
+/*
+ * Format the given argument list and append the resulting string to an sbuf.
+ */
+#ifdef _KERNEL
+
+/*
+ * Append a non-NUL character to an sbuf.  This prototype signature is
+ * suitable for use with kvprintf(9).
+ */
+/*
+ * kvprintf(9) character callback. kvprintf passes a trailing NUL when it finishes the
+ * format, which must be skipped so it does not become part of the string data.
+ */
+static void
+sbuf_putc_func(int c, void *arg)
+{
+
+	if (__predict_true(c != '\0'))
+		sbuf_put_byte(arg, c);
+}
+
+/*
+ * Kernel formatting entry point. Because kvprintf() emits one character at a time
+ * through sbuf_putc_func(), the kernel version gets automatic draining and automatic
+ * buffer growth for free, with no need to know the formatted length in advance. Radix 10
+ * is passed for the %d family of conversions.
+ */
+int
+sbuf_vprintf(struct sbuf *s, const char *fmt, va_list ap)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+
+	KASSERT(fmt != NULL,
+	    ("%s called with a NULL format string", __func__));
+
+	(void)kvprintf(fmt, sbuf_putc_func, s, 10, ap);
+	if (s->s_error != 0)
+		return (-1);
+	return (0);
+}
+#else /* !_KERNEL */
+/*
+ * Userland formatting entry point. There is no character-at-a-time callback available
+ * from vsnprintf(), so this version formats into the buffer directly and retries: each
+ * attempt re-copies the va_list with va_copy(), calls vsnprintf() with the space
+ * available, and on truncation either drains (if a drain is installed and there is data
+ * to flush) or extends the buffer before trying again. The final length is clamped to
+ * the space actually available, because vsnprintf() reports the length it would have
+ * needed.
+ */
+int
+sbuf_vprintf(struct sbuf *s, const char *fmt, va_list ap)
+{
+	va_list ap_copy;
+	int error, len;
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+
+	KASSERT(fmt != NULL,
+	    ("%s called with a NULL format string", __func__));
+
+	if (s->s_error != 0)
+		return (-1);
+
+	/*
+	 * For the moment, there is no way to get vsnprintf(3) to hand
+	 * back a character at a time, to push everything into
+	 * sbuf_putc_func() as was done for the kernel.
+	 *
+	 * In userspace, while drains are useful, there's generally
+	 * not a problem attempting to malloc(3) on out of space.  So
+	 * expand a userland sbuf if there is not enough room for the
+	 * data produced by sbuf_[v]printf(3).
+	 */
+
+	error = 0;
+	do {
+		va_copy(ap_copy, ap);
+		len = vsnprintf(&s->s_buf[s->s_len], SBUF_FREESPACE(s) + 1,
+		    fmt, ap_copy);
+		if (len < 0) {
+			s->s_error = errno;
+			return (-1);
+		}
+		va_end(ap_copy);
+
+		if (SBUF_FREESPACE(s) >= len)
+			break;
+		/* Cannot print with the current available space. */
+		if (s->s_drain_func != NULL && s->s_len > 0)
+			error = sbuf_drain(s); /* sbuf_drain() sets s_error. */
+		else if (sbuf_extend(s, len - SBUF_FREESPACE(s)) != 0)
+			s->s_error = error = ENOMEM;
+	} while (error == 0);
+
+	/*
+	 * s->s_len is the length of the string, without the terminating nul.
+	 * When updating s->s_len, we must subtract 1 from the length that
+	 * we passed into vsnprintf() because that length includes the
+	 * terminating nul.
+	 *
+	 * vsnprintf() returns the amount that would have been copied,
+	 * given sufficient space, so don't over-increment s_len.
+	 */
+	if (SBUF_FREESPACE(s) < len)
+		len = SBUF_FREESPACE(s);
+	s->s_len += len;
+	if (SBUF_ISSECTION(s))
+		s->s_sect_len += len;
+
+	KASSERT(s->s_len < s->s_size,
+	    ("wrote past end of sbuf (%d >= %d)", s->s_len, s->s_size));
+
+	if (s->s_error != 0)
+		return (-1);
+	return (0);
+}
+#endif /* _KERNEL */
+
+/*
+ * Format the given arguments and append the resulting string to an sbuf.
+ */
+/* Variadic wrapper around sbuf_vprintf(). */
+int
+sbuf_printf(struct sbuf *s, const char *fmt, ...)
+{
+	va_list ap;
+	int result;
+
+	va_start(ap, fmt);
+	result = sbuf_vprintf(s, fmt, ap);
+	va_end(ap);
+	return (result);
+}
+
+/*
+ * Append a character to an sbuf.
+ */
+/*
+ * Append one character, converting the internal error state into the conventional 0 / -1
+ * return.
+ */
+int
+sbuf_putc(struct sbuf *s, int c)
+{
+
+	sbuf_put_byte(s, c);
+	if (s->s_error != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * Append a trailing newline to a non-empty sbuf, if one is not already
+ * present.  Handles sbufs with drain functions correctly.
+ */
+/*
+ * Append a trailing newline unless the last emitted character already was one. When the
+ * buffer is empty because a drain consumed everything, the SBUF_DRAINATEOL flag recorded
+ * by sbuf_drain() supplies the answer, so line-oriented output stays correctly
+ * terminated whether or not the data is still buffered.
+ */
+int
+sbuf_nl_terminate(struct sbuf *s)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+
+	/*
+	 * If the s_buf isn't empty, the last byte is simply s_buf[s_len - 1].
+	 *
+	 * If the s_buf is empty because a drain function drained it, we
+	 * remember if the last byte was a \n with the SBUF_DRAINATEOL flag in
+	 * sbuf_drain().
+	 *
+	 * In either case, we only append a \n if the previous character was
+	 * something else.
+	 */
+	if (s->s_len == 0) {
+		if (!SBUF_ISDRAINATEOL(s))
+			sbuf_put_byte(s, '\n');
+	} else if (s->s_buf[s->s_len - 1] != '\n')
+		sbuf_put_byte(s, '\n');
+
+	if (s->s_error != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * Trim whitespace characters from end of an sbuf.
+ */
+/*
+ * Strip trailing whitespace by walking s_len back over isspace() characters, keeping
+ * s_sect_len consistent when inside a section. Not meaningful on a draining sbuf, since
+ * the whitespace may already have been delivered to the consumer.
+ */
+int
+sbuf_trim(struct sbuf *s)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+	KASSERT(s->s_drain_func == NULL,
+	    ("%s makes no sense on sbuf %p with drain", __func__, s));
+
+	if (s->s_error != 0)
+		return (-1);
+
+	while (s->s_len > 0 && isspace(s->s_buf[s->s_len-1])) {
+		--s->s_len;
+		if (SBUF_ISSECTION(s))
+			s->s_sect_len--;
+	}
+
+	return (0);
+}
+
+/*
+ * Check if an sbuf has an error.
+ */
+/*
+ * Return the latched error, or zero if the sbuf is still healthy. Errors are sticky:
+ * once set, further appends do nothing until the sbuf is cleared or deleted.
+ */
+int
+sbuf_error(const struct sbuf *s)
+{
+
+	return (s->s_error);
+}
+
+/*
+ * Finish off an sbuf.
+ */
+/*
+ * Finalize the sbuf. Writing the nul at s_buf[s_len] is safe because the space
+ * accounting always reserves that byte. With SBUF_INCLUDENUL the nul is counted in
+ * s_len, which is what binary consumers such as the sysctl S, format want. Any data
+ * still buffered is drained to completion, then SBUF_FINISHED is set so that sbuf_data()
+ * and sbuf_len() become valid. The kernel build returns the raw errno; the userland
+ * build returns -1 and sets errno to match libc conventions.
+ */
+int
+sbuf_finish(struct sbuf *s)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+
+	s->s_buf[s->s_len] = '\0';
+	if (SBUF_NULINCLUDED(s))
+		s->s_len++;
+	if (s->s_drain_func != NULL) {
+		while (s->s_len > 0 && s->s_error == 0)
+			s->s_error = sbuf_drain(s);
+	}
+	SBUF_SETFLAG(s, SBUF_FINISHED);
+#ifdef _KERNEL
+	return (s->s_error);
+#else
+	if (s->s_error != 0) {
+		errno = s->s_error;
+		return (-1);
+	}
+	return (0);
+#endif
+}
+
+/*
+ * Return a pointer to the sbuf data.
+ */
+/*
+ * Return the buffer contents. Requires a finished sbuf, because only then is the
+ * terminating nul guaranteed to be in place, and is meaningless for a draining sbuf
+ * whose data has been consumed.
+ */
+char *
+sbuf_data(struct sbuf *s)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, SBUF_FINISHED);
+	KASSERT(s->s_drain_func == NULL,
+	    ("%s makes no sense on sbuf %p with drain", __func__, s));
+
+	return (s->s_buf);
+/*
+ * Return the data length, or -1 if an error was latched. Before sbuf_finish() the length
+ * reported excludes the terminating nul unless SBUF_INCLUDENUL is set, in which case one
+ * is added to account for the byte sbuf_finish() will write.
+ */
+}
+
+/*
+ * Return the length of the sbuf data.
+ */
+ssize_t
+/*
+ * Return the length of the data currently held in the sbuf. The function is only
+ * meaningful on a sbuf without a drain function, because a draining sbuf has already
+ * handed its bytes to the consumer and s_len no longer describes the total output; the
+ * KASSERT documents that contract. When SBUF_INCLUDENUL is set and the sbuf has not been
+ * finished, one extra byte is added to account for the terminating NUL that
+ * sbuf_finish() will write, so callers that size a buffer before finishing get the final
+ * size. A sticky s_error (for example ENOMEM from a failed extension, or a drain
+ * failure) is reported as -1, which is how sysctl handlers such as the ones in
+ * sys/dev/acpica/acpi.c and sys/net80211/ieee80211_ratectl.c detect that the generated
+ * output is incomplete.
+ */
+sbuf_len(struct sbuf *s)
+{
+
+	assert_sbuf_integrity(s);
+	/* don't care if it's finished or not */
+	KASSERT(s->s_drain_func == NULL,
+	    ("%s makes no sense on sbuf %p with drain", __func__, s));
+
+	if (s->s_error != 0)
+		return (-1);
+
+	/* If finished, nulterm is already in len, else add one. */
+	if (SBUF_NULINCLUDED(s) && !SBUF_ISFINISHED(s))
+		return (s->s_len + 1);
+	return (s->s_len);
+}
+
+/*
+ * Clear an sbuf, free its buffer if necessary.
+ */
+/*
+ * Destroy the sbuf and release everything it owns. The data buffer is freed only if it
+ * was heap allocated (SBUF_DYNAMIC), so caller-supplied static buffers are left alone;
+ * the struct itself is freed only if sbuf_new() allocated it (SBUF_DYNSTRUCT). The
+ * struct is zeroed before the free so that a caller holding the pointer sees an empty,
+ * not garbage, object.
+ */
+void
+sbuf_delete(struct sbuf *s)
+{
+	int isdyn;
+
+	assert_sbuf_integrity(s);
+	/* don't care if it's finished or not */
+
+	if (SBUF_ISDYNAMIC(s))
+		SBFREE(s->s_buf);
+	isdyn = SBUF_ISDYNSTRUCT(s);
+	memset(s, 0, sizeof(*s));
+	if (isdyn)
+		SBFREE(s);
+}
+
+/*
+ * Check if an sbuf has been finished.
+ */
+/* Report whether sbuf_finish() has been called. */
+int
+sbuf_done(const struct sbuf *s)
+{
+
+	return (SBUF_ISFINISHED(s));
+}
+
+/*
+ * Start a section.
+ */
+/*
+ * Begin a section, used to emit a self-describing record whose length is not known until
+ * it has been written. For the outermost section the current length is saved in
+ * s_rec_off and *old_lenp is set to -1 to tell the caller that no enclosing section
+ * exists; for a nested section the caller must supply a pointer, the current s_sect_len
+ * is returned through it and reset to zero so the inner section is measured
+ * independently.
+ */
+void
+sbuf_start_section(struct sbuf *s, ssize_t *old_lenp)
+{
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+
+	if (!SBUF_ISSECTION(s)) {
+		KASSERT(s->s_sect_len == 0,
+		    ("s_sect_len != 0 when starting a section"));
+		if (old_lenp != NULL)
+			*old_lenp = -1;
+		s->s_rec_off = s->s_len;
+		SBUF_SETFLAG(s, SBUF_INSECTION);
+	} else {
+		KASSERT(old_lenp != NULL,
+		    ("s_sect_len should be saved when starting a subsection"));
+		*old_lenp = s->s_sect_len;
+		s->s_sect_len = 0;
+	}
+}
+
+/*
+ * End the section padding to the specified length with the specified
+ * character.
+ */
+/*
+ * Close the current section, padding it up to a multiple of pad with character c and
+ * returning the resulting section length, or -1 on error. Passing old_len == -1, the
+ * value sbuf_start_section() returned for the outermost section, clears SBUF_INSECTION
+ * and resets both s_rec_off and s_sect_len; otherwise the saved enclosing length is
+ * restored. The ELF note writer in sys/kern/imgact_elf.c uses this to pad each note to
+ * ELF_NOTE_ROUNDSIZE.
+ */
+ssize_t
+sbuf_end_section(struct sbuf *s, ssize_t old_len, size_t pad, int c)
+{
+	ssize_t len;
+
+	assert_sbuf_integrity(s);
+	assert_sbuf_state(s, 0);
+	KASSERT(SBUF_ISSECTION(s),
+	    ("attempt to end a section when not in a section"));
+
+	if (pad > 1) {
+		len = roundup(s->s_sect_len, pad) - s->s_sect_len;
+		for (; s->s_error == 0 && len > 0; len--)
+			sbuf_put_byte(s, c);
+	}
+	len = s->s_sect_len;
+	if (old_len == -1) {
+		s->s_rec_off = s->s_sect_len = 0;
+		SBUF_CLEARFLAG(s, SBUF_INSECTION);
+	} else {
+		s->s_sect_len += old_len;
+	}
+	if (s->s_error != 0)
+		return (-1);
+	return (len);
+}

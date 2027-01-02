@@ -1,0 +1,1859 @@
+/*
+ * Turnstile implementation: the queueing and priority-inheritance machinery used by
+ * FreeBSD's sleep mutexes, rwlocks, rmlocks and epoch preemption checks. This file
+ * supplies the turnstile hash table and chains, the per-thread turnstile allocator, the
+ * priority propagation walk (propagate_priority()), the blocking path (turnstile_wait())
+ * and the wakeup paths (turnstile_signal(), turnstile_broadcast(), turnstile_unpend()),
+ * plus the DDB show commands at the end. The lock implementations that drive it are
+ * __mtx_lock_sleep() in sys/kern/kern_mutex.c, the slow paths in sys/kern/kern_rwlock.c,
+ * _rm_wlock() and _rm_unlock_hard() in sys/kern/kern_rmlock.c, and
+ * epoch_block_handler_preempt() in sys/kern/subr_epoch.c.
+ */
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Copyright (c) 1998 Berkeley Software Design, Inc. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Berkeley Software Design Inc's name may not be used to endorse or
+ *    promote products derived from this software without specific prior
+ *    written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY BERKELEY SOFTWARE DESIGN INC ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL BERKELEY SOFTWARE DESIGN INC BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	from BSDI $Id: mutex_witness.c,v 1.1.2.20 2000/04/27 03:10:27 cp Exp $
+ *	and BSDI $Id: synch_machdep.c,v 2.3.2.39 2000/04/27 03:10:25 cp Exp $
+ */
+
+/*
+ * Design summary for everything below. A turnstile is a per-lock queue object found by
+ * hashing the address of the lock, so locks neither embed a queue nor carry a back
+ * pointer to one. Every thread owns exactly one turnstile, allocated by thread_init() in
+ * sys/kern/kern_thread.c through turnstile_alloc() and released by thread_fini() through
+ * turnstile_free(). The first thread to block on a lock lends its own turnstile to that
+ * lock; every later waiter contributes its turnstile to the lock's ts_free list and
+ * blocks on the shared turnstile. Woken threads take a turnstile back off ts_free, and
+ * the last one out reclaims the lock's turnstile and removes it from the chain. The lock
+ * order used throughout is turnstile chain lock (tc_lock) then turnstile lock (ts_lock);
+ * td_contested_lock additionally serialises the ts_blocked queues and each thread's
+ * td_contested list.
+ */
+/*
+ * Implementation of turnstiles used to hold queue of threads blocked on
+ * non-sleepable locks.  Sleepable locks use condition variables to
+ * implement their queues.  Turnstiles differ from a sleep queue in that
+ * turnstile queue's are assigned to a lock held by an owning thread.  Thus,
+ * when one thread is enqueued onto a turnstile, it can lend its priority
+ * to the owning thread.
+ *
+ * We wish to avoid bloating locks with an embedded turnstile and we do not
+ * want to use back-pointers in the locks for the same reason.  Thus, we
+ * use a similar approach to that of Solaris 7 as described in Solaris
+ * Internals by Jim Mauro and Richard McDougall.  Turnstiles are looked up
+ * in a hash table based on the address of the lock.  Each entry in the
+ * hash table is a linked-lists of turnstiles and is called a turnstile
+ * chain.  Each chain contains a spin mutex that protects all of the
+ * turnstiles in the chain.
+ *
+ * Each time a thread is created, a turnstile is allocated from a UMA zone
+ * and attached to that thread.  When a thread blocks on a lock, if it is the
+ * first thread to block, it lends its turnstile to the lock.  If the lock
+ * already has a turnstile, then it gives its turnstile to the lock's
+ * turnstile's free list.  When a thread is woken up, it takes a turnstile from
+ * the free list if there are any other waiters.  If it is the only thread
+ * blocked on the lock, then it reclaims the turnstile associated with the lock
+ * and removes it from the hash table.
+ */
+
+/*
+ * Compiler and ABI portability macros; supplies __unused used on the tc locals below and
+ * __predict_false used in the turnstile_lock() race check.
+ */
+#include <sys/cdefs.h>
+/*
+ * Kernel option header generated by config(8); defines DDB when the kernel is built with
+ * the in-kernel debugger, enabling the db_show_* commands at the end of this file.
+ */
+#include "opt_ddb.h"
+/*
+ * Kernel option header; defines TURNSTILE_PROFILING, which adds the per-chain tc_depth
+ * and tc_max_depth counters and the debug.turnstile sysctl nodes.
+ */
+#include "opt_turnstile_profiling.h"
+/*
+ * Kernel option header; carries the scheduler options (PREEMPTION, SCHED_4BSD, SCHED_ULE
+ * in this configuration) that determine the scheduler API used for priority lending.
+ */
+#include "opt_sched.h"
+
+/*
+ * Fundamental kernel parameters and machine-independent definitions relied on by every
+ * other header below.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel declarations: printf(), panic(), bzero() and the curthread accessors used
+ * by the deadlock check in propagate_priority() and by the zone initializer.
+ */
+#include <sys/systm.h>
+/*
+ * Debugger interface; provides kdb_backtrace_thread() used when a sleeping thread is
+ * found to own a non-sleepable lock, and kdb_thread used as the default thread for the
+ * lockchain command.
+ */
+#include <sys/kdb.h>
+/* SYSINIT() registration used for init_turnstile0() and for the profiling sysctl setup. */
+#include <sys/kernel.h>
+/*
+ * Kernel tracing; CTR3() and CTR4() record turnstile reordering and block/unblock events
+ * under the KTR_LOCK mask.
+ */
+#include <sys/ktr.h>
+/*
+ * Generic lock framework: struct lock_object, LOCK_CLASS(), LOCK_LOG_TEST() and the
+ * spinlock_enter()/spinlock_exit() bookkeeping performed by the spin mutex unlock
+ * helpers.
+ */
+#include <sys/lock.h>
+/*
+ * Sleep and spin mutexes: struct mtx, mtx_init()/mtx_destroy(),
+ * mtx_lock_spin()/mtx_unlock_spin(), mtx_assert() and the thread_lock()/thread_unlock()
+ * API used to hold a turnstile lock on behalf of a blocked thread.
+ */
+#include <sys/mutex.h>
+/*
+ * struct thread and the thread state macros (TD_ON_LOCK, TD_IS_SLEEPING, TD_GET_STATE,
+ * TD_CAN_RUN, TD_IS_RUNNING, TD_ON_RUNQ) plus thread_lock_block_wait() and the
+ * td_blocked, td_contested and td_turnstile fields this file maintains.
+ */
+#include <sys/proc.h>
+/*
+ * LIST_* and TAILQ_* macros that implement the turnstile chains, the free lists, the
+ * blocked queues and the pending queues.
+ */
+#include <sys/queue.h>
+/*
+ * Scheduler API: sched_lend_prio(), sched_unlend_prio() and the SRQ_HOLD/SRQ_BORING
+ * flags passed to sched_add() when a woken thread is put back on a run queue.
+ */
+#include <sys/sched.h>
+/*
+ * Static DTrace probes; declares the sched:sleep and sched:wakeup probes fired by
+ * turnstile_wait() and turnstile_unpend().
+ */
+#include <sys/sdt.h>
+/*
+ * sysctl(9) framework used for the TURNSTILE_PROFILING nodes: SYSCTL_NODE,
+ * SYSCTL_ADD_NODE and SYSCTL_ADD_UINT.
+ */
+#include <sys/sysctl.h>
+/*
+ * Public turnstile interface: the TS_SHARED_QUEUE and TS_EXCLUSIVE_QUEUE indices and the
+ * prototypes for every function defined here.
+ */
+#include <sys/turnstile.h>
+
+/*
+ * UMA allocator interface used to create the TURNSTILE zone and to allocate and free
+ * turnstile objects.
+ */
+#include <vm/uma.h>
+
+#ifdef DDB
+/*
+ * DDB command registration macros DB_SHOW_COMMAND, DB_SHOW_ALIAS, DB_SHOW_ALIAS_FLAGS
+ * and DB_SHOW_ALL_COMMAND used by the show commands at the end of the file.
+ */
+#include <ddb/ddb.h>
+/*
+ * lockmgr(9) internals; LK_KERNPROC is recognised by print_lockchain() when walking a
+ * chain of waiters.
+ */
+#include <sys/lockmgr.h>
+/*
+ * Shared/exclusive lock internals; sx_chain() is used by print_lockchain() to follow
+ * threads sleeping on an sx lock.
+ */
+#include <sys/sx.h>
+#endif
+
+/*
+ * Constants for the hash table of turnstile chains.  TC_SHIFT is a magic
+ * number chosen because the sleep queue's use the same value for the
+ * shift.  Basically, we ignore the lower 8 bits of the address.
+ * TC_TABLESIZE must be a power of two for TC_MASK to work properly.
+ */
+/*
+ * Hash table sizing for the turnstile chains. TC_TABLESIZE must be a power of two so
+ * that TC_MASK folds the hash into a valid index, and TC_SHIFT of 8 discards the low 8
+ * bits of the lock address, matching the sleep queue hash so both tables spread objects
+ * the same way. TC_HASH() and TC_LOOKUP() are used everywhere a lock must be mapped to
+ * its chain, including the DDB commands.
+ */
+#define	TC_TABLESIZE	128			/* Must be power of 2. */
+/*
+ * Mask used by TC_HASH() to fold the shifted lock address into the fixed-size
+ * turnstile_chains[] array. The invariant is that TC_TABLESIZE must be a power of two,
+ * otherwise this mask would not select uniformly across the table and some chains would
+ * receive far more turnstiles than others; TC_TABLESIZE is documented as such for
+ * exactly this reason.
+ */
+#define	TC_MASK		(TC_TABLESIZE - 1)
+/*
+ * Number of low bits of a lock_object address that are discarded before hashing. The
+ * value matches the shift used by the sleep queue code so that turnstile chains and
+ * sleep queues distribute addresses identically; the low 8 bits are dropped because
+ * kernel objects are at least 8-byte aligned and those bits carry no useful entropy.
+ */
+#define	TC_SHIFT	8
+/*
+ * Hash function that maps a lock_object address to one of the TC_TABLESIZE turnstile
+ * chains: shift right by TC_SHIFT to drop the alignment bits, then mask down to the
+ * table size. Every chain operation derives its chain from the lock address in this way,
+ * which is what allows the turnstile machinery to find the queue for a lock without any
+ * back-pointer stored in the lock itself.
+ */
+#define	TC_HASH(lock)	(((uintptr_t)(lock) >> TC_SHIFT) & TC_MASK)
+/*
+ * Combines TC_HASH() with the static turnstile_chains[] array to yield the address of
+ * the turnstile_chain that owns the given lock. The macro performs no locking; callers
+ * such as turnstile_chain_lock(), turnstile_trywait(), turnstile_lookup() and
+ * turnstile_chain_unlock() must acquire or already hold that chain's tc_lock spin mutex,
+ * and the lock order is always chain lock before the individual turnstile's ts_lock.
+ */
+#define	TC_LOOKUP(lock)	&turnstile_chains[TC_HASH(lock)]
+
+/*
+ * There are three different lists of turnstiles as follows.  The list
+ * connected by ts_link entries is a per-thread list of all the turnstiles
+ * attached to locks that we own.  This is used to fixup our priority when
+ * a lock is released.  The other two lists use the ts_hash entries.  The
+ * first of these two is the turnstile chain list that a turnstile is on
+ * when it is attached to a lock.  The second list to use ts_hash is the
+ * free list hung off of a turnstile that is attached to a lock.
+ *
+ * Each turnstile contains three lists of threads.  The two ts_blocked lists
+ * are linked list of threads blocked on the turnstile's lock.  One list is
+ * for exclusive waiters, and the other is for shared waiters.  The
+ * ts_pending list is a linked list of threads previously awakened by
+ * turnstile_signal() or turnstile_wait() that are waiting to be put on
+ * the run queue.
+ *
+ * Locking key:
+ *  c - turnstile chain lock
+ *  q - td_contested lock
+ */
+/*
+ * A turnstile is the queue object attached to one lock. It is 136 bytes in this
+ * configuration with ts_lock first, which is what allows a blocked thread's thread lock
+ * (td_lock) to point directly at the turnstile's spin mutex. ts_blocked[] holds the
+ * threads blocked for exclusive and shared access, ordered by descending priority;
+ * ts_pending holds threads already chosen to run but not yet placed on a run queue.
+ * ts_hash links the turnstile either into a chain's tc_turnstiles list or into another
+ * turnstile's ts_free list, ts_link links it into the owning thread's td_contested list,
+ * and ts_free heads the surplus turnstiles contributed by later waiters. ts_lockobj
+ * identifies the lock and ts_owner is the thread holding it; both are protected by the
+ * chain lock, and the ts_blocked queues additionally require td_contested_lock.
+ */
+struct turnstile {
+	struct mtx ts_lock;			/* Spin lock for self. */
+	struct threadqueue ts_blocked[2];	/* (c + q) Blocked threads. */
+	struct threadqueue ts_pending;		/* (c) Pending threads. */
+	LIST_ENTRY(turnstile) ts_hash;		/* (c) Chain and free list. */
+	LIST_ENTRY(turnstile) ts_link;		/* (q) Contested locks. */
+	LIST_HEAD(, turnstile) ts_free;		/* (c) Free turnstiles. */
+	struct lock_object *ts_lockobj;		/* (c) Lock we reference. */
+	struct thread *ts_owner;		/* (c + q) Who owns the lock. */
+};
+
+/*
+ * One hash bucket of turnstiles. tc_lock is a spin mutex serialising every turnstile in
+ * the bucket, which is why the chain lock is always taken before an individual turnstile
+ * lock. The tc_depth and tc_max_depth counters exist only with TURNSTILE_PROFILING; the
+ * compiler-derived layout for this configuration shows just the two fields above,
+ * confirming that option is off.
+ */
+struct turnstile_chain {
+	LIST_HEAD(, turnstile) tc_turnstiles;	/* List of turnstiles. */
+	struct mtx tc_lock;			/* Spin lock for this chain. */
+#ifdef TURNSTILE_PROFILING
+	u_int	tc_depth;			/* Length of tc_queues. */
+	u_int	tc_max_depth;			/* Max length of tc_queues. */
+#endif
+};
+
+#ifdef TURNSTILE_PROFILING
+/*
+ * Global high-water mark of chain depth, exported read-only as debug.turnstile.max_depth
+ * so that contention spikes can be spotted after the fact.
+ */
+u_int turnstile_max_depth;
+static SYSCTL_NODE(_debug, OID_AUTO, turnstile, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "turnstile profiling");
+static SYSCTL_NODE(_debug_turnstile, OID_AUTO, chains,
+    CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "turnstile chain stats");
+SYSCTL_UINT(_debug_turnstile, OID_AUTO, max_depth, CTLFLAG_RD,
+    &turnstile_max_depth, 0, "maximum depth achieved of a single chain");
+#endif
+/*
+ * td_contested_lock serialises the per-thread td_contested lists and the ts_blocked
+ * queues, which are touched from contexts that already hold a turnstile lock.
+ * turnstile_chains[] is the fixed hash table of chains initialised by init_turnstiles(),
+ * and turnstile_zone is the UMA zone backing every turnstile, created by
+ * init_turnstile0().
+ */
+static struct mtx td_contested_lock;
+static struct turnstile_chain turnstile_chains[TC_TABLESIZE];
+static uma_zone_t turnstile_zone;
+
+/*
+ * Forward declarations for the file-local helpers. Note that turnstile_dtor() exists
+ * only on INVARIANTS kernels, matching the conditional destructor argument passed to
+ * uma_zcreate() in init_turnstile0().
+ */
+/*
+ * Prototypes for non-exported routines.
+ */
+static void	init_turnstile0(void *dummy);
+#ifdef TURNSTILE_PROFILING
+static void	init_turnstile_profiling(void *arg);
+#endif
+static void	propagate_priority(struct thread *td);
+static int	turnstile_adjust_thread(struct turnstile *ts,
+		    struct thread *td);
+static struct thread *turnstile_first_waiter(struct turnstile *ts);
+static void	turnstile_setowner(struct turnstile *ts, struct thread *owner);
+#ifdef INVARIANTS
+static void	turnstile_dtor(void *mem, int size, void *arg);
+#endif
+static int	turnstile_init(void *mem, int size, int flags);
+static void	turnstile_fini(void *mem, int size);
+
+/*
+ * DTrace probe declarations for the sched provider: sched:sleep is fired just before a
+ * thread blocks on a turnstile, and sched:wakeup when a pending thread is made runnable.
+ */
+SDT_PROVIDER_DECLARE(sched);
+SDT_PROBE_DEFINE(sched, , , sleep);
+SDT_PROBE_DEFINE2(sched, , , wakeup, "struct thread *", 
+    "struct proc *");
+
+/*
+ * Release helper for propagate_priority(). The head turnstile of the walk (top) is
+ * deliberately never unlocked here because its lock is held across the whole
+ * propagation; only turnstiles beyond the head are released. mtx_unlock_spin() on a spin
+ * mutex also performs the matching spinlock_exit() bookkeeping.
+ */
+static inline void
+propagate_unlock_ts(struct turnstile *top, struct turnstile *ts)
+{
+
+	if (ts != top)
+		mtx_unlock_spin(&ts->ts_lock);
+}
+
+/*
+ * Release helper for propagate_priority() that drops the thread lock of a lock owner.
+ * The thread lock is only released when it is not the turnstile lock still being held,
+ * since a thread blocked on a lock has td_lock pointing at that turnstile's ts_lock.
+ */
+static inline void
+propagate_unlock_td(struct turnstile *top, struct thread *td)
+{
+
+	if (td->td_lock != &top->ts_lock)
+		thread_unlock(td);
+}
+
+/*
+ * Walks the chain of turnstiles and their owners to propagate the priority
+ * of the thread being blocked to all the threads holding locks that have to
+ * release their locks before this thread can run again.
+ */
+/*
+ * Priority inheritance walk. Called with the thread lock of td held and td blocked on a
+ * turnstile, it walks the chain of locks that must be released before td can run,
+ * lending td's priority to each owner that is less important. The walk starts at
+ * td->td_blocked and follows ts_owner links; at each step it waits for the owner's
+ * thread lock to become stable, takes it with thread_lock_flags(td, MTX_DUPOK), and
+ * stops as soon as an owner is already at least as important, is running, or is on a run
+ * queue. Because the head turnstile's lock is held for the entire walk, the lock order
+ * is always chain lock then turnstile lock, which is what keeps the walk deadlock free.
+ * Callers are turnstile_wait() when a thread first blocks and turnstile_adjust() when a
+ * blocked thread's priority is lowered.
+ */
+static void
+propagate_priority(struct thread *td)
+{
+	struct turnstile *ts, *top;
+	int pri;
+
+	THREAD_LOCK_ASSERT(td, MA_OWNED);
+	pri = td->td_priority;
+	top = ts = td->td_blocked;
+	THREAD_LOCKPTR_ASSERT(td, &ts->ts_lock);
+
+	/*
+	 * The original turnstile lock is held across the entire
+	 * operation.  We only ever lock down the chain so the lock
+	 * order is constant.
+	 */
+	for (;;) {
+		td = ts->ts_owner;
+
+		/*
+		 * A shared lock may have no owner at all, in which case there is nothing to lend
+		 * priority to and the walk ends here.
+		 */
+		if (td == NULL) {
+			/*
+			 * This might be a read lock with no owner.  There's
+			 * not much we can do, so just bail.
+			 */
+			propagate_unlock_ts(top, ts);
+			return;
+		}
+
+		/*
+		 * Wait for the thread lock to be stable and then only
+		 * acquire if it is not the turnstile lock.
+		 */
+		/*
+		 * thread_lock_block_wait() spins until the owner's td_lock is no longer the
+		 * temporary blocked_lock value, so we never take a thread lock that another CPU
+		 * is in the middle of moving. The turnstile lock is then released if the thread
+		 * lock turned out to be a different lock.
+		 */
+		thread_lock_block_wait(td);
+		if (td->td_lock != &ts->ts_lock) {
+			thread_lock_flags(td, MTX_DUPOK);
+			propagate_unlock_ts(top, ts);
+		}
+		MPASS(td->td_proc != NULL);
+		MPASS(td->td_proc->p_magic == P_MAGIC);
+
+		/*
+		 * If the thread is asleep, then we are probably about
+		 * to deadlock.  To make debugging this easier, show
+		 * backtrace of misbehaving thread and panic to not
+		 * leave the kernel deadlocked.
+		 */
+		/*
+		 * An owner that is asleep while holding a non-sleepable lock is a deadlock: no
+		 * wakeup can ever make it release the lock. Rather than hang, print the owner's
+		 * backtrace and panic so the failure is diagnosable (see panic(9)).
+		 */
+		if (TD_IS_SLEEPING(td)) {
+			printf(
+		"Sleeping thread (tid %d, pid %d) owns a non-sleepable lock\n",
+			    td->td_tid, td->td_proc->p_pid);
+			kdb_backtrace_thread(td);
+			panic("sleeping thread holds %s",
+			    ts->ts_lockobj->lo_name);
+		}
+
+		/*
+		 * If this thread already has higher priority than the
+		 * thread that is being blocked, we are finished.
+		 */
+		/*
+		 * The owner is already at least as important as the blocked thread, so
+		 * propagation is finished; release only the thread lock and keep the head
+		 * turnstile locked for the caller.
+		 */
+		if (td->td_priority <= pri) {
+			propagate_unlock_td(top, td);
+			return;
+		}
+
+		/*
+		 * Bump this thread's priority.
+		 */
+		/*
+		 * sched_lend_prio() raises the owner's priority to at least pri and marks it
+		 * TDF_BORROWING, so the boost is removed again by sched_unlend_prio() when the
+		 * lock is released.
+		 */
+		sched_lend_prio(td, pri);
+
+		/*
+		 * If lock holder is actually running or on the run queue
+		 * then we are done.
+		 */
+		/*
+		 * If the owner is running or queued it will release the lock promptly, so the
+		 * chain is complete and no further propagation is needed.
+		 */
+		if (TD_IS_RUNNING(td) || TD_ON_RUNQ(td)) {
+			MPASS(td->td_blocked == NULL);
+			propagate_unlock_td(top, td);
+			return;
+		}
+
+#ifndef SMP
+		/*
+		 * For UP, we check to see if td is curthread (this shouldn't
+		 * ever happen however as it would mean we are in a deadlock.)
+		 */
+		KASSERT(td != curthread, ("Deadlock detected"));
+#endif
+
+		/*
+		 * If we aren't blocked on a lock, we should be.
+		 */
+		KASSERT(TD_ON_LOCK(td), (
+		    "thread %d(%s):%d holds %s but isn't blocked on a lock\n",
+		    td->td_tid, td->td_name, TD_GET_STATE(td),
+		    ts->ts_lockobj->lo_name));
+
+		/*
+		 * Pick up the lock that td is blocked on.
+		 */
+		/*
+		 * Follow the owner's own block: td->td_blocked is the turnstile of the lock the
+		 * owner is waiting on, and its lock is already held because the owner's thread
+		 * lock was taken above.
+		 */
+		ts = td->td_blocked;
+		MPASS(ts != NULL);
+		THREAD_LOCKPTR_ASSERT(td, &ts->ts_lock);
+		/* Resort td on the list if needed. */
+		if (!turnstile_adjust_thread(ts, td)) {
+			propagate_unlock_ts(top, ts);
+			return;
+		}
+		/* The thread lock is released as ts lock above. */
+	}
+}
+
+/*
+ * Adjust the thread's position on a turnstile after its priority has been
+ * changed.
+ */
+/*
+ * Re-position td on its turnstile's blocked queue after its priority changed. It returns
+ * false when td is no longer really blocked on this turnstile, and true when the queue
+ * is consistent, which lets the caller continue. The reordering itself runs under
+ * td_contested_lock because the ts_blocked queues are shared with the wakeup paths on
+ * other CPUs.
+ */
+static int
+turnstile_adjust_thread(struct turnstile *ts, struct thread *td)
+{
+	struct thread *td1, *td2;
+	int queue;
+
+	THREAD_LOCK_ASSERT(td, MA_OWNED);
+	MPASS(TD_ON_LOCK(td));
+
+	/*
+	 * This thread may not be blocked on this turnstile anymore
+	 * but instead might already be woken up on another CPU
+	 * that is waiting on the thread lock in turnstile_unpend() to
+	 * finish waking this thread up.  We can detect this case
+	 * by checking to see if this thread has been given a
+	 * turnstile by either turnstile_signal() or
+	 * turnstile_broadcast().  In this case, treat the thread as
+	 * if it was already running.
+	 */
+	/*
+	 * td_turnstile is NULL only while a thread is genuinely blocked; a non-NULL value
+	 * means another CPU has already given this thread a turnstile through
+	 * turnstile_signal() or turnstile_broadcast(), so treat the thread as if it were
+	 * already running and stop.
+	 */
+	if (td->td_turnstile != NULL)
+		return (0);
+
+	/*
+	 * Check if the thread needs to be moved on the blocked chain.
+	 * It needs to be moved if either its priority is lower than
+	 * the previous thread or higher than the next thread.
+	 */
+	THREAD_LOCKPTR_BLOCKED_ASSERT(td, &ts->ts_lock);
+	td1 = TAILQ_PREV(td, threadqueue, td_lockq);
+	td2 = TAILQ_NEXT(td, td_lockq);
+	/*
+	 * Only move the thread when it is genuinely out of order: lower priority than its
+	 * predecessor or higher than its successor. This keeps the queue sorted by
+	 * descending priority without a full re-sort on every priority change.
+	 */
+	if ((td1 != NULL && td->td_priority < td1->td_priority) ||
+	    (td2 != NULL && td->td_priority > td2->td_priority)) {
+		/*
+		 * Remove thread from blocked chain and determine where
+		 * it should be moved to.
+		 */
+		queue = td->td_tsqueue;
+		MPASS(queue == TS_EXCLUSIVE_QUEUE || queue == TS_SHARED_QUEUE);
+		/*
+		 * td_contested_lock is taken here rather than relying on the turnstile lock
+		 * alone, because the same queues are traversed by turnstile_wait() and by the
+		 * wakeup paths running on other CPUs.
+		 */
+		mtx_lock_spin(&td_contested_lock);
+		TAILQ_REMOVE(&ts->ts_blocked[queue], td, td_lockq);
+		TAILQ_FOREACH(td1, &ts->ts_blocked[queue], td_lockq) {
+			MPASS(td1->td_proc->p_magic == P_MAGIC);
+			if (td1->td_priority > td->td_priority)
+				break;
+		}
+
+		if (td1 == NULL)
+			TAILQ_INSERT_TAIL(&ts->ts_blocked[queue], td, td_lockq);
+		else
+			TAILQ_INSERT_BEFORE(td1, td, td_lockq);
+		mtx_unlock_spin(&td_contested_lock);
+		if (td1 == NULL)
+			CTR3(KTR_LOCK,
+		    "turnstile_adjust_thread: td %d put at tail on [%p] %s",
+			    td->td_tid, ts->ts_lockobj, ts->ts_lockobj->lo_name);
+		else
+			CTR4(KTR_LOCK,
+		    "turnstile_adjust_thread: td %d moved before %d on [%p] %s",
+			    td->td_tid, td1->td_tid, ts->ts_lockobj,
+			    ts->ts_lockobj->lo_name);
+	}
+	return (1);
+}
+
+/*
+ * Early initialization of turnstiles.  This is not done via a SYSINIT()
+ * since this needs to be initialized very early when mutexes are first
+ * initialized.
+ */
+/*
+ * Very early initialization called from mutex_init() in sys/kern/kern_mutex.c before any
+ * mutex can be used, which is why it is not a SYSINIT(). It builds the chain hash table,
+ * initialises td_contested_lock and seeds thread0's turnstile state; thread0 gets a real
+ * turnstile later, once UMA is available.
+ */
+void
+init_turnstiles(void)
+{
+	int i;
+
+	for (i = 0; i < TC_TABLESIZE; i++) {
+		LIST_INIT(&turnstile_chains[i].tc_turnstiles);
+		mtx_init(&turnstile_chains[i].tc_lock, "turnstile chain",
+		    NULL, MTX_SPIN);
+	}
+	mtx_init(&td_contested_lock, "td_contested", NULL, MTX_SPIN);
+	LIST_INIT(&thread0.td_contested);
+	thread0.td_turnstile = NULL;
+}
+
+#ifdef TURNSTILE_PROFILING
+/*
+ * Builds the debug.turnstile.chains.N sysctl nodes exposing each chain's current and
+ * maximum depth. Registered at SI_SUB_LOCK so the nodes exist before the counters are
+ * meaningful.
+ */
+static void
+init_turnstile_profiling(void *arg)
+{
+	struct sysctl_oid *chain_oid;
+	char chain_name[10];
+	int i;
+
+	for (i = 0; i < TC_TABLESIZE; i++) {
+		snprintf(chain_name, sizeof(chain_name), "%d", i);
+		chain_oid = SYSCTL_ADD_NODE(NULL, 
+		    SYSCTL_STATIC_CHILDREN(_debug_turnstile_chains), OID_AUTO,
+		    chain_name, CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
+		    "turnstile chain stats");
+		SYSCTL_ADD_UINT(NULL, SYSCTL_CHILDREN(chain_oid), OID_AUTO,
+		    "depth", CTLFLAG_RD, &turnstile_chains[i].tc_depth, 0,
+		    NULL);
+		SYSCTL_ADD_UINT(NULL, SYSCTL_CHILDREN(chain_oid), OID_AUTO,
+		    "max_depth", CTLFLAG_RD, &turnstile_chains[i].tc_max_depth,
+		    0, NULL);
+	}
+}
+SYSINIT(turnstile_profiling, SI_SUB_LOCK, SI_ORDER_ANY,
+    init_turnstile_profiling, NULL);
+#endif
+
+/*
+ * Creates the TURNSTILE UMA zone and gives thread0 its turnstile. The zone uses
+ * UMA_ALIGN_CACHE and UMA_ZONE_NOFREE so turnstile memory is never returned to the VM,
+ * and turnstile_init()/turnstile_fini() build and tear down the embedded spin mutex. On
+ * INVARIANTS kernels turnstile_dtor() is installed to assert that a recycled turnstile
+ * has no waiters. thread0 needs a turnstile because it can own locks during early boot
+ * and shutdown.
+ */
+static void
+init_turnstile0(void *dummy)
+{
+
+	turnstile_zone = uma_zcreate("TURNSTILE", sizeof(struct turnstile),
+	    NULL,
+#ifdef INVARIANTS
+	    turnstile_dtor,
+#else
+	    NULL,
+#endif
+	    turnstile_init, turnstile_fini, UMA_ALIGN_CACHE, UMA_ZONE_NOFREE);
+	thread0.td_turnstile = turnstile_alloc();
+}
+SYSINIT(turnstile0, SI_SUB_LOCK, SI_ORDER_ANY, init_turnstile0, NULL);
+
+/*
+ * Update a thread on the turnstile list after it's priority has been changed.
+ * The old priority is passed in as an argument.
+ */
+/*
+ * Called by the scheduler back ends (sched_ule_prio() in sys/kern/sched_ule.c and
+ * sched_4bsd_prio() in sys/kern/sched_4bsd.c) whenever a thread blocked on a lock
+ * changes priority. Both the thread lock and the turnstile lock are already held on
+ * entry, the latter because a blocked thread's td_lock is the turnstile lock. After
+ * re-sorting the thread, if it is now the head of its queue and its priority went down,
+ * the new lower priority is propagated up the chain so owners are not left holding an
+ * undeserved boost.
+ */
+void
+turnstile_adjust(struct thread *td, u_char oldpri)
+{
+	struct turnstile *ts;
+
+	MPASS(TD_ON_LOCK(td));
+
+	/*
+	 * Pick up the lock that td is blocked on.
+	 */
+	ts = td->td_blocked;
+	MPASS(ts != NULL);
+	THREAD_LOCKPTR_BLOCKED_ASSERT(td, &ts->ts_lock);
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+
+	/* Resort the turnstile on the list. */
+	if (!turnstile_adjust_thread(ts, td))
+		return;
+	/*
+	 * If our priority was lowered and we are at the head of the
+	 * turnstile, then propagate our new priority up the chain.
+	 * Note that we currently don't try to revoke lent priorities
+	 * when our priority goes up.
+	 */
+	MPASS(td->td_tsqueue == TS_EXCLUSIVE_QUEUE ||
+	    td->td_tsqueue == TS_SHARED_QUEUE);
+	if (td == TAILQ_FIRST(&ts->ts_blocked[td->td_tsqueue]) &&
+	    td->td_priority < oldpri) {
+		propagate_priority(td);
+	}
+}
+
+/*
+ * Set the owner of the lock this turnstile is attached to.
+ */
+/*
+ * Records the owner of the lock a turnstile represents and links the turnstile onto that
+ * owner's td_contested list, which is how the kernel later finds every lock a thread is
+ * blocking or waiting on. Requires td_contested_lock and a turnstile with no owner yet;
+ * a NULL owner is legal for shared locks such as rwlocks held for reading.
+ */
+static void
+turnstile_setowner(struct turnstile *ts, struct thread *owner)
+{
+
+	mtx_assert(&td_contested_lock, MA_OWNED);
+	MPASS(ts->ts_owner == NULL);
+
+	/* A shared lock might not have an owner. */
+	if (owner == NULL)
+		return;
+
+	MPASS(owner->td_proc->p_magic == P_MAGIC);
+	ts->ts_owner = owner;
+	LIST_INSERT_HEAD(&owner->td_contested, ts, ts_link);
+}
+
+#ifdef INVARIANTS
+/*
+ * UMA zone item deallocator.
+ */
+/*
+ * INVARIANTS-only UMA destructor that proves the turnstile is being recycled with no
+ * blocked waiters, no pending threads and nothing left queued behind.
+ */
+static void
+turnstile_dtor(void *mem, int size, void *arg)
+{
+	struct turnstile *ts;
+
+	ts = mem;
+	MPASS(TAILQ_EMPTY(&ts->ts_blocked[TS_EXCLUSIVE_QUEUE]));
+	MPASS(TAILQ_EMPTY(&ts->ts_blocked[TS_SHARED_QUEUE]));
+	MPASS(TAILQ_EMPTY(&ts->ts_pending));
+}
+#endif
+
+/*
+ * UMA zone item initializer.
+ */
+/*
+ * UMA item initializer: zero the object, initialise both blocked queues and the pending
+ * queue, initialise the free list, and create the embedded spin mutex. Always returns 0,
+ * so this zone can never fail an allocation for initialization reasons.
+ */
+static int
+turnstile_init(void *mem, int size, int flags)
+{
+	struct turnstile *ts;
+
+	bzero(mem, size);
+	ts = mem;
+	TAILQ_INIT(&ts->ts_blocked[TS_EXCLUSIVE_QUEUE]);
+	TAILQ_INIT(&ts->ts_blocked[TS_SHARED_QUEUE]);
+	TAILQ_INIT(&ts->ts_pending);
+	LIST_INIT(&ts->ts_free);
+	mtx_init(&ts->ts_lock, "turnstile lock", NULL, MTX_SPIN);
+	return (0);
+}
+
+/*
+ * UMA item finalizer; destroys the embedded spin mutex. Only reached when the zone is
+ * drained, since the zone is created with UMA_ZONE_NOFREE.
+ */
+static void
+turnstile_fini(void *mem, int size)
+{
+	struct turnstile *ts;
+
+	ts = mem;
+	mtx_destroy(&ts->ts_lock);
+}
+
+/*
+ * Get a turnstile for a new thread.
+ */
+/*
+ * Allocate a turnstile for a new thread. Called from thread_init() in
+ * sys/kern/kern_thread.c and once for thread0 by init_turnstile0(). M_WAITOK means this
+ * may sleep, so it must not be called from a critical section or with a spin lock held.
+ */
+struct turnstile *
+turnstile_alloc(void)
+{
+
+	return (uma_zalloc(turnstile_zone, M_WAITOK));
+}
+
+/*
+ * Free a turnstile when a thread is destroyed.
+ */
+/*
+ * Return a thread's turnstile to the zone; called from thread_fini() in
+ * sys/kern/kern_thread.c when the thread is being destroyed.
+ */
+void
+turnstile_free(struct turnstile *ts)
+{
+
+	uma_zfree(turnstile_zone, ts);
+}
+
+/*
+ * Lock the turnstile chain associated with the specified lock.
+ */
+/*
+ * Take the spin mutex of the chain that the lock hashes to. This is the outermost lock
+ * in the turnstile lock order, so callers must already hold the lock's own state and
+ * must not sleep while it is held.
+ */
+void
+turnstile_chain_lock(struct lock_object *lock)
+{
+	struct turnstile_chain *tc;
+
+	tc = TC_LOOKUP(lock);
+	mtx_lock_spin(&tc->tc_lock);
+}
+
+/*
+ * Find or create the turnstile for a lock and return it with both the chain lock and the
+ * turnstile lock held. If the chain already contains a turnstile for this lock it is
+ * reused; otherwise the current thread's own turnstile is attached to the lock, which is
+ * only valid when ts_lockobj is still NULL. The caller then either blocks with
+ * turnstile_wait() or gives up with turnstile_cancel(). Callers include
+ * __mtx_lock_sleep() in sys/kern/kern_mutex.c, __rw_rlock_hard() in
+ * sys/kern/kern_rwlock.c and _rm_wlock() in sys/kern/kern_rmlock.c.
+ */
+struct turnstile *
+turnstile_trywait(struct lock_object *lock)
+{
+	struct turnstile_chain *tc;
+	struct turnstile *ts;
+
+	tc = TC_LOOKUP(lock);
+	mtx_lock_spin(&tc->tc_lock);
+	LIST_FOREACH(ts, &tc->tc_turnstiles, ts_hash)
+		if (ts->ts_lockobj == lock) {
+			mtx_lock_spin(&ts->ts_lock);
+			return (ts);
+		}
+
+	ts = curthread->td_turnstile;
+	MPASS(ts != NULL);
+	mtx_lock_spin(&ts->ts_lock);
+	KASSERT(ts->ts_lockobj == NULL, ("stale ts_lockobj pointer"));
+	ts->ts_lockobj = lock;
+
+	return (ts);
+}
+
+/*
+ * Inspect the turnstile of a lock without blocking on it: returns true and reports the
+ * lock and its owner when the turnstile is still attached to the same lock. Used by
+ * epoch_block_handler_preempt() in sys/kern/subr_epoch.c to decide whether a thread may
+ * block inside an epoch. The re-check of ts_lockobj after taking the locks handles the
+ * race where the turnstile was released and re-attached between the first read and the
+ * lock acquisition.
+ */
+bool
+turnstile_lock(struct turnstile *ts, struct lock_object **lockp,
+    struct thread **tdp)
+{
+	struct turnstile_chain *tc;
+	struct lock_object *lock;
+
+	if ((lock = ts->ts_lockobj) == NULL)
+		return (false);
+	tc = TC_LOOKUP(lock);
+	mtx_lock_spin(&tc->tc_lock);
+	mtx_lock_spin(&ts->ts_lock);
+	if (__predict_false(lock != ts->ts_lockobj)) {
+		mtx_unlock_spin(&tc->tc_lock);
+		mtx_unlock_spin(&ts->ts_lock);
+		return (false);
+	}
+	*lockp = lock;
+	*tdp = ts->ts_owner;
+	return (true);
+}
+
+/*
+ * Release the turnstile and chain locks taken by turnstile_lock(). The ts_lockobj
+ * pointer is cleared only when the turnstile belongs to the current thread, because a
+ * borrowed turnstile must stay attached to the lock for its real owner.
+ */
+void
+turnstile_unlock(struct turnstile *ts, struct lock_object *lock)
+{
+	struct turnstile_chain *tc;
+
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+	mtx_unlock_spin(&ts->ts_lock);
+	if (ts == curthread->td_turnstile)
+		ts->ts_lockobj = NULL;
+	tc = TC_LOOKUP(lock);
+	mtx_unlock_spin(&tc->tc_lock);
+}
+
+/*
+ * Assert that a turnstile is not currently attached to any lock, i.e. that it is a free
+ * per-thread turnstile that can be lent to another lock.
+ */
+void
+turnstile_assert(struct turnstile *ts)
+{
+	MPASS(ts->ts_lockobj == NULL);
+}
+
+/*
+ * Give up a turnstile obtained by turnstile_trywait() without blocking. The turnstile
+ * lock is dropped first and the lock pointer is then read while the chain lock is still
+ * held, which is safe because only a chain-lock holder can change ts_lockobj. The
+ * pointer is cleared only for the current thread's own turnstile.
+ */
+void
+turnstile_cancel(struct turnstile *ts)
+{
+	struct turnstile_chain *tc;
+	struct lock_object *lock;
+
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+
+	mtx_unlock_spin(&ts->ts_lock);
+	lock = ts->ts_lockobj;
+	if (ts == curthread->td_turnstile)
+		ts->ts_lockobj = NULL;
+	tc = TC_LOOKUP(lock);
+	mtx_unlock_spin(&tc->tc_lock);
+}
+
+/*
+ * Look up the turnstile for a lock in the hash table locking the associated
+ * turnstile chain along the way.  If no turnstile is found in the hash
+ * table, NULL is returned.
+ */
+/*
+ * Find the turnstile for a lock with the chain lock already held; returns the turnstile
+ * with its own lock taken, or NULL when the lock has no waiters. The unlock paths use
+ * this to find and then broadcast to waiters.
+ */
+struct turnstile *
+turnstile_lookup(struct lock_object *lock)
+{
+	struct turnstile_chain *tc;
+	struct turnstile *ts;
+
+	tc = TC_LOOKUP(lock);
+	mtx_assert(&tc->tc_lock, MA_OWNED);
+	LIST_FOREACH(ts, &tc->tc_turnstiles, ts_hash)
+		if (ts->ts_lockobj == lock) {
+			mtx_lock_spin(&ts->ts_lock);
+			return (ts);
+		}
+	return (NULL);
+}
+
+/*
+ * Unlock the turnstile chain associated with a given lock.
+ */
+/* Release the chain lock taken by turnstile_chain_lock() or turnstile_trywait(). */
+void
+turnstile_chain_unlock(struct lock_object *lock)
+{
+	struct turnstile_chain *tc;
+
+	tc = TC_LOOKUP(lock);
+	mtx_unlock_spin(&tc->tc_lock);
+}
+
+/*
+ * Return a pointer to the thread waiting on this turnstile with the
+ * most important priority or NULL if the turnstile has no waiters.
+ */
+/*
+ * Return the most important waiter across both queues of a turnstile. Priorities compare
+ * numerically, so a smaller value wins; the shared queue head is preferred when it is at
+ * least as important as the exclusive one.
+ */
+static struct thread *
+turnstile_first_waiter(struct turnstile *ts)
+{
+	struct thread *std, *xtd;
+
+	std = TAILQ_FIRST(&ts->ts_blocked[TS_SHARED_QUEUE]);
+	xtd = TAILQ_FIRST(&ts->ts_blocked[TS_EXCLUSIVE_QUEUE]);
+	if (xtd == NULL || (std != NULL && std->td_priority < xtd->td_priority))
+		return (std);
+	return (xtd);
+}
+
+/*
+ * Take ownership of a turnstile and adjust the priority of the new
+ * owner appropriately.
+ */
+/*
+ * Take ownership of a turnstile that the current thread is about to acquire, and lend
+ * the highest waiter's priority to it. Called by __rw_try_upgrade_int() in
+ * sys/kern/kern_rwlock.c when a reader upgrades and finds waiters. The turnstile is
+ * linked onto the new owner's td_contested list under td_contested_lock, and both the
+ * turnstile lock and the chain lock are dropped before returning.
+ */
+void
+turnstile_claim(struct turnstile *ts)
+{
+	struct thread *td, *owner;
+	struct turnstile_chain *tc;
+
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+	MPASS(ts != curthread->td_turnstile);
+
+	owner = curthread;
+	mtx_lock_spin(&td_contested_lock);
+	turnstile_setowner(ts, owner);
+	mtx_unlock_spin(&td_contested_lock);
+
+	td = turnstile_first_waiter(ts);
+	MPASS(td != NULL);
+	MPASS(td->td_proc->p_magic == P_MAGIC);
+	THREAD_LOCKPTR_BLOCKED_ASSERT(td, &ts->ts_lock);
+
+	/*
+	 * Update the priority of the new owner if needed.
+	 */
+	thread_lock(owner);
+	if (td->td_priority < owner->td_priority)
+		sched_lend_prio(owner, td->td_priority);
+	thread_unlock(owner);
+	tc = TC_LOOKUP(ts->ts_lockobj);
+	mtx_unlock_spin(&ts->ts_lock);
+	mtx_unlock_spin(&tc->tc_lock);
+}
+
+/*
+ * Block the current thread on the turnstile assicated with 'lock'.  This
+ * function will context switch and not return until this thread has been
+ * woken back up.  This function must be called with the appropriate
+ * turnstile chain locked and will return with it unlocked.
+ */
+/*
+ * Block the current thread on a lock. Entered with the chain lock and the turnstile lock
+ * held; the chain lock is dropped explicitly before priority propagation and the
+ * turnstile lock is dropped by turnstile_unpend() on the waking path, so the function
+ * returns holding neither. Two cases are handled: the first waiter lends its own
+ * turnstile to the lock, queues itself and records the owner; a later waiter queues in
+ * priority order on the existing turnstile and hands its own turnstile to that
+ * turnstile's free list for reuse.
+ */
+void
+turnstile_wait(struct turnstile *ts, struct thread *owner, int queue)
+{
+	struct turnstile_chain *tc;
+	struct thread *td, *td1;
+	struct lock_object *lock;
+
+	td = curthread;
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+	if (owner)
+		MPASS(owner->td_proc->p_magic == P_MAGIC);
+	MPASS(queue == TS_SHARED_QUEUE || queue == TS_EXCLUSIVE_QUEUE);
+
+	/*
+	 * If the lock does not already have a turnstile, use this thread's
+	 * turnstile.  Otherwise insert the current thread into the
+	 * turnstile already in use by this lock.
+	 */
+	tc = TC_LOOKUP(ts->ts_lockobj);
+	mtx_assert(&tc->tc_lock, MA_OWNED);
+	/*
+	 * First waiter case: the thread's own turnstile becomes the lock's turnstile and is
+	 * inserted at the head of the chain. The assertions confirm the turnstile is
+	 * otherwise pristine, since a freshly attached turnstile must have no waiters, no
+	 * pending threads and an empty free list.
+	 */
+	if (ts == td->td_turnstile) {
+#ifdef TURNSTILE_PROFILING
+		tc->tc_depth++;
+		if (tc->tc_depth > tc->tc_max_depth) {
+			tc->tc_max_depth = tc->tc_depth;
+			if (tc->tc_max_depth > turnstile_max_depth)
+				turnstile_max_depth = tc->tc_max_depth;
+		}
+#endif
+		LIST_INSERT_HEAD(&tc->tc_turnstiles, ts, ts_hash);
+		KASSERT(TAILQ_EMPTY(&ts->ts_pending),
+		    ("thread's turnstile has pending threads"));
+		KASSERT(TAILQ_EMPTY(&ts->ts_blocked[TS_EXCLUSIVE_QUEUE]),
+		    ("thread's turnstile has exclusive waiters"));
+		KASSERT(TAILQ_EMPTY(&ts->ts_blocked[TS_SHARED_QUEUE]),
+		    ("thread's turnstile has shared waiters"));
+		KASSERT(LIST_EMPTY(&ts->ts_free),
+		    ("thread's turnstile has a non-empty free list"));
+		MPASS(ts->ts_lockobj != NULL);
+		mtx_lock_spin(&td_contested_lock);
+		TAILQ_INSERT_TAIL(&ts->ts_blocked[queue], td, td_lockq);
+		turnstile_setowner(ts, owner);
+		mtx_unlock_spin(&td_contested_lock);
+	} else {
+		/*
+		 * Later waiter: insert in priority order ahead of the first thread with a
+		 * strictly worse priority, so threads of equal priority keep FIFO order.
+		 */
+		TAILQ_FOREACH(td1, &ts->ts_blocked[queue], td_lockq)
+			if (td1->td_priority > td->td_priority)
+				break;
+		mtx_lock_spin(&td_contested_lock);
+		if (td1 != NULL)
+			TAILQ_INSERT_BEFORE(td1, td, td_lockq);
+		else
+			TAILQ_INSERT_TAIL(&ts->ts_blocked[queue], td, td_lockq);
+		MPASS(owner == ts->ts_owner);
+		mtx_unlock_spin(&td_contested_lock);
+		MPASS(td->td_turnstile != NULL);
+		/*
+		 * The thread's own turnstile is surplus now; put it on the lock's free list so
+		 * the next waiter can use it instead of allocating a new one.
+		 */
+		LIST_INSERT_HEAD(&ts->ts_free, td->td_turnstile, ts_hash);
+	}
+	/*
+	 * Adopt the turnstile's spin mutex as the thread lock and forget the thread's own
+	 * turnstile pointer. This is what makes the blocked thread's identity visible to
+	 * propagate_priority() and to the DDB lockchain commands.
+	 */
+	thread_lock(td);
+	thread_lock_set(td, &ts->ts_lock);
+	td->td_turnstile = NULL;
+
+	/* Save who we are blocked on and switch. */
+	/*
+	 * Record the block for debugging and statistics: which lock, which queue, when the
+	 * block started, and the TDS_LOCK state that TD_ON_LOCK() tests.
+	 */
+	lock = ts->ts_lockobj;
+	td->td_tsqueue = queue;
+	td->td_blocked = ts;
+	td->td_lockname = lock->lo_name;
+	td->td_blktick = ticks;
+	TD_SET_LOCK(td);
+	/*
+	 * Drop the chain lock before propagating priority. The chain is not needed once the
+	 * thread is queued, and releasing it here keeps the propagation to turnstile locks
+	 * only.
+	 */
+	mtx_unlock_spin(&tc->tc_lock);
+	propagate_priority(td);
+
+	if (LOCK_LOG_TEST(lock, 0))
+		CTR4(KTR_LOCK, "%s: td %d blocked on [%p] %s", __func__,
+		    td->td_tid, lock, lock->lo_name);
+
+	SDT_PROBE0(sched, , , sleep);
+
+	THREAD_LOCKPTR_ASSERT(td, &ts->ts_lock);
+	/*
+	 * mi_switch() with SWT_TURNSTILE. The thread resumes here after turnstile_unpend()
+	 * has moved it to the pending list and given it a turnstile back.
+	 */
+	mi_switch(SW_VOL | SWT_TURNSTILE);
+
+	if (LOCK_LOG_TEST(lock, 0))
+		CTR4(KTR_LOCK, "%s: td %d free from blocked on [%p] %s",
+		    __func__, td->td_tid, lock, lock->lo_name);
+}
+
+/*
+ * Pick the highest priority thread on this turnstile and put it on the
+ * pending list.  This must be called with the turnstile chain locked.
+ */
+/*
+ * Choose the single most important waiter on one queue of a turnstile and move it to the
+ * pending list. Returns true when the turnstile became empty, meaning it is removed from
+ * the chain and handed to the woken thread; false means another turnstile was taken from
+ * the free list and the original stays attached to the lock. Called with the turnstile
+ * lock held and with the chain lock held by the caller.
+ */
+int
+turnstile_signal(struct turnstile *ts, int queue)
+{
+	struct turnstile_chain *tc __unused;
+	struct thread *td;
+	int empty;
+
+	MPASS(ts != NULL);
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+	MPASS(curthread->td_proc->p_magic == P_MAGIC);
+	MPASS(ts->ts_owner == curthread || ts->ts_owner == NULL);
+	MPASS(queue == TS_SHARED_QUEUE || queue == TS_EXCLUSIVE_QUEUE);
+
+	/*
+	 * Pick the highest priority thread blocked on this lock and
+	 * move it to the pending list.
+	 */
+	td = TAILQ_FIRST(&ts->ts_blocked[queue]);
+	MPASS(td->td_proc->p_magic == P_MAGIC);
+	mtx_lock_spin(&td_contested_lock);
+	TAILQ_REMOVE(&ts->ts_blocked[queue], td, td_lockq);
+	mtx_unlock_spin(&td_contested_lock);
+	TAILQ_INSERT_TAIL(&ts->ts_pending, td, td_lockq);
+
+	/*
+	 * If the turnstile is now empty, remove it from its chain and
+	 * give it to the about-to-be-woken thread.  Otherwise take a
+	 * turnstile from the free list and give it to the thread.
+	 */
+	/*
+	 * The turnstile is empty only when both the exclusive and shared queues have no
+	 * waiters left. In that case the turnstile itself is the one handed to the woken
+	 * thread and the chain depth accounting is undone; otherwise the local ts is
+	 * reassigned to a turnstile from the free list.
+	 */
+	empty = TAILQ_EMPTY(&ts->ts_blocked[TS_EXCLUSIVE_QUEUE]) &&
+	    TAILQ_EMPTY(&ts->ts_blocked[TS_SHARED_QUEUE]);
+	if (empty) {
+		tc = TC_LOOKUP(ts->ts_lockobj);
+		mtx_assert(&tc->tc_lock, MA_OWNED);
+		MPASS(LIST_EMPTY(&ts->ts_free));
+#ifdef TURNSTILE_PROFILING
+		tc->tc_depth--;
+#endif
+	} else
+		ts = LIST_FIRST(&ts->ts_free);
+	MPASS(ts != NULL);
+	LIST_REMOVE(ts, ts_hash);
+	td->td_turnstile = ts;
+
+	return (empty);
+}
+
+/*
+ * Put all blocked threads on the pending list.  This must be called with
+ * the turnstile chain locked.
+ */
+/*
+ * Move every waiter on one queue to the pending list and hand each of them a turnstile.
+ * The last thread in the list receives the turnstile itself, which is why the chain
+ * depth is decremented only in that branch. Used by wakeup paths that release a lock for
+ * all waiters at once.
+ */
+void
+turnstile_broadcast(struct turnstile *ts, int queue)
+{
+	struct turnstile_chain *tc __unused;
+	struct turnstile *ts1;
+	struct thread *td;
+
+	MPASS(ts != NULL);
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+	MPASS(curthread->td_proc->p_magic == P_MAGIC);
+	MPASS(ts->ts_owner == curthread || ts->ts_owner == NULL);
+	/*
+	 * We must have the chain locked so that we can remove the empty
+	 * turnstile from the hash queue.
+	 */
+	tc = TC_LOOKUP(ts->ts_lockobj);
+	mtx_assert(&tc->tc_lock, MA_OWNED);
+	MPASS(queue == TS_SHARED_QUEUE || queue == TS_EXCLUSIVE_QUEUE);
+
+	/*
+	 * Transfer the blocked list to the pending list.
+	 */
+	mtx_lock_spin(&td_contested_lock);
+	TAILQ_CONCAT(&ts->ts_pending, &ts->ts_blocked[queue], td_lockq);
+	mtx_unlock_spin(&td_contested_lock);
+
+	/*
+	 * Give a turnstile to each thread.  The last thread gets
+	 * this turnstile if the turnstile is empty.
+	 */
+	TAILQ_FOREACH(td, &ts->ts_pending, td_lockq) {
+		if (LIST_EMPTY(&ts->ts_free)) {
+			MPASS(TAILQ_NEXT(td, td_lockq) == NULL);
+			ts1 = ts;
+#ifdef TURNSTILE_PROFILING
+			tc->tc_depth--;
+#endif
+		} else
+			ts1 = LIST_FIRST(&ts->ts_free);
+		MPASS(ts1 != NULL);
+		LIST_REMOVE(ts1, ts_hash);
+		td->td_turnstile = ts1;
+	}
+}
+
+/*
+ * Compute the priority that should be lent to the current thread after it stops
+ * blocking: the best, numerically smallest, priority among the waiters on every
+ * contested lock the thread still owns. Returns PRI_MAX when the thread owns no
+ * contested locks, which sched_unlend_prio() interprets as restore the base priority.
+ */
+static u_char
+turnstile_calc_unlend_prio_locked(struct thread *td)
+{
+	struct turnstile *nts;
+	u_char cp, pri;
+
+	THREAD_LOCK_ASSERT(td, MA_OWNED);
+	mtx_assert(&td_contested_lock, MA_OWNED);
+
+	pri = PRI_MAX;
+	LIST_FOREACH(nts, &td->td_contested, ts_link) {
+		cp = turnstile_first_waiter(nts)->td_priority;
+		if (cp < pri)
+			pri = cp;
+	}
+	return (pri);
+}
+
+/*
+ * Wakeup all threads on the pending list and adjust the priority of the
+ * current thread appropriately.  This must be called with the turnstile
+ * chain locked.
+ */
+/*
+ * Complete the wakeup of the threads that turnstile_signal() or turnstile_broadcast()
+ * placed on the pending list, and drop the priority this thread had borrowed. Called
+ * with the turnstile lock and the chain lock held; the turnstile lock is released here
+ * and the chain lock is left to the caller. The pending list is first moved onto the
+ * stack so the thread locks can be taken without holding the turnstile lock across the
+ * whole walk.
+ */
+void
+turnstile_unpend(struct turnstile *ts)
+{
+	TAILQ_HEAD( ,thread) pending_threads;
+	struct thread *td;
+	u_char pri;
+
+	MPASS(ts != NULL);
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+	MPASS(ts->ts_owner == curthread || ts->ts_owner == NULL);
+	MPASS(!TAILQ_EMPTY(&ts->ts_pending));
+
+	/*
+	 * Move the list of pending threads out of the turnstile and
+	 * into a local variable.
+	 */
+	TAILQ_INIT(&pending_threads);
+	TAILQ_CONCAT(&pending_threads, &ts->ts_pending, td_lockq);
+/*
+ * INVARIANTS-only cleanup: once no waiters remain the turnstile is detached from the
+ * lock, so a later turnstile_assert() can prove it is free.
+ */
+#ifdef INVARIANTS
+	if (TAILQ_EMPTY(&ts->ts_blocked[TS_EXCLUSIVE_QUEUE]) &&
+	    TAILQ_EMPTY(&ts->ts_blocked[TS_SHARED_QUEUE]))
+		ts->ts_lockobj = NULL;
+#endif
+	/*
+	 * Adjust the priority of curthread based on other contested
+	 * locks it owns.  Don't lower the priority below the base
+	 * priority however.
+	 */
+	td = curthread;
+	thread_lock(td);
+	mtx_lock_spin(&td_contested_lock);
+	/*
+	 * Remove the turnstile from this thread's list of contested locks
+	 * since this thread doesn't own it anymore.  New threads will
+	 * not be blocking on the turnstile until it is claimed by a new
+	 * owner.  There might not be a current owner if this is a shared
+	 * lock.
+	 */
+	/*
+	 * Clear the owner and unlink the turnstile from td_contested before recomputing the
+	 * priority, because the priority to lend is derived from the thread's remaining
+	 * contested locks.
+	 */
+	if (ts->ts_owner != NULL) {
+		ts->ts_owner = NULL;
+		LIST_REMOVE(ts, ts_link);
+	}
+	pri = turnstile_calc_unlend_prio_locked(td);
+	mtx_unlock_spin(&td_contested_lock);
+	sched_unlend_prio(td, pri);
+	thread_unlock(td);
+	/*
+	 * Wake up all the pending threads.  If a thread is not blocked
+	 * on a lock, then it is currently executing on another CPU in
+	 * turnstile_wait() or sitting on a run queue waiting to resume
+	 * in turnstile_wait().  Set a flag to force it to try to acquire
+	 * the lock again instead of blocking.
+	 */
+	/*
+	 * Wake each pending thread. thread_lock_block_wait() waits for the thread lock to be
+	 * stable; that lock is the turnstile lock we still hold, so no extra locking is
+	 * needed to modify the thread. TD_CLR_LOCK() plus sched_add() with SRQ_HOLD puts the
+	 * thread back on a run queue while keeping the thread lock held for the scheduler.
+	 */
+	while (!TAILQ_EMPTY(&pending_threads)) {
+		td = TAILQ_FIRST(&pending_threads);
+		TAILQ_REMOVE(&pending_threads, td, td_lockq);
+		SDT_PROBE2(sched, , , wakeup, td, td->td_proc);
+		thread_lock_block_wait(td);
+		THREAD_LOCKPTR_ASSERT(td, &ts->ts_lock);
+		MPASS(td->td_proc->p_magic == P_MAGIC);
+		MPASS(TD_ON_LOCK(td));
+		TD_CLR_LOCK(td);
+		MPASS(TD_CAN_RUN(td));
+		td->td_blocked = NULL;
+		td->td_lockname = NULL;
+		td->td_blktick = 0;
+#ifdef INVARIANTS
+		td->td_tsqueue = 0xff;
+#endif
+		sched_add(td, SRQ_HOLD | SRQ_BORING);
+	}
+	/*
+	 * Release the turnstile lock. The chain lock stays held by the caller, which is what
+	 * allows it to remove the turnstile from the chain or reuse it for the next waiter.
+	 */
+	mtx_unlock_spin(&ts->ts_lock);
+}
+
+/*
+ * Give up ownership of a turnstile.  This must be called with the
+ * turnstile chain locked.
+ */
+/*
+ * Give up ownership of a turnstile while waiters remain, without waking anyone. The
+ * turnstile is unlinked from the owner's td_contested list and the owner's lent priority
+ * is recomputed from its remaining contested locks. The caller must hold both the chain
+ * lock and the turnstile lock and must still have waiters queued, as asserted.
+ */
+void
+turnstile_disown(struct turnstile *ts)
+{
+	struct thread *td;
+	u_char pri;
+
+	MPASS(ts != NULL);
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+	MPASS(ts->ts_owner == curthread);
+	MPASS(TAILQ_EMPTY(&ts->ts_pending));
+	MPASS(!TAILQ_EMPTY(&ts->ts_blocked[TS_EXCLUSIVE_QUEUE]) ||
+	    !TAILQ_EMPTY(&ts->ts_blocked[TS_SHARED_QUEUE]));
+
+	/*
+	 * Remove the turnstile from this thread's list of contested locks
+	 * since this thread doesn't own it anymore.  New threads will
+	 * not be blocking on the turnstile until it is claimed by a new
+	 * owner.
+	 */
+	mtx_lock_spin(&td_contested_lock);
+	ts->ts_owner = NULL;
+	LIST_REMOVE(ts, ts_link);
+	mtx_unlock_spin(&td_contested_lock);
+
+	/*
+	 * Adjust the priority of curthread based on other contested
+	 * locks it owns.  Don't lower the priority below the base
+	 * priority however.
+	 */
+	td = curthread;
+	thread_lock(td);
+	mtx_unlock_spin(&ts->ts_lock);
+	mtx_lock_spin(&td_contested_lock);
+	pri = turnstile_calc_unlend_prio_locked(td);
+	mtx_unlock_spin(&td_contested_lock);
+	sched_unlend_prio(td, pri);
+	thread_unlock(td);
+}
+
+/*
+ * Return the first thread in a turnstile.
+ */
+/*
+ * Return the first thread on one of a turnstile's blocked queues, or NULL when that
+ * queue is empty. The assertions are compiled in only on INVARIANTS kernels.
+ */
+struct thread *
+turnstile_head(struct turnstile *ts, int queue)
+{
+#ifdef INVARIANTS
+
+	MPASS(ts != NULL);
+	MPASS(queue == TS_SHARED_QUEUE || queue == TS_EXCLUSIVE_QUEUE);
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+#endif
+	return (TAILQ_FIRST(&ts->ts_blocked[queue]));
+}
+
+/*
+ * Returns true if a sub-queue of a turnstile is empty.
+ */
+/*
+ * Report whether one of a turnstile's blocked queues is empty, letting lock
+ * implementations decide whether there is anything left to wake.
+ */
+int
+turnstile_empty(struct turnstile *ts, int queue)
+{
+#ifdef INVARIANTS
+
+	MPASS(ts != NULL);
+	MPASS(queue == TS_SHARED_QUEUE || queue == TS_EXCLUSIVE_QUEUE);
+	mtx_assert(&ts->ts_lock, MA_OWNED);
+#endif
+	return (TAILQ_EMPTY(&ts->ts_blocked[queue]));
+}
+
+#ifdef DDB
+/* DDB helper that prints one thread with its address, tid, pid and name. */
+static void
+print_thread(struct thread *td, const char *prefix)
+{
+
+	db_printf("%s%p (tid %d, pid %d, \"%s\")\n", prefix, td, td->td_tid,
+	    td->td_proc->p_pid, td->td_name);
+}
+
+/*
+ * DDB helper that prints a threadqueue with an indentation prefix, reporting an empty
+ * queue rather than printing nothing.
+ */
+static void
+print_queue(struct threadqueue *queue, const char *header, const char *prefix)
+{
+	struct thread *td;
+
+	db_printf("%s:\n", header);
+	if (TAILQ_EMPTY(queue)) {
+		db_printf("%sempty\n", prefix);
+		return;
+	}
+	TAILQ_FOREACH(td, queue, td_lockq) {
+		print_thread(td, prefix);
+	}
+}
+
+/*
+ * show turnstile addr: accepts either the address of a lock or the address of a
+ * turnstile and dumps the lock, its owner, the shared and exclusive waiter queues and
+ * the pending threads. The two lookups cover both forms of the argument, and the failure
+ * path reports that no turnstile matched.
+ */
+DB_SHOW_COMMAND(turnstile, db_show_turnstile)
+{
+	struct turnstile_chain *tc;
+	struct turnstile *ts;
+	struct lock_object *lock;
+	int i;
+
+	if (!have_addr)
+		return;
+
+	/*
+	 * First, see if there is an active turnstile for the lock indicated
+	 * by the address.
+	 */
+	lock = (struct lock_object *)addr;
+	tc = TC_LOOKUP(lock);
+	LIST_FOREACH(ts, &tc->tc_turnstiles, ts_hash)
+		if (ts->ts_lockobj == lock)
+			goto found;
+
+	/*
+	 * Second, see if there is an active turnstile at the address
+	 * indicated.
+	 */
+	for (i = 0; i < TC_TABLESIZE; i++)
+		LIST_FOREACH(ts, &turnstile_chains[i].tc_turnstiles, ts_hash) {
+			if (ts == (struct turnstile *)addr)
+				goto found;
+		}
+
+	db_printf("Unable to locate a turnstile via %p\n", (void *)addr);
+	return;
+found:
+	lock = ts->ts_lockobj;
+	db_printf("Lock: %p - (%s) %s\n", lock, LOCK_CLASS(lock)->lc_name,
+	    lock->lo_name);
+	if (ts->ts_owner)
+		print_thread(ts->ts_owner, "Lock Owner: ");
+	else
+		db_printf("Lock Owner: none\n");
+	print_queue(&ts->ts_blocked[TS_SHARED_QUEUE], "Shared Waiters", "\t");
+	print_queue(&ts->ts_blocked[TS_EXCLUSIVE_QUEUE], "Exclusive Waiters",
+	    "\t");
+	print_queue(&ts->ts_pending, "Pending Threads", "\t");
+
+}
+
+/*
+ * Show all the threads a particular thread is waiting on based on
+ * non-spin locks.
+ */
+/*
+ * Walk and print the chain of locks a thread is waiting on, following turnstile owners
+ * for threads blocked on a lock and lockmgr_chain()/sx_chain() for threads sleeping on a
+ * sleepable lock. It terminates on any thread state that cannot lead to further waiting,
+ * and stops early when the DDB pager is quit.
+ */
+static void
+print_lockchain(struct thread *td, const char *prefix)
+{
+	struct lock_object *lock;
+	struct lock_class *class;
+	struct turnstile *ts;
+	struct thread *owner;
+
+	/*
+	 * Follow the chain.  We keep walking as long as the thread is
+	 * blocked on a lock that has an owner.
+	 */
+	while (!db_pager_quit) {
+		if (td == (void *)LK_KERNPROC) {
+			db_printf("%sdisowned (LK_KERNPROC)\n", prefix);
+			return;
+		}
+		db_printf("%sthread %d (pid %d, %s) is ", prefix, td->td_tid,
+		    td->td_proc->p_pid, td->td_name);
+		switch (TD_GET_STATE(td)) {
+		case TDS_INACTIVE:
+			db_printf("inactive\n");
+			return;
+		case TDS_CAN_RUN:
+			db_printf("runnable\n");
+			return;
+		case TDS_RUNQ:
+			db_printf("on a run queue\n");
+			return;
+		case TDS_RUNNING:
+			db_printf("running on CPU %d\n", td->td_oncpu);
+			return;
+		case TDS_INHIBITED:
+			if (TD_ON_LOCK(td)) {
+				ts = td->td_blocked;
+				lock = ts->ts_lockobj;
+				class = LOCK_CLASS(lock);
+				db_printf("blocked on lock %p (%s) \"%s\"\n",
+				    lock, class->lc_name, lock->lo_name);
+				if (ts->ts_owner == NULL)
+					return;
+				td = ts->ts_owner;
+				break;
+			} else if (TD_ON_SLEEPQ(td)) {
+				if (!lockmgr_chain(td, &owner) &&
+				    !sx_chain(td, &owner)) {
+					db_printf("sleeping on %p \"%s\"\n",
+					    td->td_wchan, td->td_wmesg);
+					return;
+				}
+				if (owner == NULL)
+					return;
+				td = owner;
+				break;
+			}
+			db_printf("inhibited: %s\n", KTDSTATE(td));
+			return;
+		default:
+			db_printf("??? (%#x)\n", TD_GET_STATE(td));
+			return;
+		}
+	}
+}
+
+/*
+ * show lockchain [thread]: start the chain walk at the given thread or, when no address
+ * is supplied, at the thread currently selected in the debugger. Also installed under
+ * the sleepchain alias.
+ */
+DB_SHOW_COMMAND(lockchain, db_show_lockchain)
+{
+	struct thread *td;
+
+	/* Figure out which thread to start with. */
+	if (have_addr)
+		td = db_lookup_thread(addr, true);
+	else
+		td = kdb_thread;
+
+	print_lockchain(td, "");
+}
+DB_SHOW_ALIAS(sleepchain, db_show_lockchain);
+
+/*
+ * show allchains: enumerate every thread in the system and print the lock chains of
+ * those that are blocked on a lock or are inhibited on a sleep queue, stopping if the
+ * DDB pager is quit.
+ */
+DB_SHOW_ALL_COMMAND(chains, db_show_allchains)
+{
+	struct thread *td;
+	struct proc *p;
+	int i;
+
+	/*
+	 * DDB 'show chains' command, registered by DB_SHOW_ALL_COMMAND() and aliased as
+	 * 'allchains' with DB_CMD_MEMSAFE so it can run while other CPUs are stopped. It
+	 * walks every process and thread with FOREACH_PROC_IN_SYSTEM() and
+	 * FOREACH_THREAD_IN_PROC(), and for each thread that is blocked on a lock while
+	 * owning no contested locks of its own, or that is inhibited and sleeping on a sleep
+	 * queue, prints the full wait chain via print_lockchain(). db_pager_quit is tested
+	 * per thread so the operator can abort a long walk. Thread state is inspected
+	 * without holding the thread lock, so the output is a snapshot that may already be
+	 * stale by the time it is printed.
+	 */
+	i = 1;
+	FOREACH_PROC_IN_SYSTEM(p) {
+		FOREACH_THREAD_IN_PROC(p, td) {
+			if ((TD_ON_LOCK(td) && LIST_EMPTY(&td->td_contested))
+			    || (TD_IS_INHIBITED(td) && TD_ON_SLEEPQ(td))) {
+				db_printf("chain %d:\n", i++);
+				print_lockchain(td, " ");
+			}
+			if (db_pager_quit)
+				return;
+		}
+	}
+}
+DB_SHOW_ALIAS_FLAGS(allchains, db_show_allchains, DB_CMD_MEMSAFE);
+
+static void	print_waiters(struct turnstile *ts, int indent);
+
+/*
+ * Recursive DDB printer for the lock tree: print_waiter() prints one thread followed by
+ * every contested lock that thread owns.
+ */
+static void
+print_waiter(struct thread *td, int indent)
+{
+	struct turnstile *ts;
+	int i;
+
+	if (db_pager_quit)
+		return;
+	for (i = 0; i < indent; i++)
+		db_printf(" ");
+	print_thread(td, "thread ");
+	LIST_FOREACH(ts, &td->td_contested, ts_link)
+		print_waiters(ts, indent + 1);
+}
+
+/*
+ * Recursive DDB printer for the lock tree: print_waiters() prints a lock and then each
+ * of its exclusive, shared and pending waiters. The indent parameter produces the tree
+ * layout, and both printers stop when the DDB pager is quit.
+ */
+static void
+print_waiters(struct turnstile *ts, int indent)
+{
+	struct lock_object *lock;
+	struct lock_class *class;
+	struct thread *td;
+	int i;
+
+	if (db_pager_quit)
+		return;
+	lock = ts->ts_lockobj;
+	class = LOCK_CLASS(lock);
+	for (i = 0; i < indent; i++)
+		db_printf(" ");
+	db_printf("lock %p (%s) \"%s\"\n", lock, class->lc_name, lock->lo_name);
+	TAILQ_FOREACH(td, &ts->ts_blocked[TS_EXCLUSIVE_QUEUE], td_lockq)
+		print_waiter(td, indent + 1);
+	TAILQ_FOREACH(td, &ts->ts_blocked[TS_SHARED_QUEUE], td_lockq)
+		print_waiter(td, indent + 1);
+	TAILQ_FOREACH(td, &ts->ts_pending, td_lockq)
+		print_waiter(td, indent + 1);
+}
+
+/*
+ * show locktree addr: print the lock itself when it has no turnstile, otherwise print
+ * the full wait tree rooted at its turnstile.
+ */
+DB_SHOW_COMMAND(locktree, db_show_locktree)
+{
+	struct lock_object *lock;
+	struct lock_class *class;
+	struct turnstile_chain *tc;
+	struct turnstile *ts;
+
+	if (!have_addr)
+		return;
+	lock = (struct lock_object *)addr;
+	tc = TC_LOOKUP(lock);
+	LIST_FOREACH(ts, &tc->tc_turnstiles, ts_hash)
+		if (ts->ts_lockobj == lock)
+			break;
+	if (ts == NULL) {
+		class = LOCK_CLASS(lock);
+		db_printf("lock %p (%s) \"%s\"\n", lock, class->lc_name,
+		    lock->lo_name);
+	} else
+		print_waiters(ts, 0);
+}
+#endif

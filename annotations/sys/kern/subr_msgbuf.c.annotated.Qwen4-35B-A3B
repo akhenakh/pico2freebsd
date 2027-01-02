@@ -1,0 +1,670 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2003 Ian Dowse.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Implementation of struct msgbuf, a fixed-size circular byte buffer with monotonically
+ * increasing read and write sequence numbers. Two instances exist in the kernel:
+ * msgbufp, the system message buffer filled by log()/printf() in sys/kern/subr_prf.c and
+ * drained by /dev/log in sys/kern/subr_log.c, and consmsgbuf, the console tty buffer
+ * created by constty_set() in sys/kern/kern_cons.c. Every entry point below serialises
+ * on the per-buffer spin mutex mbp->msg_lock, so the routines are safe to call from
+ * interrupt context and from any CPU, and the two buffers do not contend with each
+ * other. Note that /dev/log layers a second, global msgbuf_lock (defined in
+ * sys/kern/subr_log.c) on top of these per-buffer locks in its read, poll and ioctl
+ * paths.
+ */
+/*
+ * Generic message buffer support routines.
+ */
+
+/*
+ * Basic kernel parameters; supplies NBBY (bits per byte) used by the MAXPRIBUF
+ * computation below.
+ */
+#include <sys/param.h>
+/*
+ * Kernel prototypes plus the bzero()/bcopy() macros used to zero and copy buffer
+ * contents, and printf()/snprintf() for the bootverbose diagnostics in msgbuf_reinit()
+ * and the timestamp formatting in msgbuf_addstr().
+ */
+#include <sys/systm.h>
+/*
+ * Lock class definitions and the spinlock_enter()/spinlock_exit() hooks that
+ * mtx_lock_spin() expands into for the per-buffer msg_lock.
+ */
+#include <sys/lock.h>
+/*
+ * Kernel globals, notably bootverbose, which gates the checksum-mismatch reporting in
+ * msgbuf_reinit().
+ */
+#include <sys/kernel.h>
+/*
+ * struct mtx, mtx_init() and the MTX_SPIN option used to make msg_lock a spin mutex that
+ * can be taken in interrupt context.
+ */
+#include <sys/mutex.h>
+/*
+ * The struct msgbuf definition, MSG_MAGIC, the MSGBUF_NEEDNL and MSGBUF_WRAP flags, the
+ * MSGBUF_SEQNORM/MSGBUF_SEQ_TO_POS/MSGBUF_SEQADD/MSGBUF_SEQSUB sequence-number macros,
+ * and the prototypes for every function defined here.
+ */
+#include <sys/msgbuf.h>
+/* SYSCTL_INT, OID_AUTO and CTLFLAG_RWTUN used to export kern.msgbuf_show_timestamp. */
+#include <sys/sysctl.h>
+
+/*
+ * Maximum number conversion buffer length: uintmax_t in base 2, plus <>
+ * around the priority, and a terminating NUL.
+ */
+/*
+ * Size of the stack buffer that holds the priority prefix formatted by msgbuf_addstr().
+ * One byte is reserved per bit of intmax_t, which is far more than the roughly twenty
+ * decimal digits a 64-bit value needs, plus two bytes for the enclosing angle brackets
+ * and one for the terminating NUL.
+ */
+#define	MAXPRIBUF	(sizeof(intmax_t) * NBBY + 3)
+
+/* Read/write sequence numbers are modulo a multiple of the buffer size. */
+/*
+ * Sequence numbers are reduced modulo sixteen times the buffer size rather than modulo
+ * the buffer size itself. The wider modulus lets a reader distinguish a full buffer from
+ * an empty one and lets MSGBUF_SEQSUB() report a difference larger than msg_size, which
+ * is exactly the condition the readers test for and clamp: the writer has lapped the
+ * reader and the oldest unread bytes are already gone.
+ */
+#define SEQMOD(size) ((size) * 16)
+
+/*
+ * Forward declaration: msgbuf_cksum() is defined at the bottom of this file but is
+ * needed by msgbuf_reinit() above.
+ */
+static u_int msgbuf_cksum(struct msgbuf *mbp);
+
+/*
+ * Timestamps in msgbuf are useful when trying to diagnose when core dumps
+ * or other actions occurred.
+ */
+/*
+ * Switch controlling whether msgbuf_addstr() prefixes lines with a timestamp. Zero
+ * disables timestamps, one prints whole seconds of uptime from time_uptime, and any
+ * other non-zero value prints seconds and microseconds from microuptime(). CTLFLAG_RWTUN
+ * makes it settable at boot as kern.msgbuf_show_timestamp and writable at runtime; it is
+ * read while holding msg_lock but is not itself atomic, so a concurrent change may be
+ * observed inconsistently for a single line.
+ */
+static int msgbuf_show_timestamp = 0;
+SYSCTL_INT(_kern, OID_AUTO, msgbuf_show_timestamp, CTLFLAG_RWTUN,
+    &msgbuf_show_timestamp, 0, "Show timestamp in msgbuf");
+
+/*
+ * Initialize a message buffer of the specified size at the specified
+ * location. This also zeros the buffer area.
+ */
+/*
+ * Initialise a message buffer over caller-supplied storage. ptr must reference at least
+ * size bytes of memory that outlives the buffer; nothing is allocated here. The data
+ * area is zeroed by msgbuf_clear(), MSG_MAGIC is recorded so a later msgbuf_reinit()
+ * over the same memory can recognise it, and the spin mutex is initialised last so that
+ * the fields written above cannot be observed half-updated by a concurrent reader.
+ * Called by constty_set() in sys/kern/kern_cons.c for consmsgbuf, and by msgbuf_reinit()
+ * when the previous contents cannot be salvaged.
+ */
+void
+msgbuf_init(struct msgbuf *mbp, void *ptr, int size)
+{
+
+	mbp->msg_ptr = ptr;
+	mbp->msg_size = size;
+	mbp->msg_seqmod = SEQMOD(size);
+	mbp->msg_lastpri = -1;
+	mbp->msg_flags = 0;
+	msgbuf_clear(mbp);
+	mbp->msg_magic = MSG_MAGIC;
+	bzero(&mbp->msg_lock, sizeof(mbp->msg_lock));
+	mtx_init(&mbp->msg_lock, "msgbuf", NULL, MTX_SPIN);
+}
+
+/*
+ * Reinitialize a message buffer, retaining its previous contents if
+ * the size and checksum are correct. If the old contents cannot be
+ * recovered, the message buffer is cleared.
+ */
+/*
+ * Re-attach a message buffer to storage, preserving the previous contents when they are
+ * still intact. Called by msgbufinit() in sys/kern/subr_prf.c. If MSG_MAGIC is missing
+ * or the size changed, the old data cannot be interpreted and msgbuf_init() wipes the
+ * buffer. Otherwise the sequence numbers are normalised into the new seqmod range, the
+ * checksum is recomputed over the whole data area, and a mismatch is reported under
+ * bootverbose before the buffer is cleared. The mutex is re-initialised unconditionally
+ * because the old lock object may belong to a previous kernel image.
+ */
+void
+msgbuf_reinit(struct msgbuf *mbp, void *ptr, int size)
+{
+	u_int cksum;
+
+	if (mbp->msg_magic != MSG_MAGIC || mbp->msg_size != size) {
+		msgbuf_init(mbp, ptr, size);
+		return;
+	}
+	mbp->msg_seqmod = SEQMOD(size);
+	mbp->msg_wseq = MSGBUF_SEQNORM(mbp, mbp->msg_wseq);
+	mbp->msg_rseq = MSGBUF_SEQNORM(mbp, mbp->msg_rseq);
+        mbp->msg_ptr = ptr;
+	/*
+	 * Recompute the checksum over the recovered data area and compare it with the stored
+	 * value. A mismatch means the memory was not preserved intact across the reboot, so
+	 * the buffer is discarded rather than exposing garbage to dmesg(1).
+	 */
+	cksum = msgbuf_cksum(mbp);
+	if (cksum != mbp->msg_cksum) {
+		if (bootverbose) {
+			printf("msgbuf cksum mismatch (read %x, calc %x)\n",
+			    mbp->msg_cksum, cksum);
+			printf("Old msgbuf not recovered\n");
+		}
+		msgbuf_clear(mbp);
+	}
+
+	mbp->msg_lastpri = -1;
+	/* Assume that the old message buffer didn't end in a newline. */
+	mbp->msg_flags |= MSGBUF_NEEDNL;
+	bzero(&mbp->msg_lock, sizeof(mbp->msg_lock));
+	mtx_init(&mbp->msg_lock, "msgbuf", NULL, MTX_SPIN);
+}
+
+/*
+ * Clear the message buffer.
+ */
+/*
+ * Zero the data area and reset both sequence numbers to zero, which makes the buffer
+ * empty. MSGBUF_WRAP is cleared so that a subsequent msgbuf_peekbytes() call with a NULL
+ * buf starts at sequence 0 instead of skipping the first line, and the checksum is left
+ * at zero to match the zeroed contents. This function does not take msg_lock itself:
+ * msgbuf_init() and msgbuf_reinit() call it before the mutex exists, and
+ * sysctl_kern_msgbuf_clear() in sys/kern/subr_prf.c calls it with the global msgbuf_lock
+ * held.
+ */
+void
+msgbuf_clear(struct msgbuf *mbp)
+{
+
+	bzero(mbp->msg_ptr, mbp->msg_size);
+	mbp->msg_wseq = 0;
+	mbp->msg_rseq = 0;
+	mbp->msg_cksum = 0;
+	mbp->msg_flags &= ~MSGBUF_WRAP;
+}
+
+/*
+ * Get a count of the number of unread characters in the message buffer.
+ */
+/*
+ * Number of unread bytes: the distance from the read sequence to the write sequence,
+ * clamped to the buffer size. The clamp is what a lapped writer produces, since once the
+ * writer has wrapped past the reader the true unread length is unknown and the whole
+ * buffer is reported. Used by /dev/log in sys/kern/subr_log.c from logread(), logpoll(),
+ * logkqread() and the FIONREAD case of logioctl(). Note that this routine does not take
+ * msg_lock; those callers hold the global msgbuf_lock instead, so the value is an
+ * approximation that may be stale by the time it is used.
+ */
+int
+msgbuf_getcount(struct msgbuf *mbp)
+{
+	u_int len;
+
+	len = MSGBUF_SEQSUB(mbp, mbp->msg_wseq, mbp->msg_rseq);
+	if (len > mbp->msg_size)
+		len = mbp->msg_size;
+	return (len);
+}
+
+/*
+ * Add a character into the message buffer, and update the checksum and
+ * sequence number.
+ *
+ * The caller should hold the message buffer spinlock.
+ */
+/*
+ * Inner append primitive: store one byte at the position implied by msg_wseq, update the
+ * running checksum incrementally by subtracting the byte being overwritten and adding
+ * the new one, then advance msg_wseq. Maintaining the checksum incrementally keeps the
+ * append O(1); msgbuf_cksum() is only used to validate a buffer at msgbuf_reinit() time.
+ * The caller must hold mbp->msg_lock, which is what allows msgbuf_addstr() to append a
+ * whole string under a single lock acquisition.
+ */
+static void
+msgbuf_do_addchar(struct msgbuf * const mbp, const int c)
+{
+	u_int pos;
+
+	/* Make sure we properly wrap the sequence number. */
+	pos = MSGBUF_SEQ_TO_POS(mbp, mbp->msg_wseq);
+	mbp->msg_cksum += (u_int)(u_char)c -
+	    (u_int)(u_char)mbp->msg_ptr[pos];
+	mbp->msg_ptr[pos] = c;
+	mbp->msg_wseq = MSGBUF_SEQADD(mbp, mbp->msg_wseq, 1);
+}
+
+/*
+ * Append a character to a message buffer.
+ */
+/*
+ * Public single-character append. Takes the per-buffer spin mutex, appends, and then
+ * sets MSGBUF_WRAP once msg_wseq has reached msg_size, recording that the buffer has
+ * wrapped at least once. That flag is what msgbuf_peekbytes() uses to decide where a
+ * fresh reader should start. Called by msglogchar() and prf_putchar() in
+ * sys/kern/subr_prf.c for log and console output, and by msgbuf_copy() below.
+ */
+void
+msgbuf_addchar(struct msgbuf *mbp, int c)
+{
+	mtx_lock_spin(&mbp->msg_lock);
+
+	msgbuf_do_addchar(mbp, c);
+	if (mbp->msg_wseq >= mbp->msg_size)
+		mbp->msg_flags |= MSGBUF_WRAP;
+
+	mtx_unlock_spin(&mbp->msg_lock);
+}
+
+/*
+ * Append a NUL-terminated string with a priority to a message buffer.
+ * Filter carriage returns if the caller requests it.
+ *
+ * XXX The carriage return filtering behavior is present in the
+ * msglogchar() API, however testing has shown that we don't seem to send
+ * carriage returns down this path.  So do we still need it?
+ */
+/*
+ * Append a NUL-terminated string, inserting the angle-bracket priority prefix and any
+ * missing newlines so that the buffer reads as a sequence of complete lines. pri is a
+ * syslog-style priority or -1 for no priority; filter_cr drops carriage returns. The
+ * whole loop runs under mbp->msg_lock, so line structure stays consistent even when
+ * several CPUs are logging concurrently. MSGBUF_NEEDNL records whether the buffer
+ * currently ends mid-line: it is set after any character that is not a newline and
+ * cleared by a newline, and it drives both the newline insertion below and the decision
+ * to emit a prefix at the start of each line.
+ */
+void
+msgbuf_addstr(struct msgbuf *mbp, int pri, const char *str, int filter_cr)
+{
+	size_t len, prefix_len;
+	char prefix[MAXPRIBUF];
+	char buf[32];
+	int i, j, needtime;
+
+	len = strlen(str);
+	prefix_len = 0;
+
+	/*
+	 * An empty string carries no information and no line structure, so it is dropped
+	 * before the lock is taken. A side effect is that an empty string does not update
+	 * msg_lastpri, so a following non-empty string still sees the previous priority.
+	 */
+	/* If we have a zero-length string, no need to do anything. */
+	if (len == 0)
+		return;
+
+	mtx_lock_spin(&mbp->msg_lock);
+
+	/*
+	 * If this is true, we may need to insert a new priority sequence,
+	 * so prepare the prefix.
+	 */
+	/*
+	 * Format the priority prefix into the MAXPRIBUF-sized stack buffer. prefix_len is
+	 * zero when pri is -1, which is also how the code below detects that no prefix
+	 * should be emitted at all.
+	 */
+	if (pri != -1)
+		prefix_len = sprintf(prefix, "<%d>", pri);
+
+	/*
+	 * Whenever there is a change in priority, we have to insert a
+	 * newline, and a priority prefix if the priority is not -1.  Here
+	 * we detect whether there was a priority change, and whether we
+	 * did not end with a newline.  If that is the case, we need to
+	 * insert a newline before this string.
+	 */
+	/*
+	 * Priority change handling: if the priority differs from the last one recorded and
+	 * the buffer does not currently end with a newline, terminate the previous line
+	 * first so that the new priority prefix starts on its own line. If the buffer is
+	 * already at a line boundary no newline is needed and the prefix is emitted by the
+	 * loop below.
+	 */
+	if (mbp->msg_lastpri != pri && (mbp->msg_flags & MSGBUF_NEEDNL) != 0) {
+		msgbuf_do_addchar(mbp, '\n');
+		mbp->msg_flags &= ~MSGBUF_NEEDNL;
+	}
+
+	/*
+	 * needtime limits the timestamp to at most one per call rather than one per line: it
+	 * is cleared after the first emission, so a multi-line string gets a single
+	 * timestamp on the first line boundary it reaches.
+	 */
+	needtime = 1;
+	for (i = 0; i < len; i++) {
+		/*
+		 * If we just had a newline, and the priority is not -1
+		 * (and therefore prefix_len != 0), then we need a priority
+		 * prefix for this line.
+		 */
+		/*
+		 * Emit the priority prefix at the start of every line, but only when a prefix
+		 * exists (prefix_len != 0) and the buffer is at a line boundary. When the buffer
+		 * was mid-line and the priority is unchanged, the string is simply appended to
+		 * the current line with no prefix. The inner j shadows the function-level j
+		 * declared above; both are only loop counters.
+		 */
+		if ((mbp->msg_flags & MSGBUF_NEEDNL) == 0 && prefix_len != 0) {
+			int j;
+
+			for (j = 0; j < prefix_len; j++)
+				msgbuf_do_addchar(mbp, prefix[j]);
+		}
+
+		/*
+		 * Timestamp insertion, gated on kern.msgbuf_show_timestamp and on being at a
+		 * line boundary. The value is taken from time_uptime for the coarse mode or from
+		 * microuptime() for the seconds-and-microseconds mode, formatted into the
+		 * 32-byte buf and then copied character by character through msgbuf_do_addchar()
+		 * so that the checksum and sequence numbers stay consistent.
+		 */
+		if (msgbuf_show_timestamp && needtime == 1 &&
+		    (mbp->msg_flags & MSGBUF_NEEDNL) == 0) {
+			if (msgbuf_show_timestamp == 1) {
+				snprintf(buf, sizeof(buf), "[%jd] ",
+				    (intmax_t)time_uptime);
+			} else {
+				struct timeval tv;
+
+				microuptime(&tv);
+				snprintf(buf, sizeof(buf), "[%jd.%06d] ",
+				    (intmax_t)tv.tv_sec, (int)tv.tv_usec);
+			}
+			for (j = 0; buf[j] != '\0'; j++)
+				msgbuf_do_addchar(mbp, buf[j]);
+			needtime = 0;
+		}
+
+		/*
+		 * Don't copy carriage returns if the caller requested
+		 * filtering.
+		 * 
+		 * XXX This matches the behavior of msglogchar(), but is it
+		 * necessary?  Testing has shown that we don't seem to get
+		 * carriage returns here.
+		 */
+		/*
+		 * Carriage return filtering requested by the caller. Callers in
+		 * sys/kern/subr_prf.c pass filter_cr = 1 for console and log strings, which
+		 * keeps terminal CR characters out of the message buffer.
+		 */
+		if ((filter_cr != 0) && (str[i] == '\r'))
+			continue;
+
+		/*
+		 * Clear this flag if we see a newline.  This affects whether
+		 * we need to insert a new prefix or insert a newline later.
+		 */
+		/*
+		 * Track whether the buffer ends mid-line after this character. Clearing the flag
+		 * on a newline means the next character starts a fresh line and therefore gets a
+		 * priority prefix; setting it otherwise causes a newline to be inserted before
+		 * the next priority change.
+		 */
+		if (str[i] == '\n')
+			mbp->msg_flags &= ~MSGBUF_NEEDNL;
+		else
+			mbp->msg_flags |= MSGBUF_NEEDNL;
+
+		msgbuf_do_addchar(mbp, str[i]);
+	}
+	/*
+	 * Record that the buffer has wrapped, using the same test as msgbuf_addchar(). Doing
+	 * this once for the whole string rather than per character keeps MSGBUF_WRAP
+	 * accurate for readers that start from the oldest surviving byte.
+	 */
+	if (mbp->msg_wseq >= mbp->msg_size)
+		mbp->msg_flags |= MSGBUF_WRAP;
+
+	/*
+	 * Set the last priority.
+	 */
+	mbp->msg_lastpri = pri;
+
+	mtx_unlock_spin(&mbp->msg_lock);
+
+}
+
+/*
+ * Read and mark as read a character from a message buffer.
+ * Returns the character, or -1 if no characters are available.
+ */
+/*
+ * Consume and return one byte, or -1 when the buffer is empty. wseq is sampled once
+ * under the lock so that the length test and the read refer to the same writer state. If
+ * the reader has fallen more than a full buffer behind, msg_rseq is fast-forwarded to
+ * wseq - msg_size, discarding the overwritten bytes, and the returned character is the
+ * oldest one still present. Used by constty_timeout() and constty_clear() in
+ * sys/kern/kern_cons.c to drain consmsgbuf into the console tty, and by msgbuf_copy()
+ * below.
+ */
+int
+msgbuf_getchar(struct msgbuf *mbp)
+{
+	u_int len, wseq;
+	int c;
+
+	mtx_lock_spin(&mbp->msg_lock);
+
+	wseq = mbp->msg_wseq;
+	len = MSGBUF_SEQSUB(mbp, wseq, mbp->msg_rseq);
+	if (len == 0) {
+		mtx_unlock_spin(&mbp->msg_lock);
+		return (-1);
+	}
+	if (len > mbp->msg_size)
+		mbp->msg_rseq = MSGBUF_SEQSUB(mbp, wseq, mbp->msg_size);
+	c = (u_char)mbp->msg_ptr[MSGBUF_SEQ_TO_POS(mbp, mbp->msg_rseq)];
+	mbp->msg_rseq = MSGBUF_SEQADD(mbp, mbp->msg_rseq, 1);
+
+	mtx_unlock_spin(&mbp->msg_lock);
+
+	return (c);
+}
+
+/*
+ * Read and mark as read a number of characters from a message buffer.
+ * Returns the number of characters that were placed in `buf'.
+ */
+/*
+ * Consume up to buflen bytes into buf and return how many were copied. In addition to
+ * the lapping clamp used by msgbuf_getchar(), the copy is truncated to the space
+ * remaining before the physical end of the data area, because MSGBUF_SEQ_TO_POS() can
+ * yield an index near the end of the buffer while more than msg_size - pos bytes are
+ * logically available. The caller logread() in sys/kern/subr_log.c drops the global
+ * msgbuf_lock around uiomove() so that the copyout to user space happens without a spin
+ * lock held.
+ */
+int
+msgbuf_getbytes(struct msgbuf *mbp, char *buf, int buflen)
+{
+	u_int len, pos, wseq;
+
+	mtx_lock_spin(&mbp->msg_lock);
+
+	wseq = mbp->msg_wseq;
+	len = MSGBUF_SEQSUB(mbp, wseq, mbp->msg_rseq);
+	if (len == 0) {
+		mtx_unlock_spin(&mbp->msg_lock);
+		return (0);
+	}
+	if (len > mbp->msg_size) {
+		mbp->msg_rseq = MSGBUF_SEQSUB(mbp, wseq, mbp->msg_size);
+		len = mbp->msg_size;
+	}
+	pos = MSGBUF_SEQ_TO_POS(mbp, mbp->msg_rseq);
+	len = min(len, mbp->msg_size - pos);
+	len = min(len, (u_int)buflen);
+
+	bcopy(&mbp->msg_ptr[pos], buf, len);
+	mbp->msg_rseq = MSGBUF_SEQADD(mbp, mbp->msg_rseq, len);
+
+	mtx_unlock_spin(&mbp->msg_lock);
+
+	return (len);
+}
+
+/*
+ * Peek at the full contents of a message buffer without marking any
+ * data as read. `seqp' should point to an unsigned integer that
+ * msgbuf_peekbytes() can use to retain state between calls so that
+ * the whole message buffer can be read in multiple short reads.
+ * To initialise this variable to the start of the message buffer,
+ * call msgbuf_peekbytes() with a NULL `buf' parameter.
+ *
+ * Returns the number of characters that were placed in `buf'.
+ */
+/*
+ * Non-destructive read: copy bytes out without advancing msg_rseq, so several readers
+ * can watch the same buffer. *seqp carries the reader position between calls; passing
+ * buf == NULL initialises it and returns 0. When the buffer has wrapped, initialisation
+ * starts at wseq - msg_size, that is at the oldest surviving byte, which is why
+ * sysctl_kern_msgbuf() in sys/kern/subr_prf.c then discards the first, probably
+ * incomplete, line. Callers that read in several passes, namely sysctl_kern_msgbuf(),
+ * linux_syslog() in sys/compat/linux/linux_misc.c and textdump_dump_msgbuf() in
+ * sys/ddb/db_textdump.c, keep *seqp in their own storage and re-initialise it whenever
+ * they restart.
+ */
+int
+msgbuf_peekbytes(struct msgbuf *mbp, char *buf, int buflen, u_int *seqp)
+{
+	u_int len, pos, wseq;
+
+	mtx_lock_spin(&mbp->msg_lock);
+
+	/*
+	 * Initialisation mode: choose the starting sequence for a fresh reader. Starting at
+	 * wseq - msg_size when the buffer has wrapped means the reader sees the oldest data
+	 * still resident rather than the newest, which is the behaviour dmesg(8) and the
+	 * textdump code expect.
+	 */
+	if (buf == NULL) {
+		/* Just initialise *seqp. */
+		if (mbp->msg_flags & MSGBUF_WRAP)
+			*seqp = MSGBUF_SEQSUB(mbp, mbp->msg_wseq, mbp->msg_size);
+		else
+			*seqp = 0;
+		mtx_unlock_spin(&mbp->msg_lock);
+		return (0);
+	}
+
+	wseq = mbp->msg_wseq;
+	len = MSGBUF_SEQSUB(mbp, wseq, *seqp);
+	if (len == 0) {
+		mtx_unlock_spin(&mbp->msg_lock);
+		return (0);
+	}
+	if (len > mbp->msg_size) {
+		*seqp = MSGBUF_SEQSUB(mbp, wseq, mbp->msg_size);
+		len = mbp->msg_size;
+	}
+	pos = MSGBUF_SEQ_TO_POS(mbp, *seqp);
+	len = min(len, mbp->msg_size - pos);
+	len = min(len, (u_int)buflen);
+	bcopy(&mbp->msg_ptr[MSGBUF_SEQ_TO_POS(mbp, *seqp)], buf, len);
+	*seqp = MSGBUF_SEQADD(mbp, *seqp, len);
+
+	mtx_unlock_spin(&mbp->msg_lock);
+
+	return (len);
+}
+
+/*
+ * Compute the checksum for the complete message buffer contents.
+ */
+/*
+ * Sum of all bytes in the data area, accumulated with unsigned 32-bit wrap-around. Only
+ * used to validate a recovered buffer in msgbuf_reinit(); it is a deliberately weak
+ * checksum, since its purpose is to notice a buffer that was not preserved across a
+ * reboot rather than to detect arbitrary corruption.
+ */
+static u_int
+msgbuf_cksum(struct msgbuf *mbp)
+{
+	u_int i, sum;
+
+	sum = 0;
+	for (i = 0; i < mbp->msg_size; i++)
+		sum += (u_char)mbp->msg_ptr[i];
+	return (sum);
+}
+
+/*
+ * Copy from one message buffer to another.
+ */
+/*
+ * Drain src into dst one character at a time. Used by msgbufinit() in
+ * sys/kern/subr_prf.c to carry the old message buffer over into a newly mapped one when
+ * the buffer is remapped at a different address. Because it goes through
+ * msgbuf_getchar() and msgbuf_addchar(), each character takes and releases both locks,
+ * so the copy is not atomic with respect to concurrent writers and the destination may
+ * see interleaved output; that is acceptable for boot-time buffer migration.
+ */
+void
+msgbuf_copy(struct msgbuf *src, struct msgbuf *dst)
+{
+	int c;
+
+	while ((c = msgbuf_getchar(src)) >= 0)
+		msgbuf_addchar(dst, c);
+}
+
+/*
+ * Get a snapshot of the message buffer, without modifying its internal state
+ * (i.e. don't mark any new characters as read).
+ */
+/*
+ * Snapshot the whole struct msgbuf plus its data area into caller-supplied storage
+ * without consuming anything, so the snapshot is self-contained and can be written to a
+ * crash dump. dst->msg_ptr is redirected to dst_msgptr and the data is copied there.
+ * Called by minidumpsys() in sys/kern/kern_dump.c. Only src->msg_lock is taken; dst is
+ * assumed to be private to the caller and is left unlocked.
+ */
+void
+msgbuf_duplicate(struct msgbuf *src, struct msgbuf *dst, char *dst_msgptr)
+{
+
+	mtx_lock_spin(&src->msg_lock);
+	bcopy(src, dst, sizeof(struct msgbuf));
+	dst->msg_ptr = dst_msgptr;
+	bcopy(src->msg_ptr, dst->msg_ptr, src->msg_size);
+	mtx_unlock_spin(&src->msg_lock);
+}

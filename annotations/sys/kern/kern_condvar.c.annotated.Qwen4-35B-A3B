@@ -1,0 +1,1002 @@
+/*
+ * Implementation of kernel condition variables, the cv(9) API declared in
+ * sys/sys/condvar.h. A struct cv is deliberately tiny (a description pointer plus an int
+ * cv_waiters hint counter, 16 bytes total) because the cv pointer itself is used
+ * directly as the sleep queue wait channel in sys/kern/subr_sleepqueue.c: there is no
+ * separate queue head embedded in the object. Every wait function here follows the same
+ * protocol: validate the caller's lock, take the sleepq chain lock, enqueue the thread
+ * with sleepq_add(), release the caller's lock through its lock_class vector, sleep,
+ * then re-acquire the lock before returning. The signal side (cv_signal,
+ * cv_broadcastpri) uses the same pointer to find and wake waiters. See condvar(9) and
+ * sleepqueue(9).
+ */
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2000 Jake Burkholder <jake@freebsd.org>.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Source-level compiler definitions; supplies the attribute and builtin wrappers
+ * (__has_attribute, __builtin_expect) that the conditional-compilation and branch-hint
+ * macros used below expand to.
+ */
+#include <sys/cdefs.h>
+/*
+ * Generated kernel option header. Defines KTRACE when the kernel is built with ktrace(2)
+ * support, which gates the ktrcsw() context-switch records and the wmesg[] buffers
+ * throughout this file.
+ */
+#include "opt_ktrace.h"
+
+/* Basic kernel parameters and types pulled in by essentially every kernel header. */
+#include <sys/param.h>
+/*
+ * Core kernel declarations. Supplies curthread and SCHEDULER_STOPPED(), the latter used
+ * by every wait function below to short-circuit sleeping when the scheduler is stopped
+ * (kernel debugger, single-CPU bringup, shutdown).
+ */
+#include <sys/systm.h>
+/*
+ * Fixed-width integer limits; supplies INT_MAX, which is the value of CV_WAITERS_BOUND
+ * defined below.
+ */
+#include <sys/limits.h>
+/*
+ * The generic lock framework: struct lock_object, struct lock_class with its
+ * lc_lock/lc_unlock/lc_trylock vector and the LC_SLEEPABLE flag, plus LOCK_CLASS(), the
+ * WITNESS_WARN/WITNESS_SAVE/WITNESS_RESTORE macros and the WARN_GIANTOK/WARN_SLEEPOK
+ * flags used by the wait functions.
+ */
+#include <sys/lock.h>
+/*
+ * Mutex interface. Provides mtx_assert() for the Giant ownership check and the
+ * DROP_GIANT()/PICKUP_GIANT() macros that conditionally release and re-acquire the
+ * legacy biglock around the sleep.
+ */
+#include <sys/mutex.h>
+/*
+ * Process and thread structures. Supplies struct thread and TD_IS_RUNNING(), used by
+ * CV_ASSERT() to confirm the caller is a running thread before it is put on a sleep
+ * queue.
+ */
+#include <sys/proc.h>
+/*
+ * Kernel-wide declarations and the SYSINIT/SYSCTL framework, needed by the process and
+ * lock headers included above.
+ */
+#include <sys/kernel.h>
+/*
+ * KTR(9) kernel tracing macros and categories; included for the tracing infrastructure
+ * that the ktrace(2) hooks in this file build on.
+ */
+#include <sys/ktr.h>
+/*
+ * ktrace(2) support: KTRPOINT() to test whether the thread wants records, the KTR_CSW
+ * record type, ktrcsw() to emit a context-switch record, and the __ktrace_used attribute
+ * that suppresses unused-variable warnings when KTRACE is not compiled in.
+ */
+#include <sys/ktrace.h>
+/*
+ * The public cv(9) interface: struct cv, cv_wmesg(), and the inline macros cv_wait(),
+ * cv_wait_sig(), cv_timedwait(), cv_broadcast() and friends that forward to the
+ * underscore-prefixed implementations defined in this file.
+ */
+#include <sys/condvar.h>
+/*
+ * Scheduler interface; supplies the SRQ_* wakeup flags and the scheduler entry points
+ * that the sleep queue implementation in sys/kern/subr_sleepqueue.c is built on.
+ */
+#include <sys/sched.h>
+/*
+ * Signal delivery internals. Needed because interruptible cv waits are aborted from the
+ * signal delivery path, which calls sleepq_abort() to wake a thread sitting on this
+ * condition variable.
+ */
+#include <sys/signalvar.h>
+/*
+ * Sleep queue API: sleepq_lock(), sleepq_lookup(), sleepq_add(), sleepq_wait*(),
+ * sleepq_signal(), sleepq_broadcast() and the SLEEPQ_CONDVAR, SLEEPQ_INTERRUPTIBLE and
+ * SLEEPQ_DROP flags that mark this wait channel as a condition variable rather than a
+ * sleep/wakeup channel.
+ */
+#include <sys/sleepqueue.h>
+/*
+ * Process resource limits and accounting; provides the RLIMIT_* and rlimit definitions
+ * that the process and lock headers included above depend on.
+ */
+#include <sys/resourcevar.h>
+/*
+ * The uio(9) and user(9) headers are only needed to size and fill the wait-message
+ * buffer used by the KTR_CSW records, so they are pulled in only when ktrace(2) support
+ * is compiled in.
+ */
+#ifdef KTRACE
+/* struct uio and the UIO_* constants, required by the ktrace context-switch record path. */
+#include <sys/uio.h>
+/*
+ * Supplies WMESGLEN, the maximum length of a wait message, used to size the wmesg[]
+ * buffer in each wait function below.
+ */
+#include <sys/user.h>
+#endif
+
+/*
+ * A bound below which cv_waiters is valid.  Once cv_waiters reaches this bound,
+ * cv_signal must manually check the wait queue for threads.
+ */
+/*
+ * Saturation value for struct cv's cv_waiters field. cv_waiters is a lockless hint, not
+ * a count that anything relies on: the sleep queue is authoritative. Once the counter
+ * reaches this bound it stops tracking, and cv_signal() has to consult sleepq_lookup()
+ * to discover whether anyone is actually waiting.
+ */
+#define	CV_WAITERS_BOUND	INT_MAX
+
+/*
+ * Increment the waiter hint only while it is still below CV_WAITERS_BOUND, so the
+ * counter can never overflow and wrap to a negative value that would make cv_signal()
+ * skip the sleep queue entirely. The increment is deliberately unsynchronized: a lost or
+ * stale increment only costs a redundant sleepq_lock() in cv_signal(), never a missed
+ * wakeup, because the sleep queue itself is what determines who is asleep.
+ */
+#define	CV_WAITERS_INC(cvp) do {					\
+	if ((cvp)->cv_waiters < CV_WAITERS_BOUND)			\
+		(cvp)->cv_waiters++;					\
+} while (0)
+
+/*
+ * Common sanity checks for cv_wait* functions.
+ */
+/*
+ * Entry checks shared by every cv_wait*() implementation: a non-NULL thread that is
+ * currently running, a non-NULL cv, and a non-NULL lock. The TD_IS_RUNNING() test
+ * matters because the sleep queue code takes and drops the thread lock around the sleep
+ * and would corrupt thread state if handed a thread that is not running.
+ */
+#define	CV_ASSERT(cvp, lock, td) do {					\
+	KASSERT((td) != NULL, ("%s: td NULL", __func__));		\
+	KASSERT(TD_IS_RUNNING(td), ("%s: not TDS_RUNNING", __func__));	\
+	KASSERT((cvp) != NULL, ("%s: cvp NULL", __func__));		\
+	KASSERT((lock) != NULL, ("%s: lock NULL", __func__));		\
+} while (0)
+
+/*
+ * Initialize a condition variable.  Must be called before use.
+ */
+/*
+ * Initialize a condition variable. Only two fields exist: cv_description, which becomes
+ * the wait message shown by ddb and in the KTR_CSW records, and cv_waiters, the hint
+ * counter. cv_init() must run before any other cv operation because cv_description is
+ * dereferenced unconditionally by WITNESS_WARN() and cv_wmesg(). No locking is required
+ * here: the sleep queue for this wait channel is created lazily by the first
+ * sleepq_add() and is owned by whichever thread sleeps first.
+ */
+void
+cv_init(struct cv *cvp, const char *desc)
+{
+
+	cvp->cv_description = desc;
+	cvp->cv_waiters = 0;
+}
+
+/*
+ * Destroy a condition variable.  The condition variable must be re-initialized
+ * in order to be re-used.
+ */
+/*
+ * Destroy a condition variable. In a production kernel there is genuinely nothing to
+ * free: a sleep queue attached to a wait channel is owned by the thread that last slept
+ * on it and is returned to the SLEEPQUEUE uma zone in sys/kern/subr_sleepqueue.c when
+ * the last waiter leaves. Under INVARIANTS the function takes the chain lock and asserts
+ * that no sleep queue is still attached, which catches the common bug of destroying a cv
+ * that still has waiters parked on it.
+ */
+void
+cv_destroy(struct cv *cvp)
+{
+#ifdef INVARIANTS
+	struct sleepqueue *sq;
+
+	sleepq_lock(cvp);
+	sq = sleepq_lookup(cvp);
+	sleepq_release(cvp);
+	KASSERT(sq == NULL, ("%s: associated sleep queue non-empty", __func__));
+#endif
+}
+
+/*
+ * Wait on a condition variable.  The current thread is placed on the condition
+ * variable's wait queue and suspended.  A cv_signal or cv_broadcast on the same
+ * condition variable will resume the thread.  The mutex is released before
+ * sleeping and will be held on return.  It is recommended that the mutex be
+ * held when cv_signal or cv_broadcast are called.
+ */
+/*
+ * Core of cv_wait(9). The cv pointer is used directly as the sleep queue wait channel,
+ * so all queueing happens in sys/kern/subr_sleepqueue.c. The contract is: the caller's
+ * lock must be held on entry and is held again on return, even on the paths that return
+ * early. cv_signal() and cv_broadcast() are expected to be called with the same lock
+ * held, which is what makes the classic wait loop (lock, test predicate, cv_wait,
+ * unlock) correct.
+ */
+void
+_cv_wait(struct cv *cvp, struct lock_object *lock)
+{
+	/*
+	 * Witness bookkeeping slot. The lock's witness state is saved across the unlock so
+	 * the lock-order checker does not report a false cycle for the interval during which
+	 * the lock is deliberately not held.
+	 */
+	WITNESS_SAVE_DECL(lock_witness);
+#ifdef KTRACE
+	/*
+	 * Stack copy of the wait message for the KTR_CSW records; WMESGLEN + 1 bytes matches
+	 * the wmesg field of the ktr_csw record written by ktrcsw() in
+	 * sys/kern/kern_ktrace.c.
+	 */
+	char wmesg[WMESGLEN + 1];
+#endif
+	struct lock_class *class;
+	struct thread *td __ktrace_used;
+	/*
+	 * Opaque per-lock state returned by lc_unlock() and handed back to lc_lock(). For a
+	 * recursive mutex this carries the recursion count, so the lock can be re-acquired
+	 * in exactly the state it was released in rather than always at depth one.
+	 */
+	uintptr_t lock_state;
+
+	/*
+	 * CV_ASSERT() rejects a NULL or non-running thread; WITNESS_WARN() with WARN_GIANTOK
+	 * | WARN_SLEEPOK records that sleeping here is legal even while holding Giant, and
+	 * names the condition variable in the witness output.
+	 */
+	td = curthread;
+	CV_ASSERT(cvp, lock, td);
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, lock,
+	    "Waiting on \"%s\"", cvp->cv_description);
+
+	/*
+	 * When the scheduler is stopped (kernel debugger, single-CPU bringup, or shutdown)
+	 * there is no way to be put back to sleep, so the wait is treated as already
+	 * satisfied. Note that the caller's lock is left held on this path, matching the
+	 * normal return contract.
+	 */
+	if (SCHEDULER_STOPPED())
+		return;
+
+/*
+ * Emit a context-switch-out ktrace record if the thread is being traced for KTR_CSW
+ * events. The wait message is copied into a local buffer first so the record does not
+ * depend on the lifetime of cv_description across the sleep.
+ */
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW)) {
+		strlcpy(wmesg, cv_wmesg(cvp), sizeof(wmesg));
+		ktrcsw(1, 0, wmesg);
+	} else {
+		wmesg[0] = '\0';
+	}
+#endif
+
+	/*
+	 * sleepq_lock() takes the spin lock of the sleep queue chain that the cv pointer
+	 * hashes to. Every sleepq_* call below requires that chain lock, and it is a spin
+	 * lock, which is why the LC_SLEEPABLE handling further down has to drop it around a
+	 * potentially blocking unlock.
+	 */
+	class = LOCK_CLASS(lock);
+	lock_state = 0;
+	sleepq_lock(cvp);
+
+	/*
+	 * Announce the pending wait in the lockless hint counter before doing anything that
+	 * could block, so a concurrent cv_signal() is likely to see a non-zero cv_waiters
+	 * and take the slow path.
+	 */
+	CV_WAITERS_INC(cvp);
+	/*
+	 * Giant is special-cased. It is a spin mutex handled entirely by
+	 * DROP_GIANT()/PICKUP_GIANT() rather than by the generic lc_unlock()/lc_lock() path,
+	 * so the generic relock block below is skipped when lock is Giant. The mtx_assert()
+	 * documents that the caller really does hold it in that case.
+	 */
+	if (lock == &Giant.lock_object)
+		mtx_assert(&Giant, MA_OWNED);
+	DROP_GIANT();
+
+	/*
+	 * Enqueue the current thread on the cv's sleep queue. SLEEPQ_CONDVAR records the
+	 * queue type so that a later sleep/wakeup on the same wait channel is rejected by
+	 * the type check in sleepq_signal(); passing lock lets the sleep queue verify that
+	 * the same lock is held when the thread is eventually woken.
+	 */
+	sleepq_add(cvp, lock, cvp->cv_description, SLEEPQ_CONDVAR, 0);
+	/*
+	 * Release the caller's lock through the lock_class vector. For a class marked
+	 * LC_SLEEPABLE (sleep mutexes and sx locks, whose unlock can block) the sleepq chain
+	 * spin lock is dropped first and retaken afterwards, because sleeping while holding
+	 * a spin lock is not allowed. WITNESS_SAVE() captures the witness state so the
+	 * interval without the lock is not seen as a lock-order cycle.
+	 */
+	if (lock != &Giant.lock_object) {
+		if (class->lc_flags & LC_SLEEPABLE)
+			sleepq_release(cvp);
+		WITNESS_SAVE(lock, lock_witness);
+		lock_state = class->lc_unlock(lock);
+		if (class->lc_flags & LC_SLEEPABLE)
+			sleepq_lock(cvp);
+	}
+	/*
+	 * Block until resumed. sleepq_wait() switches off the CPU and returns when
+	 * cv_signal() or cv_broadcast() has made this thread runnable; unlike
+	 * sleepq_wait_sig() and sleepq_timedwait() it checks neither signals nor timeouts.
+	 */
+	sleepq_wait(cvp, 0);
+
+/*
+ * Emit the matching context-switch-in ktrace record now that the thread is running
+ * again.
+ */
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW))
+		ktrcsw(0, 0, wmesg);
+#endif
+	/*
+	 * Re-acquire Giant if it was dropped, then re-acquire the caller's lock in the state
+	 * lc_unlock() returned, restoring the witness state on the way out so the function
+	 * returns with exactly the locking it was entered with.
+	 */
+	PICKUP_GIANT();
+	if (lock != &Giant.lock_object) {
+		class->lc_lock(lock, lock_state);
+		WITNESS_RESTORE(lock, lock_witness);
+	}
+}
+
+/*
+ * Wait on a condition variable.  This function differs from cv_wait by
+ * not acquiring the mutex after condition variable was signaled.
+ */
+/*
+ * Variant of cv_wait() that returns with the caller's lock released instead of
+ * re-acquired. This is for callers that are about to drop the lock permanently and want
+ * to avoid the cost and lock-order exposure of taking it again. The queueing,
+ * interruptibility and ktrace behaviour are otherwise identical to _cv_wait().
+ */
+void
+_cv_wait_unlock(struct cv *cvp, struct lock_object *lock)
+{
+#ifdef KTRACE
+	char wmesg[WMESGLEN + 1];
+#endif
+	struct lock_class *class;
+	struct thread *td __ktrace_used;
+
+	td = curthread;
+	CV_ASSERT(cvp, lock, td);
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, lock,
+	    "Waiting on \"%s\"", cvp->cv_description);
+	/*
+	 * Giant is rejected here because the Giant path in the other wait functions relies
+	 * on PICKUP_GIANT() to re-acquire the biglock, which is precisely the behaviour this
+	 * function exists to avoid; there is no way to express 'leave Giant released' with
+	 * it.
+	 */
+	KASSERT(lock != &Giant.lock_object,
+	    ("cv_wait_unlock cannot be used with Giant"));
+	class = LOCK_CLASS(lock);
+
+	/*
+	 * With the scheduler stopped the lock is simply released and the wait is treated as
+	 * satisfied, preserving this function's contract of returning with the lock
+	 * unlocked.
+	 */
+	if (SCHEDULER_STOPPED()) {
+		class->lc_unlock(lock);
+		return;
+	}
+
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW)) {
+		strlcpy(wmesg, cv_wmesg(cvp), sizeof(wmesg));
+		ktrcsw(1, 0, wmesg);
+	} else {
+		wmesg[0] = '\0';
+	}
+#endif
+
+	/*
+	 * Same enqueue-and-release sequence as _cv_wait(), but there is no re-acquisition
+	 * block after the sleep: the thread returns from sleepq_wait() with the lock already
+	 * dropped. The LC_SLEEPABLE dance around lc_unlock() is still required, since the
+	 * chain lock is a spin lock.
+	 */
+	sleepq_lock(cvp);
+
+	CV_WAITERS_INC(cvp);
+	DROP_GIANT();
+
+	sleepq_add(cvp, lock, cvp->cv_description, SLEEPQ_CONDVAR, 0);
+	if (class->lc_flags & LC_SLEEPABLE)
+		sleepq_release(cvp);
+	class->lc_unlock(lock);
+	if (class->lc_flags & LC_SLEEPABLE)
+		sleepq_lock(cvp);
+	sleepq_wait(cvp, 0);
+
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW))
+		ktrcsw(0, 0, wmesg);
+#endif
+	/*
+	 * Re-acquire Giant if it was dropped before the sleep; the caller's lock is
+	 * deliberately left unlocked.
+	 */
+	PICKUP_GIANT();
+}
+
+/*
+ * Wait on a condition variable, allowing interruption by signals.  Return 0 if
+ * the thread was resumed with cv_signal or cv_broadcast, EINTR or ERESTART if
+ * a signal was caught.  If ERESTART is returned the system call should be
+ * restarted if possible.
+ */
+/*
+ * Interruptible variant of cv_wait(). The thread is enqueued with SLEEPQ_INTERRUPTIBLE,
+ * which sets TDF_SINTR so that signal delivery can call sleepq_abort() to wake it.
+ * Returns 0 when the condition variable signalled the thread, or EINTR/ERESTART when a
+ * signal was caught; on ERESTART the system call should be restarted if possible. The
+ * lock is re-acquired on every return path, including the signal path, so the caller's
+ * locking contract is unchanged.
+ */
+int
+_cv_wait_sig(struct cv *cvp, struct lock_object *lock)
+{
+	/*
+	 * WITNESS_SAVE_DECL(lock_witness) reserves the per-call witness bookkeeping slot
+	 * that WITNESS_SAVE() and WITNESS_RESTORE() use further down. When WITNESS is
+	 * compiled in, the lock's witness state has to be detached before the mutex is
+	 * dropped and re-attached after it is reacquired; otherwise witness would still
+	 * consider this thread the owner of the lock while it is asleep on the condition
+	 * variable and would report a false lock-order or ownership violation.
+	 */
+	WITNESS_SAVE_DECL(lock_witness);
+#ifdef KTRACE
+	char wmesg[WMESGLEN + 1];
+#endif
+	struct lock_class *class;
+	struct thread *td __ktrace_used;
+	uintptr_t lock_state;
+	int rval;
+
+	/*
+	 * Cache curthread in td and validate the arguments with CV_ASSERT(): the caller must
+	 * be a running thread (TD_IS_RUNNING) and both the cv and the lock must be non-NULL.
+	 * WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, ...) tells witness that sleeping here is
+	 * legal and that holding Giant is tolerated, and embeds cv_wmesg() so that any
+	 * lock-order violation dump names the condition variable instead of only an address.
+	 */
+	td = curthread;
+	CV_ASSERT(cvp, lock, td);
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, lock,
+	    "Waiting on \"%s\"", cvp->cv_description);
+
+	/*
+	 * SCHEDULER_STOPPED() is true when the kernel has been deliberately halted, for
+	 * example by the debugger calling scheduler_stop(). No thread may block in that
+	 * state, so the wait is skipped and 0 is returned, which callers interpret exactly
+	 * as a successful wakeup by cv_signal() or cv_broadcast().
+	 */
+	if (SCHEDULER_STOPPED())
+		return (0);
+
+/*
+ * KTRACE context-switch tracing: if the process has KTR_CSW tracing enabled, the cv
+ * description is copied into the local wmesg buffer with strlcpy() and ktrcsw(1, 0,
+ * wmesg) records a sleep event (see ktrcsw() in sys/kern/kern_ktrace.c). The else branch
+ * clears wmesg so that the matching ktrcsw(0, 0, wmesg) emitted after the wakeup always
+ * sees a valid NUL-terminated string.
+ */
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW)) {
+		strlcpy(wmesg, cv_wmesg(cvp), sizeof(wmesg));
+		ktrcsw(1, 0, wmesg);
+	} else {
+		wmesg[0] = '\0';
+	}
+#endif
+
+	/*
+	 * Resolve the lock_class once so that the generic lc_unlock()/lc_lock() vectors can
+	 * be used for any lock type, then take the sleep queue chain lock for this cv with
+	 * sleepq_lock() (sys/kern/subr_sleepqueue.c). The cv pointer itself is the wait
+	 * channel, so all threads waiting on this condition variable serialize on that
+	 * single chain lock.
+	 */
+	class = LOCK_CLASS(lock);
+	lock_state = 0;
+	sleepq_lock(cvp);
+
+	/*
+	 * CV_WAITERS_INC() raises cv_waiters up to CV_WAITERS_BOUND so that cv_signal() can
+	 * take a lockless fast path when nobody is waiting. The Giant special case only
+	 * asserts ownership, because Giant is deliberately excluded from the generic
+	 * lc_unlock() path below; DROP_GIANT() then releases Giant if this thread held it,
+	 * since sleeping while holding Giant would stall the entire kernel.
+	 */
+	CV_WAITERS_INC(cvp);
+	if (lock == &Giant.lock_object)
+		mtx_assert(&Giant, MA_OWNED);
+	DROP_GIANT();
+
+	/*
+	 * SLEEPQ_INTERRUPTIBLE marks this wait as signal-catchable: sleepq_add() sets
+	 * TDF_SINTR and clears td_intrval, and sleepq_catch_signals() in
+	 * sys/kern/subr_sleepqueue.c checks for pending signals and suspension requests
+	 * before actually switching off the CPU.
+	 */
+	sleepq_add(cvp, lock, cvp->cv_description, SLEEPQ_CONDVAR |
+	    SLEEPQ_INTERRUPTIBLE, 0);
+	if (lock != &Giant.lock_object) {
+		if (class->lc_flags & LC_SLEEPABLE)
+			sleepq_release(cvp);
+		WITNESS_SAVE(lock, lock_witness);
+		lock_state = class->lc_unlock(lock);
+		if (class->lc_flags & LC_SLEEPABLE)
+			sleepq_lock(cvp);
+	}
+	/*
+	 * Block, but first check for pending signals; if any are found the thread is removed
+	 * from the sleep queue and the error code is returned instead of sleeping. The
+	 * return value is what the caller sees as EINTR or ERESTART.
+	 */
+	rval = sleepq_wait_sig(cvp, 0);
+
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW))
+		ktrcsw(0, 0, wmesg);
+#endif
+	PICKUP_GIANT();
+	if (lock != &Giant.lock_object) {
+		class->lc_lock(lock, lock_state);
+		WITNESS_RESTORE(lock, lock_witness);
+	}
+
+	return (rval);
+}
+
+/*
+ * Combines the two variants above: interruptible by signals and returning with the
+ * caller's lock released. Note that WITNESS_SAVE() is used but there is no matching
+ * WITNESS_RESTORE(), because the lock is deliberately left unlocked on return and the
+ * saved witness state is simply discarded.
+ */
+int
+_cv_wait_sig_unlock(struct cv *cvp, struct lock_object *lock)
+{
+	WITNESS_SAVE_DECL(lock_witness);
+#ifdef KTRACE
+	char wmesg[WMESGLEN + 1];
+#endif
+	struct lock_class *class;
+	struct thread *td __ktrace_used;
+	int rval;
+
+	td = curthread;
+	CV_ASSERT(cvp, lock, td);
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, lock,
+	    "Waiting on \"%s\"", cvp->cv_description);
+	/*
+	 * As in _cv_wait_unlock(), Giant is rejected because this function cannot honour the
+	 * PICKUP_GIANT() re-acquisition that the Giant path depends on.
+	 */
+	KASSERT(lock != &Giant.lock_object,
+	    ("cv_wait_sig_unlock cannot be used with Giant"));
+
+	if (SCHEDULER_STOPPED())
+		return (0);
+
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW)) {
+		strlcpy(wmesg, cv_wmesg(cvp), sizeof(wmesg));
+		ktrcsw(1, 0, wmesg);
+	} else {
+		wmesg[0] = '\0';
+	}
+#endif
+
+	class = LOCK_CLASS(lock);
+	sleepq_lock(cvp);
+
+	CV_WAITERS_INC(cvp);
+	DROP_GIANT();
+
+	/*
+	 * Enqueue with SLEEPQ_INTERRUPTIBLE so a pending signal can abort the wait via
+	 * sleepq_abort(), then release the lock through the lock_class vector with the
+	 * LC_SLEEPABLE spin-lock dance around it.
+	 */
+	sleepq_add(cvp, lock, cvp->cv_description, SLEEPQ_CONDVAR |
+	    SLEEPQ_INTERRUPTIBLE, 0);
+	if (class->lc_flags & LC_SLEEPABLE)
+		sleepq_release(cvp);
+	WITNESS_SAVE(lock, lock_witness);
+	class->lc_unlock(lock);
+	if (class->lc_flags & LC_SLEEPABLE)
+		sleepq_lock(cvp);
+	rval = sleepq_wait_sig(cvp, 0);
+
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW))
+		ktrcsw(0, 0, wmesg);
+#endif
+	PICKUP_GIANT();
+
+	return (rval);
+}
+
+/*
+ * Wait on a condition variable for (at most) the value specified in sbt
+ * argument. Returns 0 if the process was resumed by cv_signal or cv_broadcast,
+ * EWOULDBLOCK if the timeout expires.
+ */
+/*
+ * Timed variant of cv_wait(). sleepq_set_timeout_sbt() arms the per-thread callout
+ * td_slpcallout before the lock is dropped, so the deadline is already running when the
+ * thread goes to sleep; when it fires, sleepq_timeout() sets TDF_TIMEOUT and resumes the
+ * thread. Returns 0 if signalled by cv_signal()/cv_broadcast(), or EWOULDBLOCK if the
+ * timeout expired first. sbt is the timeout in scaled binary time, pr is the precision
+ * hint and flags are the C_* callout flags, so callers can request an absolute deadline
+ * or a hard-clock timeout.
+ */
+int
+_cv_timedwait_sbt(struct cv *cvp, struct lock_object *lock, sbintime_t sbt,
+    sbintime_t pr, int flags)
+{
+	/*
+	 * WITNESS_SAVE_DECL(lock_witness) declares the witness save slot used by
+	 * WITNESS_SAVE()/WITNESS_RESTORE() around the lc_unlock()/lc_lock() pair below. The
+	 * timed wait drops and reacquires the same lock as _cv_wait() does, so the witness
+	 * state must be detached across that window to keep lock-order tracking accurate.
+	 */
+	WITNESS_SAVE_DECL(lock_witness);
+#ifdef KTRACE
+	char wmesg[WMESGLEN + 1];
+#endif
+	struct lock_class *class;
+	struct thread *td __ktrace_used;
+	int lock_state, rval;
+
+	/*
+	 * Capture curthread and run CV_ASSERT() to confirm a running thread with non-NULL cv
+	 * and lock, then emit WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, ...) with the cv
+	 * description. The warning is emitted before any lock is dropped so that a violation
+	 * is attributed to the caller's context rather than to whatever lock state exists
+	 * after the sleep.
+	 */
+	td = curthread;
+	CV_ASSERT(cvp, lock, td);
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, lock,
+	    "Waiting on \"%s\"", cvp->cv_description);
+
+	/*
+	 * With the scheduler stopped the kernel cannot run callouts, so the timeout could
+	 * never fire and the thread could never be resumed. The function therefore returns 0
+	 * immediately rather than EWOULDBLOCK, matching the behaviour of the untimed and
+	 * signal-interruptible variants.
+	 */
+	if (SCHEDULER_STOPPED())
+		return (0);
+
+/*
+ * KTRACE support: when KTR_CSW tracing is on for this process, the cv description is
+ * saved in wmesg via strlcpy() and ktrcsw(1, 0, wmesg) logs the outgoing context switch
+ * (ktrcsw() lives in sys/kern/kern_ktrace.c). wmesg is explicitly zeroed in the other
+ * case so the wakeup-side ktrcsw(0, 0, wmesg) below always has a valid string.
+ */
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW)) {
+		strlcpy(wmesg, cv_wmesg(cvp), sizeof(wmesg));
+		ktrcsw(1, 0, wmesg);
+	} else {
+		wmesg[0] = '\0';
+	}
+#endif
+
+	/*
+	 * Cache the lock_class vector and initialize lock_state to 0 (used only on the
+	 * non-Giant path), then acquire the sleep queue chain lock for this cv with
+	 * sleepq_lock(). The cv is the wait channel, so the chain lock is what serializes
+	 * sleepq_add(), the timeout arming, and any concurrent cv_signal()/cv_broadcast().
+	 */
+	class = LOCK_CLASS(lock);
+	lock_state = 0;
+	sleepq_lock(cvp);
+
+	/*
+	 * CV_WAITERS_INC() maintains the cv_waiters counter that lets cv_signal() return
+	 * without taking the chain lock when no thread is waiting. The Giant branch only
+	 * asserts ownership because Giant is not released through lc_unlock() here;
+	 * DROP_GIANT() then drops Giant if held, which is required before any code path that
+	 * may block.
+	 */
+	CV_WAITERS_INC(cvp);
+	if (lock == &Giant.lock_object)
+		mtx_assert(&Giant, MA_OWNED);
+	DROP_GIANT();
+
+	/*
+	 * sleepq_add() puts the current thread on this cv's sleep queue with SLEEPQ_CONDVAR
+	 * (not interruptible) and records the lock so that a later wakeup is required to
+	 * hold the same lock. The timeout is armed by sleepq_set_timeout_sbt() on the very
+	 * next line while the chain lock is still held, which guarantees the per-thread
+	 * callout cannot fire before the thread is actually on the queue.
+	 */
+	sleepq_add(cvp, lock, cvp->cv_description, SLEEPQ_CONDVAR, 0);
+	/*
+	 * Arm the timeout while the sleepq chain lock is still held and the thread is
+	 * already on the queue, which is what sleepq_set_timeout_sbt() requires. The callout
+	 * is reset on the current CPU with C_PRECALC | C_DIRECT_EXEC so that expiry runs
+	 * sleepq_timeout() directly.
+	 */
+	sleepq_set_timeout_sbt(cvp, sbt, pr, flags);
+	if (lock != &Giant.lock_object) {
+		if (class->lc_flags & LC_SLEEPABLE)
+			sleepq_release(cvp);
+		WITNESS_SAVE(lock, lock_witness);
+		lock_state = class->lc_unlock(lock);
+		if (class->lc_flags & LC_SLEEPABLE)
+			sleepq_lock(cvp);
+	}
+	/*
+	 * Block and then clear the timeout state, returning EWOULDBLOCK if td_sleeptimo had
+	 * already passed by the time the thread was resumed.
+	 */
+	rval = sleepq_timedwait(cvp, 0);
+
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW))
+		ktrcsw(0, 0, wmesg);
+#endif
+	PICKUP_GIANT();
+	if (lock != &Giant.lock_object) {
+		class->lc_lock(lock, lock_state);
+		WITNESS_RESTORE(lock, lock_witness);
+	}
+
+	return (rval);
+}
+
+/*
+ * Wait on a condition variable for (at most) the value specified in sbt 
+ * argument, allowing interruption by signals.
+ * Returns 0 if the thread was resumed by cv_signal or cv_broadcast,
+ * EWOULDBLOCK if the timeout expires, and EINTR or ERESTART if a signal
+ * was caught.
+ */
+/*
+ * Timed and interruptible variant: the thread can be woken by
+ * cv_signal()/cv_broadcast(), by a caught signal, or by the timeout expiring. Returns 0,
+ * EWOULDBLOCK, EINTR or ERESTART. The lock is re-acquired on every return path.
+ */
+int
+_cv_timedwait_sig_sbt(struct cv *cvp, struct lock_object *lock,
+    sbintime_t sbt, sbintime_t pr, int flags)
+{
+	/*
+	 * WITNESS_SAVE_DECL(lock_witness) reserves the witness save slot for the
+	 * lc_unlock()/lc_lock() window in this timed, signal-interruptible variant. Without
+	 * it, witness would see the lock as held by this thread across the sleep and could
+	 * misreport ownership.
+	 */
+	WITNESS_SAVE_DECL(lock_witness);
+#ifdef KTRACE
+	char wmesg[WMESGLEN + 1];
+#endif
+	struct lock_class *class;
+	struct thread *td __ktrace_used;
+	int lock_state, rval;
+
+	/*
+	 * Cache curthread and validate with CV_ASSERT() that the thread is running and that
+	 * cv and lock are non-NULL, then WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, ...) with
+	 * the cv description so lock-order diagnostics identify the condition variable.
+	 */
+	td = curthread;
+	CV_ASSERT(cvp, lock, td);
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, lock,
+	    "Waiting on \"%s\"", cvp->cv_description);
+
+	/*
+	 * If the scheduler has been stopped, no callout can run and no signal can be
+	 * delivered, so the wait is bypassed and 0 is returned. Callers such as the ZFS SPL
+	 * wrappers in sys/contrib/openzfs/include/os/freebsd/spl/sys/condvar.h treat 0 as a
+	 * successful wakeup.
+	 */
+	if (SCHEDULER_STOPPED())
+		return (0);
+
+/*
+ * KTRACE context-switch tracing: with KTR_CSW enabled the cv description is copied into
+ * wmesg with strlcpy() and ktrcsw(1, 0, wmesg) records the sleep (see
+ * sys/kern/kern_ktrace.c); otherwise wmesg is cleared so the matching ktrcsw(0, 0,
+ * wmesg) after the wakeup always uses a valid string.
+ */
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW)) {
+		strlcpy(wmesg, cv_wmesg(cvp), sizeof(wmesg));
+		ktrcsw(1, 0, wmesg);
+	} else {
+		wmesg[0] = '\0';
+	}
+#endif
+
+	/*
+	 * Resolve the lock_class vector and take the sleep queue chain lock for this cv with
+	 * sleepq_lock(). lock_state is initialized to 0 because it is only meaningful on the
+	 * non-Giant path where lc_unlock() returns a saved state for lc_lock().
+	 */
+	class = LOCK_CLASS(lock);
+	lock_state = 0;
+	sleepq_lock(cvp);
+
+	/*
+	 * CV_WAITERS_INC() keeps cv_waiters bounded by CV_WAITERS_BOUND so cv_signal() can
+	 * skip the chain lock entirely when nobody waits. The Giant case only asserts
+	 * ownership; DROP_GIANT() releases Giant if this thread held it, which must happen
+	 * before the thread is allowed to block on the sleep queue.
+	 */
+	CV_WAITERS_INC(cvp);
+	if (lock == &Giant.lock_object)
+		mtx_assert(&Giant, MA_OWNED);
+	/*
+	 * sleepq_add() enqueues the thread with SLEEPQ_CONDVAR | SLEEPQ_INTERRUPTIBLE, which
+	 * sets TDF_SINTR on the thread so that signal delivery can abort the wait through
+	 * sleepq_abort() in sys/kern/subr_sleepqueue.c. The timeout is armed immediately
+	 * afterwards while the chain lock is still held, so the callout cannot race ahead of
+	 * the enqueue.
+	 */
+	DROP_GIANT();
+
+	/*
+	 * Enqueue with both SLEEPQ_CONDVAR and SLEEPQ_INTERRUPTIBLE, then arm the callout
+	 * timeout before the caller's lock is released. Ordering matters: the timeout must
+	 * be set while the thread is on the sleep queue and the chain lock is held.
+	 */
+	sleepq_add(cvp, lock, cvp->cv_description, SLEEPQ_CONDVAR |
+	    SLEEPQ_INTERRUPTIBLE, 0);
+	sleepq_set_timeout_sbt(cvp, sbt, pr, flags);
+	if (lock != &Giant.lock_object) {
+		if (class->lc_flags & LC_SLEEPABLE)
+			sleepq_release(cvp);
+		WITNESS_SAVE(lock, lock_witness);
+		lock_state = class->lc_unlock(lock);
+		if (class->lc_flags & LC_SLEEPABLE)
+			sleepq_lock(cvp);
+	}
+	/*
+	 * Block, checking signals first and then the timeout. sleepq_timedwait_sig() always
+	 * evaluates both so that td_sleeptimo is cleared even when a signal wins the race,
+	 * and prefers the signal result over the timeout result.
+	 */
+	rval = sleepq_timedwait_sig(cvp, 0);
+
+#ifdef KTRACE
+	if (KTRPOINT(td, KTR_CSW))
+		ktrcsw(0, 0, wmesg);
+#endif
+	PICKUP_GIANT();
+	if (lock != &Giant.lock_object) {
+		class->lc_lock(lock, lock_state);
+		WITNESS_RESTORE(lock, lock_witness);
+	}
+
+	return (rval);
+}
+
+/*
+ * Signal a condition variable, wakes up one waiting thread.  Note that this may
+ * also result in additional threads being made runnable.  Should be called with
+ * the same mutex as was passed to cv_wait held.
+ */
+/*
+ * Wake one thread waiting on the condition variable. The first test of cv_waiters is a
+ * lockless fast path: if no thread has ever announced a wait, return without touching
+ * the sleep queue chain lock at all. The counter is re-checked under the chain lock to
+ * close the race with a thread that is between CV_WAITERS_INC() and sleepq_add(). Should
+ * be called with the same lock that was passed to the cv_wait*() calls.
+ */
+void
+cv_signal(struct cv *cvp)
+{
+	if (cvp->cv_waiters == 0)
+		return;
+	sleepq_lock(cvp);
+	if (cvp->cv_waiters == 0) {
+		sleepq_release(cvp);
+		return;
+	}
+	/*
+	 * When the hint counter has saturated at CV_WAITERS_BOUND it no longer tracks
+	 * anything, so the sleep queue is consulted directly. If no sleep queue exists for
+	 * this wait channel there is provably nobody waiting, and the counter is reset to
+	 * zero so that later cv_signal() calls can take the fast path again.
+	 */
+	if (cvp->cv_waiters == CV_WAITERS_BOUND && sleepq_lookup(cvp) == NULL) {
+		cvp->cv_waiters = 0;
+		sleepq_release(cvp);
+	} else {
+		if (cvp->cv_waiters < CV_WAITERS_BOUND)
+			cvp->cv_waiters--;
+		/*
+		 * Wake the highest-priority waiter. SLEEPQ_DROP is passed so that
+		 * sleepq_signal() releases the chain lock itself when it had to take the thread
+		 * lock to make the waiter runnable, avoiding recursive acquisition of the spin
+		 * lock.
+		 */
+		sleepq_signal(cvp, SLEEPQ_CONDVAR | SLEEPQ_DROP, 0, 0);
+	}
+}
+
+/*
+ * Broadcast a signal to a condition variable.  Wakes up all waiting threads.
+ * Should be called with the same mutex as was passed to cv_wait held.
+ */
+/*
+ * Wake every thread waiting on the condition variable; cv_broadcast() in
+ * sys/sys/condvar.h is a macro for this function with pri 0. Unlike cv_signal() the
+ * counter is cleared unconditionally under the chain lock, because after a broadcast no
+ * thread should still be considered a waiter. Should be called with the same lock that
+ * was passed to the cv_wait*() calls.
+ */
+void
+cv_broadcastpri(struct cv *cvp, int pri)
+{
+	if (cvp->cv_waiters == 0)
+		return;
+	/*
+	 * XXX sleepq_broadcast pri argument changed from -1 meaning
+	 * no pri to 0 meaning no pri.
+	 */
+	/*
+	 * Historic callers passed -1 to mean 'do not change the resumed thread's priority';
+	 * sleepq_broadcast() now uses 0 for that, so the legacy value is translated here
+	 * rather than in every caller.
+	 */
+	if (pri == -1)
+		pri = 0;
+	sleepq_lock(cvp);
+	/*
+	 * Re-check the hint under the chain lock before doing the broadcast. Clearing
+	 * cv_waiters to zero here is what makes a subsequent cv_signal() take its lockless
+	 * fast path until the next thread announces a wait.
+	 */
+	if (cvp->cv_waiters > 0) {
+		cvp->cv_waiters = 0;
+		sleepq_broadcast(cvp, SLEEPQ_CONDVAR, pri, 0);
+	}
+	sleepq_release(cvp);
+}

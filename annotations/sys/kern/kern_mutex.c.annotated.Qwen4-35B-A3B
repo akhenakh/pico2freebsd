@@ -1,0 +1,2110 @@
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Copyright (c) 1998 Berkeley Software Design, Inc. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Berkeley Software Design Inc's name may not be used to endorse or
+ *    promote products derived from this software without specific prior
+ *    written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY BERKELEY SOFTWARE DESIGN INC ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL BERKELEY SOFTWARE DESIGN INC BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ *
+ *	from BSDI $Id: mutex_witness.c,v 1.1.2.20 2000/04/27 03:10:27 cp Exp $
+ *	and BSDI $Id: synch_machdep.c,v 2.3.2.39 2000/04/27 03:10:25 cp Exp $
+ */
+
+/*
+ * Machine-independent core of the FreeBSD kernel mutex implementation. This file
+ * supplies the two mutex classes (MTX_DEF sleep mutexes and MTX_SPIN spin mutexes),
+ * their struct lock_class vtables used by witness and lock profiling, the out-of-line
+ * slow paths that the inline __mtx_* macros in sys/sys/mutex.h call into, the per-thread
+ * td_lock spin mutex used by the scheduler and turnstile code, and the boot-time
+ * bring-up in mutex_init(). Blocking is delegated to the turnstile layer in
+ * sys/kern/subr_turnstile.c; the machine-dependent halves are
+ * spinlock_enter()/spinlock_exit() (for example sys/amd64/amd64/machdep.c) and the
+ * atomics from machine/atomic.h. See mutex(9) for the user-visible API.
+ */
+/*
+ * Machine independent bits of mutex implementation.
+ */
+
+/*
+ * Compiler attribute and helper macros: __noinline on _mtx_lock_indefinite_check(), the
+ * __predict_true()/__predict_false() branch hints that steer the spin loops, and
+ * __containerof() used by mtxlock2mtx() below.
+ */
+#include <sys/cdefs.h>
+/*
+ * Kernel config option header; defines NO_ADAPTIVE_MUTEXES when adaptive spinning is
+ * disabled, which the #if at line 75 converts into the ADAPTIVE_MUTEXES macro that gates
+ * the owner-spinning code in __mtx_lock_sleep().
+ */
+#include "opt_adaptive_mutexes.h"
+/*
+ * Kernel config option header; enables DDB, which compiles in db_show_mtx() and the
+ * .lc_ddb_show hook of both lock classes.
+ */
+#include "opt_ddb.h"
+/*
+ * Kernel config option header; enables HWPMC_HOOKS, activating the
+ * PMC_SOFT_DEFINE()/PMC_SOFT_CALL() soft event that counts lock acquisitions which had
+ * to spin or sleep.
+ */
+#include "opt_hwpmc_hooks.h"
+/*
+ * Kernel config option header; brings in the scheduler options (SCHED_4BSD/SCHED_ULE,
+ * PREEMPTION) whose entry points call thread_lock_block(), thread_lock_set() and friends
+ * on td_lock.
+ */
+#include "opt_sched.h"
+
+/*
+ * Basic kernel parameters and the standard type and rounding macros used throughout the
+ * lock code.
+ */
+#include <sys/param.h>
+/*
+ * Core kernel prototypes plus __read_frequently on the lock_delay_config tunables,
+ * __exclusive_cache_line on Giant, SCHEDULER_STOPPED() (checked in every slow path
+ * here), and printf() used by the indefinite-spin diagnostics.
+ */
+#include <sys/systm.h>
+/*
+ * Bus and device framework declarations, part of the header set needed to initialise the
+ * cdev lock (devmtx) in mutex_init().
+ */
+#include <sys/bus.h>
+/*
+ * Character device declarations, including the global devmtx mutex that mutex_init()
+ * initialises as an MTX_DEF sleep lock.
+ */
+#include <sys/conf.h>
+/*
+ * Debugger hooks; supplies kdb_active, which suppresses the idle-thread KASSERTs and
+ * keeps _mtx_lock_indefinite_check() from panicking while the debugger is running.
+ */
+#include <sys/kdb.h>
+/*
+ * Kernel global state and the sysinit machinery; provides dumping and the boot context
+ * in which mutex_init() runs.
+ */
+#include <sys/kernel.h>
+/*
+ * Kernel trace points: CTR1/CTR3/CTR4 KTR_LOCK messages in the sleep and spin slow
+ * paths, and KTR_STATE0/KTR_STATE1 scheduler state transitions that mark a thread as
+ * spinning or running.
+ */
+#include <sys/ktr.h>
+/*
+ * The generic lock framework: struct lock_class, struct lock_object, the LO_* and LC_*
+ * flags, LOP_* witness operation flags, LOCK_CLASS(), lock_init()/lock_destroy(), the
+ * spinlock_enter()/spinlock_exit() prototypes, and the lock_delay()/struct
+ * lock_delay_arg adaptive backoff helpers.
+ */
+#include <sys/lock.h>
+/*
+ * Memory allocation interface, needed by the lockstat and lock profiling infrastructure
+ * that the LOCKSTAT_* and lock_profile_* calls in this file drive.
+ */
+#include <sys/malloc.h>
+/*
+ * The mutex API and its internals: struct mtx, the
+ * MTX_DEF/MTX_SPIN/MTX_RECURSE/MTX_NOWITNESS/MTX_DUPOK/MTX_NOPROFILE/MTX_NEW/MTX_QUIET
+ * option bits, the MTX_UNOWNED/MTX_RECURSED/MTX_CONTESTED/MTX_DESTROYED state words,
+ * MTX_FLAGMASK, and the inline __mtx_* macros whose out-of-line bodies are defined here.
+ */
+#include <sys/mutex.h>
+/*
+ * struct thread and struct proc: curthread, TD_LOCKS_INC()/TD_LOCKS_DEC() lock
+ * accounting, TD_IS_RUNNING() for adaptive spinning, TD_IS_IDLETHREAD() in the
+ * assertions, THREAD_CONTENDS_ON_LOCK()/THREAD_CONTENTION_DONE(), and the
+ * td_lock/td_name fields used below.
+ */
+#include <sys/proc.h>
+/*
+ * Process resource accounting definitions (struct pstats and friends), part of the
+ * process state referenced by the lock owner reporting and thread bookkeeping.
+ */
+#include <sys/resourcevar.h>
+/*
+ * Scheduler interface; provides the scheduler state behind TD_IS_RUNNING() and
+ * sched_tdname() used in the KTR_STATE spin messages.
+ */
+#include <sys/sched.h>
+/*
+ * String buffer interface, needed by the lockstat and witness reporting code that the
+ * LOCKSTAT_* macros in this file invoke.
+ */
+#include <sys/sbuf.h>
+/*
+ * Symmetric multiprocessing definitions; supplies the SMP configuration context for the
+ * spin mutex paths guarded by #ifdef SMP below.
+ */
+#include <sys/smp.h>
+/*
+ * sysctl interface: SYSCTL_NODE, SYSCTL_U16, SYSCTL_INT and the CTLFLAG_* bits used to
+ * expose the debug.mtx and debug.mtx_spin backoff tunables.
+ */
+#include <sys/sysctl.h>
+/*
+ * Turnstile declarations, including TS_EXCLUSIVE_QUEUE passed to turnstile_wait() and
+ * turnstile_broadcast() when a sleep mutex is contended.
+ */
+#include <sys/turnstile.h>
+/*
+ * VM statistics counters; part of the header set required by the lock statistics
+ * infrastructure.
+ */
+#include <sys/vmmeter.h>
+/*
+ * Lock profiling hooks: lock_profile_obtain_lock_failed(), lock_profile_release_lock()
+ * and the LOCKSTAT_PROFILE_* macros that record contention and wait time for both mutex
+ * classes.
+ */
+#include <sys/lock_profile.h>
+
+/*
+ * Architecture atomic primitives: atomic_fcmpset_ptr() for the uncontended acquire and
+ * the MTX_CONTESTED set, atomic_set_ptr()/atomic_clear_ptr() for MTX_RECURSED,
+ * atomic_load_acq_ptr()/atomic_store_rel_ptr() for td_lock, and
+ * atomic_thread_fence_acq() in thread_lock_block_wait().
+ */
+#include <machine/atomic.h>
+/*
+ * Architecture bus space definitions, part of the machine header set required by this
+ * file.
+ */
+#include <machine/bus.h>
+/*
+ * Architecture CPU interface; supplies cpu_spinwait() and cpu_lock_delay() used by the
+ * spin loops and by _mtx_lock_indefinite_check().
+ */
+#include <machine/cpu.h>
+
+/*
+ * DDB debugger interface: db_printf() and the DB_SHOW_COMMAND infrastructure behind
+ * db_show_mtx().
+ */
+#include <ddb/ddb.h>
+
+/*
+ * Internal devfs declarations for the cdev structures whose lock (devmtx) is initialised
+ * in mutex_init().
+ */
+#include <fs/devfs/devfs_int.h>
+
+/*
+ * Virtual memory definitions, part of the header set required by the vm state consulted
+ * from the lock statistics and panic paths.
+ */
+#include <vm/vm.h>
+/* External VM interfaces, part of the same header set. */
+#include <vm/vm_extern.h>
+
+/*
+ * Adaptive mutexes are the default on SMP. Unless the kernel was built with
+ * NO_ADAPTIVE_MUTEXES, a contended sleep mutex acquisition first spins while the owner
+ * is running on another CPU, and only then blocks on a turnstile; this is the
+ * ADAPTIVE_MUTEXES blocks inside __mtx_lock_sleep().
+ */
+#if defined(SMP) && !defined(NO_ADAPTIVE_MUTEXES)
+/*
+ * ADAPTIVE_MUTEXES is the internal switch that enables the adaptive spinning behaviour
+ * of sleep mutexes: before blocking on a turnstile, __mtx_lock_sleep() spins with
+ * lock_delay() while the current owner is still running on another CPU. It is derived
+ * here from the kernel options SMP and NO_ADAPTIVE_MUTEXES (opt_adaptive_mutexes.h)
+ * rather than being set directly by drivers, so a UP kernel or a kernel built with
+ * options NO_ADAPTIVE_MUTEXES compiles out the owner-is-running spin loop and the
+ * per-mutex backoff tuning knobs. Everything guarded by this macro (the mtx_delay sysctl
+ * node, lock_delay_arg_init(), the TD_IS_RUNNING(owner) checks) is a performance
+ * heuristic only; correctness of the lock does not depend on it.
+ */
+#define	ADAPTIVE_MUTEXES
+#endif
+
+/*
+ * Defines the lock.failed PMC soft event so hardware performance counters can count
+ * mutex acquisitions that had to spin or sleep; the matching PMC_SOFT_CALL() sites are
+ * in __mtx_lock_sleep(), _mtx_lock_spin_cookie() and thread_lock_flags_.
+ */
+#ifdef HWPMC_HOOKS
+/*
+ * Hardware performance monitoring counter support: supplies PMC_SOFT_DEFINE() and
+ * PMC_SOFT_CALL() used below to register and fire the soft event lock.failed, which
+ * counts mutex acquisitions that could not be satisfied by the fast path and had to spin
+ * or sleep.
+ */
+#include <sys/pmckern.h>
+PMC_SOFT_DEFINE( , , lock, failed);
+#endif
+
+/*
+ * Return the mutex address when the lock cookie address is provided.
+ * This functionality assumes that struct mtx* have a member named mtx_lock.
+ */
+/*
+ * Recovers the enclosing struct mtx from a pointer to its mtx_lock member. Every
+ * out-of-line entry point below takes the volatile uintptr_t cookie that the inline
+ * macros in sys/sys/mutex.h pass rather than a struct mtx *, so this __containerof() is
+ * the single place that relationship is encoded.
+ */
+#define	mtxlock2mtx(c)	(__containerof(c, struct mtx, mtx_lock))
+
+/*
+ * Internal utility macros.
+ */
+/*
+ * True when the lock word holds exactly MTX_UNOWNED: no owner, and neither MTX_RECURSED
+ * nor MTX_CONTESTED set.
+ */
+#define mtx_unowned(m)	((m)->mtx_lock == MTX_UNOWNED)
+
+/*
+ * True for the MTX_DESTROYED sentinel left behind by _mtx_destroy(). Every lock and
+ * unlock entry point KASSERTs against it so that use-after-destroy is caught at the
+ * first operation rather than corrupting a later owner.
+ */
+#define	mtx_destroyed(m) ((m)->mtx_lock == MTX_DESTROYED)
+
+/*
+ * Forward declarations of the lock_class method implementations below. They are
+ * installed into lock_class_mtx_sleep and lock_class_mtx_spin and are called generically
+ * by witness, lock profiling and the debugger, which only have a struct lock_object * to
+ * work with.
+ */
+static void	assert_mtx(const struct lock_object *lock, int what);
+#ifdef DDB
+static void	db_show_mtx(const struct lock_object *lock);
+#endif
+static void	lock_mtx(struct lock_object *lock, uintptr_t how);
+static void	lock_spin(struct lock_object *lock, uintptr_t how);
+static int	trylock_mtx(struct lock_object *lock, uintptr_t how);
+static int	trylock_spin(struct lock_object *lock, uintptr_t how);
+#ifdef KDTRACE_HOOKS
+static int	owner_mtx(const struct lock_object *lock,
+		    struct thread **owner);
+#endif
+static uintptr_t unlock_mtx(struct lock_object *lock);
+static uintptr_t unlock_spin(struct lock_object *lock);
+
+/*
+ * Lock classes for sleep and spin mutexes.
+ */
+/*
+ * Lock class descriptor for MTX_DEF sleep mutexes. LC_SLEEPLOCK tells witness and the
+ * lock profiler that acquisition may block; LC_RECURSABLE marks the class as supporting
+ * recursion. The lc_* members are the generic entry points witness uses, so they simply
+ * dispatch to the mutex-specific helpers defined further down. Note that lc_assert,
+ * lc_ddb_show and lc_owner are shared with the spin class.
+ */
+struct lock_class lock_class_mtx_sleep = {
+	.lc_name = "sleep mutex",
+	.lc_flags = LC_SLEEPLOCK | LC_RECURSABLE,
+	.lc_assert = assert_mtx,
+#ifdef DDB
+	.lc_ddb_show = db_show_mtx,
+#endif
+	.lc_lock = lock_mtx,
+	.lc_trylock = trylock_mtx,
+	.lc_unlock = unlock_mtx,
+#ifdef KDTRACE_HOOKS
+	.lc_owner = owner_mtx,
+#endif
+};
+/*
+ * Lock class descriptor for MTX_SPIN mutexes. LC_SPINLOCK marks the class as
+ * non-sleepable, which is what makes witness and the scheduler treat these acquisitions
+ * as critical sections; only lock, trylock and unlock differ from the sleep class.
+ */
+struct lock_class lock_class_mtx_spin = {
+	.lc_name = "spin mutex",
+	.lc_flags = LC_SPINLOCK | LC_RECURSABLE,
+	.lc_assert = assert_mtx,
+#ifdef DDB
+	.lc_ddb_show = db_show_mtx,
+#endif
+	.lc_lock = lock_spin,
+	.lc_trylock = trylock_spin,
+	.lc_unlock = unlock_spin,
+#ifdef KDTRACE_HOOKS
+	.lc_owner = owner_mtx,
+#endif
+};
+
+/*
+ * Adaptive backoff configuration for sleep mutexes. With MUTEX_CUSTOM_BACKOFF the kernel
+ * gets its own debug.mtx sysctl node and its own struct lock_delay_config (base and max
+ * as u_short), and LOCK_DELAY_SYSINIT_DEFAULT() installs the compiled-in defaults at
+ * boot. Otherwise mtx_delay aliases the global locks_delay from sys/kern/subr_lock.c so
+ * all lock classes share one backoff profile.
+ */
+#ifdef ADAPTIVE_MUTEXES
+#ifdef MUTEX_CUSTOM_BACKOFF
+static SYSCTL_NODE(_debug, OID_AUTO, mtx, CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
+    "mtx debugging");
+
+static struct lock_delay_config __read_frequently mtx_delay;
+
+SYSCTL_U16(_debug_mtx, OID_AUTO, delay_base, CTLFLAG_RW, &mtx_delay.base,
+    0, "");
+SYSCTL_U16(_debug_mtx, OID_AUTO, delay_max, CTLFLAG_RW, &mtx_delay.max,
+    0, "");
+
+LOCK_DELAY_SYSINIT_DEFAULT(mtx_delay);
+#else
+/*
+ * When MUTEX_CUSTOM_BACKOFF is not compiled in, sleep mutexes share the single global
+ * backoff configuration locks_delay (defined in sys/kern/subr_lock.c and exposed as the
+ * debug.locks.delay_base / debug.locks.delay_max sysctls) instead of getting their own
+ * debug.mtx.delay_* knobs. The alias keeps the call sites in __mtx_lock_sleep()
+ * identical in both configurations; lock_delay_arg_init() copies base and max out of
+ * this struct lock_delay_config into the per-acquisition struct lock_delay_arg.
+ */
+#define mtx_delay	locks_delay
+#endif
+#endif
+
+/*
+ * Same idea for spin mutexes, but with a dedicated debug.mtx_spin node and int-typed
+ * delay_base/delay_max sysctls; without MUTEX_SPIN_CUSTOM_BACKOFF mtx_spin_delay aliases
+ * the global locks_delay.
+ */
+#ifdef MUTEX_SPIN_CUSTOM_BACKOFF
+static SYSCTL_NODE(_debug, OID_AUTO, mtx_spin,
+    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
+    "mtx spin debugging");
+
+static struct lock_delay_config __read_frequently mtx_spin_delay;
+
+SYSCTL_INT(_debug_mtx_spin, OID_AUTO, delay_base, CTLFLAG_RW,
+    &mtx_spin_delay.base, 0, "");
+SYSCTL_INT(_debug_mtx_spin, OID_AUTO, delay_max, CTLFLAG_RW,
+    &mtx_spin_delay.max, 0, "");
+
+LOCK_DELAY_SYSINIT_DEFAULT(mtx_spin_delay);
+#else
+/*
+ * Same aliasing as mtx_delay above, but for spin mutexes: without MUTEX_CUSTOM_BACKOFF
+ * the spin-mutex backoff parameters come from the shared locks_delay configuration
+ * rather than from a dedicated debug.mtx_spin.delay_* sysctl node. This is the struct
+ * lock_delay_config passed to lock_delay_arg_init() in _mtx_lock_spin_cookie() and
+ * thread_lock_flags_().
+ */
+#define mtx_spin_delay	locks_delay
+#endif
+
+/*
+ * System-wide mutexes
+ */
+/*
+ * System-wide spin mutex that is deliberately left permanently owned by mutex_init().
+ * Parking a thread's td_lock on it makes any thread_lock() on that thread spin forever,
+ * which is how the scheduler and turnstile code temporarily disable a thread's lock
+ * while it is being moved.
+ */
+struct mtx blocked_lock;
+/*
+ * The legacy Giant lock. __exclusive_cache_line keeps it on its own cache line because
+ * it is touched by nearly every CPU during boot and by any driver that has not been
+ * converted to fine-grained locking.
+ */
+struct mtx __exclusive_cache_line Giant;
+
+/*
+ * Prototype for the spin watchdog defined near the end of this file; declared early
+ * because both spin slow paths call it.
+ */
+static void _mtx_lock_indefinite_check(struct mtx *, struct lock_delay_arg *);
+
+/*
+ * lc_assert implementation shared by both mutex classes. Generic lock code may request
+ * LA_LOCKED meaning held in some mode, while other callers use the stricter LA_XLOCKED
+ * (the MA_OWNED equivalent). Because a mutex is never shared, LA_LOCKED is translated
+ * into LA_XLOCKED before handing off to mtx_assert(), so both conventions work
+ * uniformly.
+ */
+static void
+assert_mtx(const struct lock_object *lock, int what)
+{
+
+	/*
+	 * Treat LA_LOCKED as if LA_XLOCKED was asserted.
+	 *
+	 * Some callers of lc_assert uses LA_LOCKED to indicate that either
+	 * a shared lock or write lock was held, while other callers uses
+	 * the more strict LA_XLOCKED (used as MA_OWNED).
+	 *
+	 * Mutex is the only lock class that can not be shared, as a result,
+	 * we can reasonably consider the caller really intends to assert
+	 * LA_XLOCKED when they are asserting LA_LOCKED on a mutex object.
+	 */
+	if (what & LA_LOCKED) {
+		what &= ~LA_LOCKED;
+		what |= LA_XLOCKED;
+	}
+	mtx_assert((const struct mtx *)lock, what);
+}
+
+/*
+ * lc_lock for the sleep class: the generic witness and lock-profiling acquire path
+ * funnels into mtx_lock().
+ */
+static void
+lock_mtx(struct lock_object *lock, uintptr_t how)
+{
+
+	mtx_lock((struct mtx *)lock);
+}
+
+/*
+ * lc_lock for the spin class. mtx_lock_spin() enters the critical section through
+ * spinlock_enter() before attempting the acquire, so the per-CPU critical nesting count
+ * is correct even if we end up spinning.
+ */
+static void
+lock_spin(struct lock_object *lock, uintptr_t how)
+{
+
+	mtx_lock_spin((struct mtx *)lock);
+}
+
+/*
+ * lc_trylock for the sleep class; returns non-zero on success, matching the
+ * mtx_trylock() convention.
+ */
+static int
+trylock_mtx(struct lock_object *lock, uintptr_t how)
+{
+
+	return (mtx_trylock((struct mtx *)lock));
+}
+
+/*
+ * lc_trylock for the spin class; mtx_trylock_spin() brackets the attempt with
+ * spinlock_enter()/spinlock_exit().
+ */
+static int
+trylock_spin(struct lock_object *lock, uintptr_t how)
+{
+
+	return (mtx_trylock_spin((struct mtx *)lock));
+}
+
+/*
+ * lc_unlock for the sleep class. The mtx_assert() documents the contract that generic
+ * unlock paths never observe a recursed mutex; the return value is unused by the generic
+ * callers.
+ */
+static uintptr_t
+unlock_mtx(struct lock_object *lock)
+{
+	struct mtx *m;
+
+	m = (struct mtx *)lock;
+	mtx_assert(m, MA_OWNED | MA_NOTRECURSED);
+	mtx_unlock(m);
+	return (0);
+}
+
+/*
+ * lc_unlock for the spin class; mtx_unlock_spin() releases the lock and then leaves the
+ * critical section.
+ */
+static uintptr_t
+unlock_spin(struct lock_object *lock)
+{
+	struct mtx *m;
+
+	m = (struct mtx *)lock;
+	mtx_assert(m, MA_OWNED | MA_NOTRECURSED);
+	mtx_unlock_spin(m);
+	return (0);
+}
+
+#ifdef KDTRACE_HOOKS
+/*
+ * lc_owner hook used by lockstat and witness to attribute a held mutex to its owner. The
+ * owner is the low bits of mtx_lock with MTX_FLAGMASK stripped off; returning 0 means
+ * the mutex is unowned, so callers can distinguish unowned from owned without a second
+ * read.
+ */
+static int
+owner_mtx(const struct lock_object *lock, struct thread **owner)
+{
+	const struct mtx *m;
+	uintptr_t x;
+
+	m = (const struct mtx *)lock;
+	x = m->mtx_lock;
+	*owner = (struct thread *)(x & ~MTX_FLAGMASK);
+	return (*owner != NULL);
+}
+#endif
+
+/*
+ * Function versions of the inlined __mtx_* macros.  These are used by
+ * modules and can also be called from assembly language if needed.
+ */
+/*
+ * Out-of-line body of mtx_lock(), used by loadable modules and by assembly callers that
+ * cannot expand the inline macros. The fast path is a single atomic compare-and-set
+ * through _mtx_obtain_lock_fetch(); only when that fails does control fall into
+ * __mtx_lock_sleep(). The KASSERTs reject locking a destroyed mutex, locking a
+ * spin-class mutex through the sleep API, and locking from the idle thread, which has no
+ * scheduler state; kdb_active and SCHEDULER_STOPPED() are exempt because the debugger
+ * and post-panic paths legitimately do so.
+ */
+void
+__mtx_lock_flags(volatile uintptr_t *c, int opts, const char *file, int line)
+{
+	struct mtx *m;
+	uintptr_t tid, v;
+
+	m = mtxlock2mtx(c);
+
+	KASSERT(kdb_active != 0 || SCHEDULER_STOPPED() ||
+	    !TD_IS_IDLETHREAD(curthread),
+	    ("mtx_lock() by idle thread %p on mutex %p @ %s:%d",
+	    curthread, m, file, line));
+	KASSERT(m->mtx_lock != MTX_DESTROYED,
+	    ("mtx_lock() of destroyed mutex %p @ %s:%d", m, file, line));
+	KASSERT(LOCK_CLASS(&m->lock_object) != &lock_class_mtx_spin,
+	    ("mtx_lock() of spin mutex %s @ %s:%d", m->lock_object.lo_name,
+	    file, line));
+	/*
+	 * Witness order check performed before acquisition. MTX_RECURSE is stripped because
+	 * recursion is not a separate lock-order event, and LOP_NEWORDER marks this as a
+	 * fresh acquisition rather than a re-entry.
+	 */
+	WITNESS_CHECKORDER(&m->lock_object, (opts & ~MTX_RECURSE) |
+	    LOP_NEWORDER | LOP_EXCLUSIVE, file, line, NULL);
+
+	/*
+	 * The current thread pointer doubles as the owner value stored in mtx_lock.
+	 * MTX_UNOWNED is passed as the expected value so that a failed compare-and-set
+	 * refreshes v with the actual lock word, which __mtx_lock_sleep() then uses to
+	 * decide between spinning and sleeping.
+	 */
+	tid = (uintptr_t)curthread;
+	v = MTX_UNOWNED;
+	if (!_mtx_obtain_lock_fetch(m, &v, tid))
+		_mtx_lock_sleep(m, v, opts, file, line);
+	else
+		LOCKSTAT_PROFILE_OBTAIN_LOCK_SUCCESS(adaptive__acquire,
+		    m, 0, 0, file, line);
+	LOCK_LOG_LOCK("LOCK", &m->lock_object, opts, m->mtx_recurse, file,
+	    line);
+	WITNESS_LOCK(&m->lock_object, (opts & ~MTX_RECURSE) | LOP_EXCLUSIVE,
+	    file, line);
+	TD_LOCKS_INC(curthread);
+}
+
+/*
+ * Out-of-line body of mtx_unlock(). The uncontended, unrecursed release is performed
+ * entirely inline by the macro in sys/sys/mutex.h, so this function is only reached when
+ * the mutex is recursed or contested, or when lock profiling needs to record the
+ * release.
+ */
+void
+__mtx_unlock_flags(volatile uintptr_t *c, int opts, const char *file, int line)
+{
+	struct mtx *m;
+
+	m = mtxlock2mtx(c);
+
+	KASSERT(m->mtx_lock != MTX_DESTROYED,
+	    ("mtx_unlock() of destroyed mutex %p @ %s:%d", m, file, line));
+	KASSERT(LOCK_CLASS(&m->lock_object) != &lock_class_mtx_spin,
+	    ("mtx_unlock() of spin mutex %s @ %s:%d", m->lock_object.lo_name,
+	    file, line));
+	WITNESS_UNLOCK(&m->lock_object, opts | LOP_EXCLUSIVE, file, line);
+	LOCK_LOG_LOCK("UNLOCK", &m->lock_object, opts, m->mtx_recurse, file,
+	    line);
+	mtx_assert(m, MA_OWNED);
+
+/*
+ * Under lock profiling the cookie plus the current thread are passed so the release can
+ * be attributed and timed; otherwise the plain __mtx_unlock() macro is used.
+ */
+#ifdef LOCK_PROFILING
+	__mtx_unlock_sleep(c, (uintptr_t)curthread, opts, file, line);
+#else
+	__mtx_unlock(m, curthread, opts, file, line);
+#endif
+	TD_LOCKS_DEC(curthread);
+}
+
+/*
+ * Out-of-line body of mtx_lock_spin(). spinlock_enter() is called before the acquire
+ * attempt so the critical-section nesting count stays correct even if we spin for a long
+ * time. On UP the whole SMP path collapses to a direct __mtx_lock_spin() call, since
+ * there is nothing to contend with.
+ */
+void
+__mtx_lock_spin_flags(volatile uintptr_t *c, int opts, const char *file,
+    int line)
+{
+	struct mtx *m;
+#ifdef SMP
+	uintptr_t tid, v;
+#endif
+
+	m = mtxlock2mtx(c);
+
+	KASSERT(m->mtx_lock != MTX_DESTROYED,
+	    ("mtx_lock_spin() of destroyed mutex %p @ %s:%d", m, file, line));
+	KASSERT(LOCK_CLASS(&m->lock_object) != &lock_class_mtx_sleep,
+	    ("mtx_lock_spin() of sleep mutex %s @ %s:%d",
+	    m->lock_object.lo_name, file, line));
+	/*
+	 * Recursion check: re-locking a mutex we already hold is only legal if the mutex was
+	 * declared LO_RECURSABLE or the caller passed MTX_RECURSE. MTX_RECURSE is then
+	 * cleared so it is not reported to witness as a distinct option.
+	 */
+	if (mtx_owned(m))
+		KASSERT((m->lock_object.lo_flags & LO_RECURSABLE) != 0 ||
+		    (opts & MTX_RECURSE) != 0,
+	    ("mtx_lock_spin: recursed on non-recursive mutex %s @ %s:%d\n",
+		    m->lock_object.lo_name, file, line));
+	opts &= ~MTX_RECURSE;
+	WITNESS_CHECKORDER(&m->lock_object, opts | LOP_NEWORDER | LOP_EXCLUSIVE,
+	    file, line, NULL);
+#ifdef SMP
+	spinlock_enter();
+	tid = (uintptr_t)curthread;
+	v = MTX_UNOWNED;
+	if (!_mtx_obtain_lock_fetch(m, &v, tid))
+		_mtx_lock_spin(m, v, opts, file, line);
+	else
+		LOCKSTAT_PROFILE_OBTAIN_SPIN_LOCK_SUCCESS(spin__acquire,
+		    m, 0, 0, file, line);
+#else
+	__mtx_lock_spin(m, curthread, opts, file, line);
+#endif
+	LOCK_LOG_LOCK("LOCK", &m->lock_object, opts, m->mtx_recurse, file,
+	    line);
+	WITNESS_LOCK(&m->lock_object, opts | LOP_EXCLUSIVE, file, line);
+}
+
+/*
+ * Out-of-line body of mtx_trylock_spin(). It returns success immediately when the
+ * scheduler is stopped, so post-panic and core-dump paths do not fail (or worse,
+ * deadlock) on locks held by a CPU that will never release them.
+ */
+int
+__mtx_trylock_spin_flags(volatile uintptr_t *c, int opts, const char *file,
+    int line)
+{
+	struct mtx *m;
+
+	if (SCHEDULER_STOPPED())
+		return (1);
+
+	m = mtxlock2mtx(c);
+
+	KASSERT(m->mtx_lock != MTX_DESTROYED,
+	    ("mtx_trylock_spin() of destroyed mutex %p @ %s:%d", m, file,
+	    line));
+	KASSERT(LOCK_CLASS(&m->lock_object) != &lock_class_mtx_sleep,
+	    ("mtx_trylock_spin() of sleep mutex %s @ %s:%d",
+	    m->lock_object.lo_name, file, line));
+	KASSERT((opts & MTX_RECURSE) == 0,
+	    ("mtx_trylock_spin: unsupp. opt MTX_RECURSE on mutex %s @ %s:%d\n",
+	    m->lock_object.lo_name, file, line));
+	if (__mtx_trylock_spin(m, curthread, opts, file, line)) {
+		LOCK_LOG_TRY("LOCK", &m->lock_object, opts, 1, file, line);
+		WITNESS_LOCK(&m->lock_object, opts | LOP_EXCLUSIVE, file, line);
+		return (1);
+	}
+	LOCK_LOG_TRY("LOCK", &m->lock_object, opts, 0, file, line);
+	return (0);
+}
+
+/*
+ * Out-of-line body of mtx_unlock_spin(). All of the real work of releasing a spin mutex
+ * is done inline by the __mtx_unlock_spin() macro; this function exists for modules and
+ * assembly callers and only adds the assertions, witness and lockstat bookkeeping.
+ */
+void
+__mtx_unlock_spin_flags(volatile uintptr_t *c, int opts, const char *file,
+    int line)
+{
+	struct mtx *m;
+
+	m = mtxlock2mtx(c);
+
+	KASSERT(m->mtx_lock != MTX_DESTROYED,
+	    ("mtx_unlock_spin() of destroyed mutex %p @ %s:%d", m, file,
+	    line));
+	KASSERT(LOCK_CLASS(&m->lock_object) != &lock_class_mtx_sleep,
+	    ("mtx_unlock_spin() of sleep mutex %s @ %s:%d",
+	    m->lock_object.lo_name, file, line));
+	WITNESS_UNLOCK(&m->lock_object, opts | LOP_EXCLUSIVE, file, line);
+	LOCK_LOG_LOCK("UNLOCK", &m->lock_object, opts, m->mtx_recurse, file,
+	    line);
+	mtx_assert(m, MA_OWNED);
+
+	__mtx_unlock_spin(m);
+}
+
+/*
+ * The important part of mtx_trylock{,_flags}()
+ * Tries to acquire lock `m.'  If this function is called on a mutex that
+ * is already owned, it will recursively acquire the lock.
+ */
+/*
+ * Core of mtx_trylock(). Unlike the spin variants this one may recurse: if the lock word
+ * already names the current thread and the mutex is LO_RECURSABLE or MTX_RECURSE was
+ * passed, mtx_recurse is incremented and MTX_RECURSED set instead of failing. Otherwise
+ * a failed compare-and-set simply returns 0; this function never blocks.
+ */
+int
+_mtx_trylock_flags_int(struct mtx *m, int opts LOCK_FILE_LINE_ARG_DEF)
+{
+	struct thread *td;
+	uintptr_t tid, v;
+#ifdef LOCK_PROFILING
+	uint64_t waittime = 0;
+	int contested = 0;
+#endif
+	int rval;
+	bool recursed;
+
+	td = curthread;
+	tid = (uintptr_t)td;
+	if (SCHEDULER_STOPPED())
+		return (1);
+
+	KASSERT(kdb_active != 0 || !TD_IS_IDLETHREAD(td),
+	    ("mtx_trylock() by idle thread %p on mutex %p @ %s:%d",
+	    curthread, m, file, line));
+	KASSERT(m->mtx_lock != MTX_DESTROYED,
+	    ("mtx_trylock() of destroyed mutex %p @ %s:%d", m, file, line));
+	KASSERT(LOCK_CLASS(&m->lock_object) != &lock_class_mtx_spin,
+	    ("mtx_trylock() of spin mutex %s @ %s:%d", m->lock_object.lo_name,
+	    file, line));
+
+	rval = 1;
+	recursed = false;
+	v = MTX_UNOWNED;
+	/*
+	 * Retry loop around the atomic acquire. _mtx_obtain_lock_fetch() refreshes v on
+	 * failure, so v == MTX_UNOWNED means the lock changed under us and the
+	 * compare-and-set should be retried; a non-zero v that is not our tid means someone
+	 * else owns it and the trylock fails with rval = 0.
+	 */
+	for (;;) {
+		if (_mtx_obtain_lock_fetch(m, &v, tid))
+			break;
+		if (v == MTX_UNOWNED)
+			continue;
+		if (v == tid &&
+		    ((m->lock_object.lo_flags & LO_RECURSABLE) != 0 ||
+		    (opts & MTX_RECURSE) != 0)) {
+			m->mtx_recurse++;
+			atomic_set_ptr(&m->mtx_lock, MTX_RECURSED);
+			recursed = true;
+			break;
+		}
+		rval = 0;
+		break;
+	}
+
+	opts &= ~MTX_RECURSE;
+
+	LOCK_LOG_TRY("LOCK", &m->lock_object, opts, rval, file, line);
+	if (rval) {
+		WITNESS_LOCK(&m->lock_object, opts | LOP_EXCLUSIVE | LOP_TRYLOCK,
+		    file, line);
+		TD_LOCKS_INC(curthread);
+		if (!recursed)
+			LOCKSTAT_PROFILE_OBTAIN_LOCK_SUCCESS(adaptive__acquire,
+			    m, contested, waittime, file, line);
+	}
+
+	return (rval);
+}
+
+/*
+ * Cookie-based wrapper around _mtx_trylock_flags_int() for modules and assembly callers;
+ * converts the mtx_lock pointer back into a struct mtx * and forwards the file/line
+ * pair.
+ */
+int
+_mtx_trylock_flags_(volatile uintptr_t *c, int opts, const char *file, int line)
+{
+	struct mtx *m;
+
+	m = mtxlock2mtx(c);
+	return (_mtx_trylock_flags_int(m, opts LOCK_FILE_LINE_ARG));
+}
+
+/*
+ * __mtx_lock_sleep: the tougher part of acquiring an MTX_DEF lock.
+ *
+ * We call this if the lock is either contested (i.e. we need to go to
+ * sleep waiting for it), or if we need to recurse on it.
+ */
+/*
+ * Slow path for MTX_DEF acquisition, reached only when the lock is contested or must be
+ * recursed. It handles recursion first, then (with ADAPTIVE_MUTEXES) spins while the
+ * owner is running on another CPU, and finally blocks on a turnstile. The v argument is
+ * the lock word observed by the caller's failed compare-and-set and may be stale, so
+ * MTX_READ_VALUE() is used to refresh it before any decision is made.
+ */
+#if LOCK_DEBUG > 0
+void
+__mtx_lock_sleep(volatile uintptr_t *c, uintptr_t v, int opts, const char *file,
+    int line)
+#else
+/*
+ * __mtx_lock_sleep() is the slow path of MTX_DEF (sleeping) mutex acquisition, reached
+ * from the inline mtx_lock() fast path in sys/sys/mutex.h only when the lock is already
+ * owned by another thread or when the caller is recursing on a recursive mutex.
+ * Contract: the caller has already done the witness/lockstat bookkeeping and passed v, a
+ * snapshot of m->mtx_lock (MTX_UNOWNED means the caller has not yet re-read it); the
+ * function must return with the mutex owned by curthread. It handles recursion inline,
+ * then either spins (adaptive path, while the owner is TD_IS_RUNNING on another CPU) or
+ * blocks on a turnstile via turnstile_trywait()/turnstile_wait() in
+ * sys/kern/subr_turnstile.c, which is what gives mutexes their priority-inheritance and
+ * convoy-avoidance semantics. Note the SCHEDULER_STOPPED() early return used by the
+ * kernel debugger and panic paths, and the optional lockstat accounting for
+ * adaptive__acquire, adaptive__block and adaptive__spin probes.
+ */
+void
+__mtx_lock_sleep(volatile uintptr_t *c, uintptr_t v)
+#endif
+{
+	struct thread *td;
+	struct mtx *m;
+	struct turnstile *ts;
+	uintptr_t tid;
+	struct thread *owner;
+#ifdef LOCK_PROFILING
+	int contested = 0;
+	uint64_t waittime = 0;
+#endif
+#if defined(ADAPTIVE_MUTEXES) || defined(KDTRACE_HOOKS)
+	struct lock_delay_arg lda;
+#endif
+#ifdef KDTRACE_HOOKS
+	u_int sleep_cnt = 0;
+	int64_t sleep_time = 0;
+	int64_t all_time = 0;
+#endif
+#if defined(KDTRACE_HOOKS) || defined(LOCK_PROFILING)
+	int doing_lockprof = 0;
+#endif
+
+	td = curthread;
+	tid = (uintptr_t)td;
+	m = mtxlock2mtx(c);
+
+/*
+ * When the adaptive__acquire lockstat probe is enabled the uncontended case is
+ * re-attempted here so the probe can still record a successful acquisition;
+ * doing_lockprof marks that the statistics at the end of the function must be filled in.
+ */
+#ifdef KDTRACE_HOOKS
+	if (LOCKSTAT_PROFILE_ENABLED(adaptive__acquire)) {
+		while (v == MTX_UNOWNED) {
+			if (_mtx_obtain_lock_fetch(m, &v, tid))
+				goto out_lockstat;
+		}
+		doing_lockprof = 1;
+		all_time -= lockstat_nsecs(&m->lock_object);
+	}
+#endif
+#ifdef LOCK_PROFILING
+	doing_lockprof = 1;
+#endif
+
+	if (SCHEDULER_STOPPED())
+		return;
+
+	if (__predict_false(v == MTX_UNOWNED))
+		v = MTX_READ_VALUE(m);
+
+	/*
+	 * The owner is us: bump the recursion count and set MTX_RECURSED, then return with
+	 * the lock held. The KASSERT enforces that the mutex was declared LO_RECURSABLE or
+	 * locked with MTX_RECURSE, which is the only way recursion is legal.
+	 */
+	if (__predict_false(lv_mtx_owner(v) == td)) {
+		KASSERT((m->lock_object.lo_flags & LO_RECURSABLE) != 0 ||
+		    (opts & MTX_RECURSE) != 0,
+	    ("_mtx_lock_sleep: recursed on non-recursive mutex %s @ %s:%d\n",
+		    m->lock_object.lo_name, file, line));
+#if LOCK_DEBUG > 0
+		opts &= ~MTX_RECURSE;
+#endif
+		m->mtx_recurse++;
+		atomic_set_ptr(&m->mtx_lock, MTX_RECURSED);
+		if (LOCK_LOG_TEST(&m->lock_object, opts))
+			CTR1(KTR_LOCK, "_mtx_lock_sleep: %p recursing", m);
+		return;
+	}
+#if LOCK_DEBUG > 0
+	opts &= ~MTX_RECURSE;
+#endif
+
+/*
+ * Initialise the adaptive backoff state from the mtx_delay configuration, or from a
+ * non-adaptive default when only KDTRACE_HOOKS is enabled.
+ */
+#if defined(ADAPTIVE_MUTEXES)
+	lock_delay_arg_init(&lda, &mtx_delay);
+#elif defined(KDTRACE_HOOKS)
+	lock_delay_arg_init_noadapt(&lda);
+#endif
+
+#ifdef HWPMC_HOOKS
+	PMC_SOFT_CALL( , , lock, failed);
+#endif
+	/*
+	 * Record the failed acquisition with the lock profiler and, if this mutex has lock
+	 * logging enabled, emit a KTR_LOCK message naming the mutex and its current lock
+	 * word.
+	 */
+	lock_profile_obtain_lock_failed(&m->lock_object, false,
+		    &contested, &waittime);
+	if (LOCK_LOG_TEST(&m->lock_object, opts))
+		CTR4(KTR_LOCK,
+		    "_mtx_lock_sleep: %s contested (lock=%p) at %s:%d",
+		    m->lock_object.lo_name, (void *)m->mtx_lock, file, line);
+
+	THREAD_CONTENDS_ON_LOCK(&m->lock_object);
+
+	/*
+	 * Main acquisition loop: attempt the atomic compare-and-set whenever the lock looks
+	 * free, otherwise decide between spinning on the owner and sleeping on a turnstile.
+	 */
+	for (;;) {
+		if (v == MTX_UNOWNED) {
+			if (_mtx_obtain_lock_fetch(m, &v, tid))
+				break;
+			continue;
+		}
+#ifdef KDTRACE_HOOKS
+		lda.spin_cnt++;
+#endif
+/*
+ * If the current owner is running on some CPU, sleeping would be wasteful, so spin with
+ * lock_delay() backoff until the owner stops running or the lock changes state.
+ * KTR_STATE1 marks the thread as spinning for the scheduler tracer and KTR_STATE0
+ * restores it afterwards.
+ */
+#ifdef ADAPTIVE_MUTEXES
+		/*
+		 * If the owner is running on another CPU, spin until the
+		 * owner stops running or the state of the lock changes.
+		 */
+		owner = lv_mtx_owner(v);
+		if (TD_IS_RUNNING(owner)) {
+			if (LOCK_LOG_TEST(&m->lock_object, 0))
+				CTR3(KTR_LOCK,
+				    "%s: spinning on %p held by %p",
+				    __func__, m, owner);
+			KTR_STATE1(KTR_SCHED, "thread",
+			    sched_tdname((struct thread *)tid),
+			    "spinning", "lockname:\"%s\"",
+			    m->lock_object.lo_name);
+			do {
+				lock_delay(&lda);
+				v = MTX_READ_VALUE(m);
+				owner = lv_mtx_owner(v);
+			} while (v != MTX_UNOWNED && TD_IS_RUNNING(owner));
+			KTR_STATE0(KTR_SCHED, "thread",
+			    sched_tdname((struct thread *)tid),
+			    "running");
+			continue;
+		}
+#endif
+
+		/*
+		 * The owner is not running, so obtain a turnstile for this mutex (taking the
+		 * turnstile chain lock inside turnstile_trywait()) and re-read the lock word,
+		 * since the state may have changed while we waited.
+		 */
+		ts = turnstile_trywait(&m->lock_object);
+		v = MTX_READ_VALUE(m);
+retry_turnstile:
+
+		/*
+		 * Check if the lock has been released while spinning for
+		 * the turnstile chain lock.
+		 */
+		/*
+		 * The lock was released while we were spinning for the turnstile chain lock:
+		 * cancel the turnstile and restart the loop rather than sleeping on a lock that
+		 * is now free.
+		 */
+		if (v == MTX_UNOWNED) {
+			turnstile_cancel(ts);
+			continue;
+		}
+
+/*
+ * Same reasoning for the adaptive case: if the owner has started running again, or the
+ * lock changed owners, while we waited on the chain lock, drop the turnstile and retry
+ * so we can spin instead of sleeping.
+ */
+#ifdef ADAPTIVE_MUTEXES
+		/*
+		 * The current lock owner might have started executing
+		 * on another CPU (or the lock could have changed
+		 * owners) while we were waiting on the turnstile
+		 * chain lock.  If so, drop the turnstile lock and try
+		 * again.
+		 */
+		owner = lv_mtx_owner(v);
+		if (TD_IS_RUNNING(owner)) {
+			turnstile_cancel(ts);
+			continue;
+		}
+#endif
+
+		/*
+		 * If the mutex isn't already contested and a failure occurs
+		 * setting the contested bit, the mutex was either released
+		 * or the state of the MTX_RECURSED bit changed.
+		 */
+		/*
+		 * Set MTX_CONTESTED so the releasing thread knows it must wake a turnstile. If
+		 * the compare-and-set fails, the lock word changed underneath us (released, or
+		 * MTX_RECURSED toggled), so re-check the turnstile state instead of sleeping on
+		 * a lock that may already be free.
+		 */
+		if ((v & MTX_CONTESTED) == 0 &&
+		    !atomic_fcmpset_ptr(&m->mtx_lock, &v, v | MTX_CONTESTED)) {
+			goto retry_turnstile;
+		}
+
+		/*
+		 * We definitely must sleep for this lock.
+		 */
+		mtx_assert(m, MA_NOTOWNED);
+
+		/*
+		 * Block on the turnstile.
+		 */
+#ifdef KDTRACE_HOOKS
+		sleep_time -= lockstat_nsecs(&m->lock_object);
+#endif
+/*
+ * Record the owner and block. turnstile_wait() releases the chain lock, sleeps on the
+ * turnstile and returns with the mutex held; priority inheritance is performed by
+ * propagate_priority() in sys/kern/subr_turnstile.c. The MPASS re-reads the owner to
+ * catch a race between the snapshot and the block.
+ */
+#ifndef ADAPTIVE_MUTEXES
+		owner = mtx_owner(m);
+#endif
+		MPASS(owner == mtx_owner(m));
+		turnstile_wait(ts, owner, TS_EXCLUSIVE_QUEUE);
+#ifdef KDTRACE_HOOKS
+		sleep_time += lockstat_nsecs(&m->lock_object);
+		sleep_cnt++;
+#endif
+		v = MTX_READ_VALUE(m);
+	}
+	/*
+	 * Acquisition complete. THREAD_CONTENTION_DONE() closes the contention window opened
+	 * earlier, and the lockstat tail records block and spin time only when a probe or
+	 * lock profiling is actually active.
+	 */
+	THREAD_CONTENTION_DONE(&m->lock_object);
+#if defined(KDTRACE_HOOKS) || defined(LOCK_PROFILING)
+	if (__predict_true(!doing_lockprof))
+		return;
+#endif
+#ifdef KDTRACE_HOOKS
+	all_time += lockstat_nsecs(&m->lock_object);
+	if (sleep_time)
+		LOCKSTAT_RECORD1(adaptive__block, m, sleep_time);
+
+	/*
+	 * Only record the loops spinning and not sleeping.
+	 */
+	if (lda.spin_cnt > sleep_cnt)
+		LOCKSTAT_RECORD1(adaptive__spin, m, all_time - sleep_time);
+out_lockstat:
+#endif
+	LOCKSTAT_PROFILE_OBTAIN_LOCK_SUCCESS(adaptive__acquire, m, contested,
+	    waittime, file, line);
+}
+
+#ifdef SMP
+/*
+ * _mtx_lock_spin_cookie: the tougher part of acquiring an MTX_SPIN lock.
+ *
+ * This is only called if we need to actually spin for the lock. Recursion
+ * is handled inline.
+ */
+/*
+ * Slow path for MTX_SPIN acquisition on SMP, called only when the lock is genuinely
+ * contended; recursion is handled inline by the macro. There is no turnstile here: the
+ * thread spins, periodically dropping interrupts so that an interrupt handler on this
+ * CPU needing the same lock can make progress.
+ */
+#if LOCK_DEBUG > 0
+void
+_mtx_lock_spin_cookie(volatile uintptr_t *c, uintptr_t v, int opts,
+    const char *file, int line)
+#else
+/*
+ * _mtx_lock_spin_cookie() is the slow path of MTX_SPIN mutex acquisition on SMP, called
+ * from the inline mtx_lock_spin() path in sys/sys/mutex.h only when the lock is actually
+ * contested; recursion is handled inline before this is reached. Contract: the caller
+ * has already entered the critical section with spinlock_enter() (interrupts masked,
+ * md_spinlock_count incremented), and must return with the mutex owned and still inside
+ * that critical section. The function spins with lock_delay() backoff, periodically
+ * calling spinlock_exit()/spinlock_enter() so that interrupts and the watchdog paths get
+ * a chance to run, and escalates to _mtx_lock_indefinite_check() after roughly ten
+ * million delay iterations, which panics with "spin lock held too long" unless the
+ * debugger or a panic path is active. Unlike sleep mutexes there is no turnstile: a spin
+ * mutex never blocks, so a bug that holds one too long is fatal by design.
+ */
+void
+_mtx_lock_spin_cookie(volatile uintptr_t *c, uintptr_t v)
+#endif
+{
+	struct mtx *m;
+	struct lock_delay_arg lda;
+	uintptr_t tid;
+#ifdef LOCK_PROFILING
+	int contested = 0;
+	uint64_t waittime = 0;
+#endif
+#ifdef KDTRACE_HOOKS
+	int64_t spin_time = 0;
+#endif
+#if defined(KDTRACE_HOOKS) || defined(LOCK_PROFILING)
+	int doing_lockprof = 0;
+#endif
+
+	/*
+	 * tid is the address of curthread cast to uintptr_t, which is exactly the value
+	 * stored in the owner field of m->mtx_lock; m is recovered from the mtx_lock cookie
+	 * with mtxlock2mtx(). Both are needed by the lockstat retry loop below and by the
+	 * recursion test.
+	 */
+	tid = (uintptr_t)curthread;
+	m = mtxlock2mtx(c);
+
+/*
+ * If the lockstat adaptive__acquire probe is enabled, the fast path may have handed us a
+ * stale MTX_UNOWNED snapshot, so retry the atomic acquisition here until it either
+ * succeeds (in which case the lock was never really contended and there is nothing to
+ * profile, hence the jump to out_lockstat) or shows a real owner. doing_lockprof is then
+ * set and spin_time is seeded with the negative of the time already spent holding the
+ * lock, so that the final LOCKSTAT_RECORD1() reports only the spin interval.
+ */
+#ifdef KDTRACE_HOOKS
+	if (LOCKSTAT_PROFILE_ENABLED(adaptive__acquire)) {
+		while (v == MTX_UNOWNED) {
+			if (_mtx_obtain_lock_fetch(m, &v, tid))
+				goto out_lockstat;
+		}
+		doing_lockprof = 1;
+		spin_time -= lockstat_nsecs(&m->lock_object);
+	}
+#endif
+#ifdef LOCK_PROFILING
+	doing_lockprof = 1;
+#endif
+
+	/*
+	 * Re-read m->mtx_lock if the caller passed an MTX_UNOWNED snapshot, and treat a
+	 * value equal to tid as recursion: bump mtx_recurse and return immediately. Note
+	 * that this recursion path does not check LO_RECURSABLE or MTX_RECURSE here; that
+	 * validation is done by the caller __mtx_lock_spin_flags() before it decides whether
+	 * to call into this function.
+	 */
+	if (__predict_false(v == MTX_UNOWNED))
+		v = MTX_READ_VALUE(m);
+
+	/*
+	 * If the refreshed lock word now names us, treat it as recursion and bump the count.
+	 * This is the race fallback for the case where the caller's snapshot was stale.
+	 */
+	if (__predict_false(v == tid)) {
+		m->mtx_recurse++;
+		return;
+	}
+
+	/*
+	 * Do not spin when the scheduler is stopped (post-panic or core dump): the owner may
+	 * never release the lock, and spinning here would hang the dump.
+	 */
+	if (SCHEDULER_STOPPED())
+		return;
+
+	if (LOCK_LOG_TEST(&m->lock_object, opts))
+		CTR1(KTR_LOCK, "_mtx_lock_spin: %p spinning", m);
+	KTR_STATE1(KTR_SCHED, "thread", sched_tdname((struct thread *)tid),
+	    "spinning", "lockname:\"%s\"", m->lock_object.lo_name);
+
+	lock_delay_arg_init(&lda, &mtx_spin_delay);
+
+#ifdef HWPMC_HOOKS
+	PMC_SOFT_CALL( , , lock, failed);
+#endif
+	lock_profile_obtain_lock_failed(&m->lock_object, true, &contested, &waittime);
+
+	for (;;) {
+		if (v == MTX_UNOWNED) {
+			if (_mtx_obtain_lock_fetch(m, &v, tid))
+				break;
+			continue;
+		}
+		/*
+		 * Drop interrupts while spinning so an interrupt handler on this CPU that needs
+		 * the same lock can run, then restore the critical section with
+		 * spinlock_enter(). After 10000000 delay iterations the indefinite-spin watchdog
+		 * takes over and eventually panics.
+		 */
+		/* Give interrupts a chance while we spin. */
+		spinlock_exit();
+		do {
+			if (__predict_true(lda.spin_cnt < 10000000)) {
+				lock_delay(&lda);
+			} else {
+				_mtx_lock_indefinite_check(m, &lda);
+			}
+			v = MTX_READ_VALUE(m);
+		} while (v != MTX_UNOWNED);
+		spinlock_enter();
+	}
+
+	if (LOCK_LOG_TEST(&m->lock_object, opts))
+		CTR1(KTR_LOCK, "_mtx_lock_spin: %p spin done", m);
+	KTR_STATE0(KTR_SCHED, "thread", sched_tdname((struct thread *)tid),
+	    "running");
+
+#if defined(KDTRACE_HOOKS) || defined(LOCK_PROFILING)
+	if (__predict_true(!doing_lockprof))
+		return;
+#endif
+#ifdef KDTRACE_HOOKS
+	spin_time += lockstat_nsecs(&m->lock_object);
+	if (lda.spin_cnt != 0)
+		LOCKSTAT_RECORD1(spin__spin, m, spin_time);
+out_lockstat:
+#endif
+	LOCKSTAT_PROFILE_OBTAIN_SPIN_LOCK_SUCCESS(spin__acquire, m,
+	    contested, waittime, file, line);
+}
+#endif /* SMP */
+
+#ifdef INVARIANTS
+/*
+ * INVARIANTS-only validation of a td_lock acquisition: the thread lock must not be
+ * destroyed, must be a spin-class mutex, and must not be recursive, because recursion
+ * would deadlock the scheduler and turnstile paths that take it. Without INVARIANTS this
+ * collapses to an empty macro.
+ */
+static void
+thread_lock_validate(struct mtx *m, int opts, const char *file, int line)
+{
+
+	KASSERT(m->mtx_lock != MTX_DESTROYED,
+	    ("thread_lock() of destroyed mutex %p @ %s:%d", m, file, line));
+	KASSERT(LOCK_CLASS(&m->lock_object) != &lock_class_mtx_sleep,
+	    ("thread_lock() of sleep mutex %s @ %s:%d",
+	    m->lock_object.lo_name, file, line));
+	KASSERT((m->lock_object.lo_flags & LO_RECURSABLE) == 0,
+	    ("thread_lock: got a recursive mutex %s @ %s:%d\n",
+	    m->lock_object.lo_name, file, line));
+	WITNESS_CHECKORDER(&m->lock_object,
+	    opts | LOP_NEWORDER | LOP_EXCLUSIVE, file, line, NULL);
+}
+#else
+/*
+ * Without INVARIANTS the thread_lock() validation is compiled away entirely: the checks
+ * in thread_lock_validate() (not destroyed, not a sleep mutex, not recursive, witness
+ * order) are pure debugging aids, so the macro expands to an empty do-while and
+ * _thread_lock()/thread_lock_flags_() keep only the fast-path logic.
+ */
+#define thread_lock_validate(m, opts, file, line) do { } while (0)
+#endif
+
+#ifndef LOCK_PROFILING
+#if LOCK_DEBUG > 0
+/*
+ * Fast path for thread_lock() when lock profiling is disabled. It enters the critical
+ * section, tries a single non-blocking acquire of td->td_lock, and only falls into the
+ * full thread_lock_flags_() slow path when the lock is held by someone else or has been
+ * swapped to blocked_lock. The re-check of td->td_lock after a successful acquire
+ * handles the race where the scheduler replaced the lock underneath us; in that case the
+ * wrongly-acquired lock is released quickly and the slow path retries.
+ */
+void
+_thread_lock(struct thread *td, int opts, const char *file, int line)
+#else
+/*
+ * _thread_lock() is the non-profiling implementation of thread_lock(), the per-thread
+ * spin mutex that serialises scheduler and lock-state changes for a thread (see the
+ * thread_lock man page and its users in sys/kern/sched_ule.c, sys/kern/subr_sleepqueue.c
+ * and sys/kern/kern_timeout.c). It is a fast-path-first design: if the lockstat
+ * spin__acquire probe is enabled it bails out immediately to the full
+ * thread_lock_flags_() implementation, otherwise it enters the critical section with
+ * spinlock_enter(), attempts a single non-blocking acquisition of td->td_lock with
+ * _mtx_obtain_lock(), and returns as soon as the lock is held and still current. The
+ * blocked_lock sentinel (td->td_lock temporarily pointing at the always-owned
+ * blocked_lock while the scheduler moves the thread) and a lost race on td->td_lock both
+ * fall through to slowpath_unlocked, which leaves the critical section and defers to
+ * thread_lock_flags_() to spin properly. The final re-check of m == td->td_lock after
+ * acquiring is essential: td->td_lock may have been swapped by
+ * thread_lock_block()/thread_lock_set() while we were acquiring, in which case the
+ * wrongly acquired lock is released with _mtx_release_lock_quick() and the slow path
+ * retries.
+ */
+void
+_thread_lock(struct thread *td)
+#endif
+{
+	struct mtx *m;
+	uintptr_t tid;
+
+	tid = (uintptr_t)curthread;
+
+	if (__predict_false(LOCKSTAT_PROFILE_ENABLED(spin__acquire)))
+		goto slowpath_noirq;
+	spinlock_enter();
+	m = td->td_lock;
+	thread_lock_validate(m, 0, file, line);
+	/*
+	 * If the thread lock is blocked_lock, any acquire would spin forever, so bail out to
+	 * the slow path which knows how to handle that state.
+	 */
+	if (__predict_false(m == &blocked_lock))
+		goto slowpath_unlocked;
+	if (__predict_false(!_mtx_obtain_lock(m, tid)))
+		goto slowpath_unlocked;
+	if (__predict_true(m == td->td_lock)) {
+		WITNESS_LOCK(&m->lock_object, LOP_EXCLUSIVE, file, line);
+		return;
+	}
+	_mtx_release_lock_quick(m);
+slowpath_unlocked:
+	spinlock_exit();
+slowpath_noirq:
+#if LOCK_DEBUG > 0
+	thread_lock_flags_(td, opts, file, line);
+#else
+	thread_lock_flags_(td, 0, 0, 0);
+#endif
+}
+#endif
+
+/*
+ * Slow path for thread_lock(): spins until td->td_lock is acquired, re-reading
+ * td->td_lock after every delay in case the scheduler swapped it. Because this can spin
+ * for a long time it uses the adaptive backoff from mtx_spin_delay and the
+ * indefinite-spin watchdog.
+ */
+void
+thread_lock_flags_(struct thread *td, int opts, const char *file, int line)
+{
+	struct mtx *m;
+	uintptr_t tid, v;
+	struct lock_delay_arg lda;
+#ifdef LOCK_PROFILING
+	int contested = 0;
+	uint64_t waittime = 0;
+#endif
+#ifdef KDTRACE_HOOKS
+	int64_t spin_time = 0;
+#endif
+#if defined(KDTRACE_HOOKS) || defined(LOCK_PROFILING)
+	int doing_lockprof = 1;
+#endif
+
+	tid = (uintptr_t)curthread;
+
+	/*
+	 * Even with the scheduler stopped the spinlock section must be entered so the
+	 * nesting count stays balanced; otherwise a later spinlock_exit() would re-enable
+	 * interrupts in the middle of a core dump.
+	 */
+	if (SCHEDULER_STOPPED()) {
+		/*
+		 * Ensure that spinlock sections are balanced even when the
+		 * scheduler is stopped, since we may otherwise inadvertently
+		 * re-enable interrupts while dumping core.
+		 */
+		spinlock_enter();
+		return;
+	}
+
+	lock_delay_arg_init(&lda, &mtx_spin_delay);
+
+#ifdef HWPMC_HOOKS
+	PMC_SOFT_CALL( , , lock, failed);
+#endif
+
+#ifdef LOCK_PROFILING
+	doing_lockprof = 1;
+#elif defined(KDTRACE_HOOKS)
+	doing_lockprof = lockstat_enabled;
+#endif
+#ifdef KDTRACE_HOOKS
+	if (__predict_false(doing_lockprof))
+		spin_time -= lockstat_nsecs(&td->td_lock->lock_object);
+#endif
+	spinlock_enter();
+
+	/*
+	 * Outer loop over td->td_lock: acquire the current lock, and if it is no longer the
+	 * thread's lock (the scheduler swapped it while we were spinning) release it and
+	 * start over against the new lock.
+	 */
+	for (;;) {
+retry:
+		m = td->td_lock;
+		thread_lock_validate(m, opts, file, line);
+		v = MTX_READ_VALUE(m);
+		for (;;) {
+			if (v == MTX_UNOWNED) {
+				if (_mtx_obtain_lock_fetch(m, &v, tid))
+					break;
+				continue;
+			}
+			/*
+			 * The thread lock is never recursive, so observing our own tid here would be
+			 * a bug in the caller.
+			 */
+			MPASS(v != tid);
+			lock_profile_obtain_lock_failed(&m->lock_object, true,
+			    &contested, &waittime);
+			/*
+			 * Give interrupts a chance while spinning, and bail back to the outer loop
+			 * if td_lock changed underneath us so the new lock is validated and acquired
+			 * instead.
+			 */
+			/* Give interrupts a chance while we spin. */
+			spinlock_exit();
+			/*
+			 * Spin loop with adaptive backoff: lock_delay() grows the pause up to the
+			 * configured maximum, and after about ten million iterations
+			 * _mtx_lock_indefinite_check() takes over and eventually panics with "spin
+			 * lock held too long". The m != td->td_lock test inside the loop is the key
+			 * invariant: another CPU may have called thread_lock_block() or
+			 * thread_lock_set() on this thread while we were spinning, so we must
+			 * re-enter the critical section and restart from the retry label rather than
+			 * acquire a lock that is no longer the thread's current lock.
+			 */
+			do {
+				if (__predict_true(lda.spin_cnt < 10000000)) {
+					lock_delay(&lda);
+				} else {
+					_mtx_lock_indefinite_check(m, &lda);
+				}
+				if (m != td->td_lock) {
+					spinlock_enter();
+					goto retry;
+				}
+				v = MTX_READ_VALUE(m);
+			} while (v != MTX_UNOWNED);
+			spinlock_enter();
+		}
+		/*
+		 * After a successful acquisition, confirm that the lock we got is still
+		 * td->td_lock; if the thread's lock was swapped underneath us, release it with
+		 * _mtx_release_lock_quick() (the non-blocking release used when the caller
+		 * already owns the lock) and loop back to re-read td->td_lock. Only when the
+		 * acquired lock matches does the outer loop break.
+		 */
+		if (m == td->td_lock)
+			break;
+		_mtx_release_lock_quick(m);
+	}
+	LOCK_LOG_LOCK("LOCK", &m->lock_object, opts, m->mtx_recurse, file,
+	    line);
+	WITNESS_LOCK(&m->lock_object, opts | LOP_EXCLUSIVE, file, line);
+
+/*
+ * Lockstat accounting tail: when neither KDTRACE_HOOKS nor LOCK_PROFILING is active, or
+ * the probes are disabled, there is nothing to record and the function returns with the
+ * lock held. Otherwise the spin interval is added to spin_time and reported through the
+ * spin__acquire success probe and, if any backoff iterations actually occurred, the
+ * thread__spin probe.
+ */
+#if defined(KDTRACE_HOOKS) || defined(LOCK_PROFILING)
+	if (__predict_true(!doing_lockprof))
+		return;
+#endif
+#ifdef KDTRACE_HOOKS
+	spin_time += lockstat_nsecs(&m->lock_object);
+#endif
+	LOCKSTAT_PROFILE_OBTAIN_SPIN_LOCK_SUCCESS(spin__acquire, m, contested,
+	    waittime, file, line);
+#ifdef KDTRACE_HOOKS
+	if (lda.spin_cnt != 0)
+		LOCKSTAT_RECORD1(thread__spin, m, spin_time);
+#endif
+}
+
+/*
+ * Called by the scheduler before moving a thread between run queues (sched_ule_switch(),
+ * sched_4bsd_switch(), sched_setcpu(), sched_ule_throw()). It asserts the thread lock is
+ * held, parks td_lock on the permanently-owned blocked_lock so any concurrent
+ * thread_lock() on this thread spins, and returns the real lock for the caller to
+ * re-acquire later.
+ */
+struct mtx *
+thread_lock_block(struct thread *td)
+{
+	struct mtx *lock;
+
+	lock = td->td_lock;
+	mtx_assert(lock, MA_OWNED);
+	td->td_lock = &blocked_lock;
+
+	return (lock);
+}
+
+/*
+ * Restores td->td_lock to new after thread_lock_block(). The release store makes the new
+ * lock pointer visible to any thread spinning in thread_lock_block_wait(), which is the
+ * pairing that makes the block/unblock sequence safe.
+ */
+void
+thread_lock_unblock(struct thread *td, struct mtx *new)
+{
+
+	mtx_assert(new, MA_OWNED);
+	KASSERT(td->td_lock == &blocked_lock,
+	    ("thread %p lock %p not blocked_lock %p",
+	    td, td->td_lock, &blocked_lock));
+	atomic_store_rel_ptr((volatile void *)&td->td_lock, (uintptr_t)new);
+}
+
+/*
+ * Spin until another CPU has finished swapping td_lock away from blocked_lock. Used by
+ * turnstile_unpend(), propagate_priority(), sleepq_resume_thread(), callout_process()
+ * and tdq_move() to be certain they are not touching a thread whose lock is in flux. The
+ * acquire fence guarantees that the subsequent reads of the thread state observe the
+ * updater's writes.
+ */
+void
+thread_lock_block_wait(struct thread *td)
+{
+
+	while (td->td_lock == &blocked_lock)
+		cpu_spinwait();
+
+	/* Acquire fence to be certain that all thread state is visible. */
+	atomic_thread_fence_acq();
+}
+
+/*
+ * Hand a held lock over to the thread: store the new lock and release the old one. Used
+ * by sleepq_switch(), turnstile_wait(), cpu(), softclock_thread() and the scheduler add
+ * paths, where the caller already holds both locks and must not drop the new one before
+ * the old one is published.
+ */
+void
+thread_lock_set(struct thread *td, struct mtx *new)
+{
+	struct mtx *lock;
+
+	mtx_assert(new, MA_OWNED);
+	lock = td->td_lock;
+	mtx_assert(lock, MA_OWNED);
+	td->td_lock = new;
+	mtx_unlock_spin(lock);
+}
+
+/*
+ * __mtx_unlock_sleep: the tougher part of releasing an MTX_DEF lock.
+ *
+ * We are only called here if the lock is recursed, contested (i.e. we
+ * need to wake up a blocked thread) or lockstat probe is active.
+ */
+/*
+ * Slow path for MTX_DEF release, reached only when the mutex is recursed, contested, or
+ * lockstat is active. The uncontended case is handled entirely inline by the macro in
+ * sys/sys/mutex.h.
+ */
+#if LOCK_DEBUG > 0
+void
+__mtx_unlock_sleep(volatile uintptr_t *c, uintptr_t v, int opts,
+    const char *file, int line)
+#else
+/*
+ * __mtx_unlock_sleep() is the slow path of MTX_DEF mutex release, called from the inline
+ * mtx_unlock() in sys/sys/mutex.h only when the lock is recursed, contested, or a
+ * lockstat probe is active. Contract: curthread owns the mutex and the caller passes v,
+ * a snapshot of m->mtx_lock. It first handles recursion by decrementing mtx_recurse and
+ * clearing MTX_RECURSED when the count reaches zero; otherwise it releases the lock with
+ * _mtx_release_lock() and, if that fails because waiters exist, takes the turnstile
+ * chain lock, clears the owner with _mtx_release_lock_quick(), looks up the mutex's
+ * turnstile and broadcasts on the TS_EXCLUSIVE_QUEUE so that propagate_priority() in
+ * sys/kern/subr_turnstile.c can hand the lock to the highest-priority sleeper. The chain
+ * lock is held across the release and the lookup so that an empty turnstile can be
+ * removed from the hash list, and is dropped by turnstile_unpend() before returning,
+ * allowing a new turnstile to take its place.
+ */
+void
+__mtx_unlock_sleep(volatile uintptr_t *c, uintptr_t v)
+#endif
+{
+	struct mtx *m;
+	struct turnstile *ts;
+	uintptr_t tid;
+
+	if (SCHEDULER_STOPPED())
+		return;
+
+	tid = (uintptr_t)curthread;
+	m = mtxlock2mtx(c);
+
+	/*
+	 * v may be the caller's stale snapshot, so refresh it if it still looks like our tid
+	 * before making any decision based on it.
+	 */
+	if (__predict_false(v == tid))
+		v = MTX_READ_VALUE(m);
+
+	/*
+	 * Recursed unlock: decrement the count and clear MTX_RECURSED only when the
+	 * outermost level is released. The lock stays held and no turnstile work is needed.
+	 */
+	if (__predict_false(v & MTX_RECURSED)) {
+		if (--(m->mtx_recurse) == 0)
+			atomic_clear_ptr(&m->mtx_lock, MTX_RECURSED);
+		if (LOCK_LOG_TEST(&m->lock_object, opts))
+			CTR1(KTR_LOCK, "_mtx_unlock_sleep: %p unrecurse", m);
+		return;
+	}
+
+	LOCKSTAT_PROFILE_RELEASE_LOCK(adaptive__release, m);
+	/*
+	 * Fast contested release: _mtx_release_lock() clears the owner, and if nobody is
+	 * waiting it returns non-zero so the function can return without touching the
+	 * turnstile machinery.
+	 */
+	if (v == tid && _mtx_release_lock(m, tid))
+		return;
+
+	/*
+	 * We have to lock the chain before the turnstile so this turnstile
+	 * can be removed from the hash list if it is empty.
+	 */
+	/*
+	 * The chain lock must be taken before the turnstile so that an empty turnstile can
+	 * be removed from the hash list while it is being unpend()ed.
+	 * _mtx_release_lock_quick() then clears the owner without the wake-up logic, since
+	 * the broadcast below does that explicitly.
+	 */
+	turnstile_chain_lock(&m->lock_object);
+	_mtx_release_lock_quick(m);
+	ts = turnstile_lookup(&m->lock_object);
+	MPASS(ts != NULL);
+	if (LOCK_LOG_TEST(&m->lock_object, opts))
+		CTR1(KTR_LOCK, "_mtx_unlock_sleep: %p contested", m);
+	/*
+	 * Wake one waiter on the exclusive queue; turnstile_broadcast() performs the
+	 * priority handoff so the woken thread inherits the releaser's priority.
+	 */
+	turnstile_broadcast(ts, TS_EXCLUSIVE_QUEUE);
+
+	/*
+	 * This turnstile is now no longer associated with the mutex.  We can
+	 * unlock the chain lock so a new turnstile may take it's place.
+	 */
+	/*
+	 * Unpend the turnstile and drop the chain lock, so a new turnstile can take its
+	 * place for the next contended acquisition.
+	 */
+	turnstile_unpend(ts);
+	turnstile_chain_unlock(&m->lock_object);
+}
+
+/*
+ * All the unlocking of MTX_SPIN locks is done inline.
+ * See the __mtx_unlock_spin() macro for the details.
+ */
+
+/*
+ * The backing function for the INVARIANTS-enabled mtx_assert()
+ */
+/*
+ * Backing function for mtx_assert() in INVARIANT_SUPPORT kernels. It is a no-op once the
+ * kernel has panicked, while dumping, or with the scheduler stopped, because those
+ * states routinely violate lock invariants and panicking there would destroy the
+ * diagnosis. The switch covers the MA_OWNED family (including the recursed and
+ * not-recursed variants), MA_NOTOWNED, and panics on any other combination of flags.
+ */
+#ifdef INVARIANT_SUPPORT
+/*
+ * __mtx_assert() is the out-of-line backing function for mtx_assert() when
+ * INVARIANT_SUPPORT is enabled, so it exists to be called from assertion sites without
+ * inlining cost in the common case. It accepts the mtx_lock cookie and a MA_*
+ * expectation, and panics with the lock name and source location when the mutex state
+ * disagrees: MA_OWNED (optionally combined with MA_RECURSED or MA_NOTRECURSED) requires
+ * mtx_owned() and the requested recursion state, MA_NOTOWNED requires the lock to be
+ * free, and any other combination is itself a programming error. The early return for
+ * KERNEL_PANICKED(), dumping and SCHEDULER_STOPPED() is deliberate: during a panic, a
+ * core dump or while the scheduler is stopped for the debugger, lock state is no longer
+ * meaningful and asserting would turn a diagnosable failure into a recursive panic.
+ */
+void
+__mtx_assert(const volatile uintptr_t *c, int what, const char *file, int line)
+{
+	const struct mtx *m;
+
+	if (KERNEL_PANICKED() || dumping || SCHEDULER_STOPPED())
+		return;
+
+	m = mtxlock2mtx(c);
+
+	switch (what) {
+	case MA_OWNED:
+	case MA_OWNED | MA_RECURSED:
+	case MA_OWNED | MA_NOTRECURSED:
+		if (!mtx_owned(m))
+			panic("mutex %s not owned at %s:%d",
+			    m->lock_object.lo_name, file, line);
+		if (mtx_recursed(m)) {
+			if ((what & MA_NOTRECURSED) != 0)
+				panic("mutex %s recursed at %s:%d",
+				    m->lock_object.lo_name, file, line);
+		} else if ((what & MA_RECURSED) != 0) {
+			panic("mutex %s unrecursed at %s:%d",
+			    m->lock_object.lo_name, file, line);
+		}
+		break;
+	case MA_NOTOWNED:
+		if (mtx_owned(m))
+			panic("mutex %s owned at %s:%d",
+			    m->lock_object.lo_name, file, line);
+		break;
+	default:
+		panic("unknown mtx_assert at %s:%d", file, line);
+	}
+}
+#endif
+
+/*
+ * General init routine used by the MTX_SYSINIT() macro.
+ */
+/*
+ * SYSINIT callback for MTX_SYSINIT(): unpacks the struct mtx_args and calls mtx_init()
+ * at the requested sysinit order. This is how subsystems initialise their mutexes
+ * without writing their own SYSINIT function.
+ */
+void
+mtx_sysinit(const void *arg)
+{
+	const struct mtx_args *margs = arg;
+
+	mtx_init((struct mtx *)margs->ma_mtx, margs->ma_desc, NULL,
+	    margs->ma_opts);
+}
+
+/*
+ * Mutex initialization routine; initialize lock `m' of type contained in
+ * `opts' with options contained in `opts' and name `name.'  The optional
+ * lock type `type' is used as a general lock category name for use with
+ * witness.
+ */
+/*
+ * Initialises a mutex. The MTX_SPIN bit selects the spin lock class and everything else
+ * the sleep class; the remaining option bits are translated into LO_* flags on the
+ * lock_object, with witness enabled by default unless MTX_NOWITNESS is given. The MPASS
+ * rejects unknown option bits, and ASSERT_ATOMIC_LOAD_PTR catches a mutex whose mtx_lock
+ * member is not naturally aligned, which would break the atomic operations on some
+ * architectures. The plain stores to mtx_lock and mtx_recurse are safe because the mutex
+ * is not yet visible to other CPUs.
+ */
+void
+_mtx_init(volatile uintptr_t *c, const char *name, const char *type, int opts)
+{
+	struct mtx *m;
+	struct lock_class *class;
+	int flags;
+
+	m = mtxlock2mtx(c);
+
+	MPASS((opts & ~(MTX_SPIN | MTX_QUIET | MTX_RECURSE |
+	    MTX_NOWITNESS | MTX_DUPOK | MTX_NOPROFILE | MTX_NEW)) == 0);
+	ASSERT_ATOMIC_LOAD_PTR(m->mtx_lock,
+	    ("%s: mtx_lock not aligned for %s: %p", __func__, name,
+	    &m->mtx_lock));
+
+	/* Determine lock class and lock flags. */
+	if (opts & MTX_SPIN)
+		class = &lock_class_mtx_spin;
+	else
+		class = &lock_class_mtx_sleep;
+	flags = 0;
+	if (opts & MTX_QUIET)
+		flags |= LO_QUIET;
+	if (opts & MTX_RECURSE)
+		flags |= LO_RECURSABLE;
+	if ((opts & MTX_NOWITNESS) == 0)
+		flags |= LO_WITNESS;
+	if (opts & MTX_DUPOK)
+		flags |= LO_DUPOK;
+	if (opts & MTX_NOPROFILE)
+		flags |= LO_NOPROFILE;
+	if (opts & MTX_NEW)
+		flags |= LO_NEW;
+
+	/* Initialize mutex. */
+	lock_init(&m->lock_object, class, name, type, flags);
+
+	m->mtx_lock = MTX_UNOWNED;
+	m->mtx_recurse = 0;
+}
+
+/*
+ * Remove lock `m' from all_mtx queue.  We don't allow MTX_QUIET to be
+ * passed in as a flag here because if the corresponding mtx_init() was
+ * called with MTX_QUIET set, then it will already be set in the mutex's
+ * flags.
+ */
+/*
+ * Tears a mutex down. Destroying an owned mutex is allowed but requires unwinding the
+ * bookkeeping that mtx_unlock() would have done: for a spin mutex that means leaving the
+ * critical section, for a sleep mutex that means decrementing the thread lock count, and
+ * in both cases telling witness the lock is no longer held. The MTX_DESTROYED sentinel
+ * is left in mtx_lock so any later use trips the KASSERTs in every entry point, and
+ * lock_destroy() removes the mutex from the all_mtx list.
+ */
+void
+_mtx_destroy(volatile uintptr_t *c)
+{
+	struct mtx *m;
+
+	m = mtxlock2mtx(c);
+
+	if (!mtx_owned(m))
+		MPASS(mtx_unowned(m));
+	else {
+		MPASS((m->mtx_lock & (MTX_RECURSED|MTX_CONTESTED)) == 0);
+
+		/* Perform the non-mtx related part of mtx_unlock_spin(). */
+		if (LOCK_CLASS(&m->lock_object) == &lock_class_mtx_spin) {
+			lock_profile_release_lock(&m->lock_object, true);
+			spinlock_exit();
+		} else {
+			TD_LOCKS_DEC(curthread);
+			lock_profile_release_lock(&m->lock_object, false);
+		}
+
+		/* Tell witness this isn't locked to make it happy. */
+		WITNESS_UNLOCK(&m->lock_object, LOP_EXCLUSIVE, __FILE__,
+		    __LINE__);
+	}
+
+	m->mtx_lock = MTX_DESTROYED;
+	lock_destroy(&m->lock_object);
+}
+
+/*
+ * Intialize the mutex code and system mutexes.  This is called from the MD
+ * startup code prior to mi_startup().  The per-CPU data space needs to be
+ * setup before this is called.
+ */
+/*
+ * Brings the mutex subsystem up. Called from the machine-dependent startup
+ * (hammer_time() in sys/amd64/amd64/machdep.c) before mi_startup(), once per-CPU data is
+ * available. init_turnstiles() must run first because sleep mutex blocking depends on
+ * it. blocked_lock is initialised and then given a sentinel value so it reads as
+ * permanently owned; Giant is taken immediately and held until the system reaches
+ * multi-user, preserving the classic boot-time serialisation.
+ */
+void
+mutex_init(void)
+{
+
+	/* Setup turnstiles so that sleep mutexes work. */
+	init_turnstiles();
+
+	/*
+	 * Initialize mutexes.
+	 */
+	mtx_init(&Giant, "Giant", NULL, MTX_DEF | MTX_RECURSE);
+	mtx_init(&blocked_lock, "blocked lock", NULL, MTX_SPIN);
+	/*
+	 * The sentinel that makes blocked_lock read as owned forever. Any thread that parks
+	 * its td_lock here and then calls thread_lock() will spin indefinitely, which is
+	 * exactly the intent while the scheduler is rearranging the thread.
+	 */
+	blocked_lock.mtx_lock = 0xdeadc0de;	/* Always blocked. */
+	mtx_init(&proc0.p_mtx, "process lock", NULL, MTX_DEF | MTX_DUPOK);
+	mtx_init(&proc0.p_slock, "process slock", NULL, MTX_SPIN);
+	mtx_init(&proc0.p_statmtx, "pstatl", NULL, MTX_SPIN);
+	mtx_init(&proc0.p_itimmtx, "pitiml", NULL, MTX_SPIN);
+	mtx_init(&proc0.p_profmtx, "pprofl", NULL, MTX_SPIN);
+	mtx_init(&devmtx, "cdev", NULL, MTX_DEF);
+	mtx_lock(&Giant);
+}
+
+/*
+ * Watchdog for spin loops that have run far too long. Below the threshold it only
+ * delays; above it, with the debugger and panic paths excluded, it names the owner and
+ * panics with a spin-lock-held-too-long message so a livelocked system produces a
+ * diagnosable state instead of hanging silently. __noinline keeps this out of the hot
+ * spin loops.
+ */
+static void __noinline
+_mtx_lock_indefinite_check(struct mtx *m, struct lock_delay_arg *ldap)
+{
+	struct thread *td;
+
+	ldap->spin_cnt++;
+	if (ldap->spin_cnt < 60000000 || kdb_active || KERNEL_PANICKED())
+		cpu_lock_delay();
+	else {
+		td = mtx_owner(m);
+
+		/* If the mutex is unlocked, try again. */
+		if (td == NULL)
+			return;
+
+		printf( "spin lock %p (%s) held by %p (tid %d) too long\n",
+		    m, m->lock_object.lo_name, td, td->td_tid);
+#ifdef WITNESS
+		witness_display_spinlock(&m->lock_object, td, printf);
+#endif
+		panic("spin lock held too long");
+	}
+	cpu_spinwait();
+}
+
+/*
+ * Spin until a spin mutex becomes free without acquiring it. Used by code that must
+ * observe a lock transition where taking the lock would be wrong or would deadlock. The
+ * assertions reject destroyed mutexes, sleep-class mutexes, and locks the caller already
+ * owns, since waiting on one's own lock would never terminate.
+ */
+void
+mtx_spin_wait_unlocked(struct mtx *m)
+{
+	struct lock_delay_arg lda;
+
+	KASSERT(m->mtx_lock != MTX_DESTROYED,
+	    ("%s() of destroyed mutex %p", __func__, m));
+	KASSERT(LOCK_CLASS(&m->lock_object) != &lock_class_mtx_sleep,
+	    ("%s() of sleep mutex %p (%s)", __func__, m,
+	    m->lock_object.lo_name));
+	KASSERT(!mtx_owned(m), ("%s() waiting on myself on lock %p (%s)", __func__, m,
+	    m->lock_object.lo_name));
+
+	lda.spin_cnt = 0;
+
+	while (atomic_load_acq_ptr(&m->mtx_lock) != MTX_UNOWNED) {
+		if (__predict_true(lda.spin_cnt < 10000000)) {
+			cpu_spinwait();
+			lda.spin_cnt++;
+		} else {
+			_mtx_lock_indefinite_check(m, &lda);
+		}
+	}
+}
+
+/*
+ * Wait for a sleep mutex to become free. Pure spinning would be wasteful and could
+ * livelock against a descheduled owner, so once the owner is no longer running the
+ * function performs a lock/unlock pair: that yields the CPU, lets the owner finish, and
+ * re-synchronises with the lock state before returning.
+ */
+void
+mtx_wait_unlocked(struct mtx *m)
+{
+	struct thread *owner;
+	uintptr_t v;
+
+	KASSERT(m->mtx_lock != MTX_DESTROYED,
+	    ("%s() of destroyed mutex %p", __func__, m));
+	KASSERT(LOCK_CLASS(&m->lock_object) != &lock_class_mtx_spin,
+	    ("%s() of spin mutex %p (%s)", __func__, m,
+	    m->lock_object.lo_name));
+	KASSERT(!mtx_owned(m), ("%s() waiting on myself on lock %p (%s)", __func__, m,
+	    m->lock_object.lo_name));
+
+	for (;;) {
+		v = atomic_load_acq_ptr(&m->mtx_lock);
+		if (v == MTX_UNOWNED) {
+			break;
+		}
+		owner = lv_mtx_owner(v);
+		if (!TD_IS_RUNNING(owner)) {
+			mtx_lock(m);
+			mtx_unlock(m);
+			break;
+		}
+		cpu_spinwait();
+	}
+}
+
+#ifdef DDB
+/*
+ * lc_ddb_show implementation: prints the mutex class (SPIN or DEF), its LO_ flags, the
+ * raw state (UNOWNED, DESTROYED, or OWNED plus CONTESTED and RECURSED) and, when held,
+ * the owning thread with its tid, pid and name, plus the recursion depth. Reachable from
+ * the DDB lock commands and from witness output.
+ */
+static void
+db_show_mtx(const struct lock_object *lock)
+{
+	struct thread *td;
+	const struct mtx *m;
+
+	m = (const struct mtx *)lock;
+
+	db_printf(" flags: {");
+	if (LOCK_CLASS(lock) == &lock_class_mtx_spin)
+		db_printf("SPIN");
+	else
+		db_printf("DEF");
+	if (m->lock_object.lo_flags & LO_RECURSABLE)
+		db_printf(", RECURSE");
+	if (m->lock_object.lo_flags & LO_DUPOK)
+		db_printf(", DUPOK");
+	db_printf("}\n");
+	db_printf(" state: {");
+	if (mtx_unowned(m))
+		db_printf("UNOWNED");
+	else if (mtx_destroyed(m))
+		db_printf("DESTROYED");
+	else {
+		db_printf("OWNED");
+		if (m->mtx_lock & MTX_CONTESTED)
+			db_printf(", CONTESTED");
+		if (m->mtx_lock & MTX_RECURSED)
+			db_printf(", RECURSED");
+	}
+	db_printf("}\n");
+	if (!mtx_unowned(m) && !mtx_destroyed(m)) {
+		td = mtx_owner(m);
+		db_printf(" owner: %p (tid %d, pid %d, \"%s\")\n", td,
+		    td->td_tid, td->td_proc->p_pid, td->td_name);
+		if (mtx_recursed(m))
+			db_printf(" recursed: %d\n", m->mtx_recurse);
+	}
+}
+#endif
