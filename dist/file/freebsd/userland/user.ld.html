@@ -70,6 +70,7 @@
     <span class="pill">13 lines</span>
     <span class="pill">309 B</span>
     
+    
   </div>
 </header>
 
@@ -82,7 +83,9 @@
 
 
 <div class="code-panel code-panel-single" id="view-source" data-view="source">
+
 <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a>/* Flat in-place Thumb userland loaded at 0x20078000. */</span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a>ENTRY(_start)</span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a>SECTIONS {</span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a>	. = 0x20078000;</span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a>	.text : {</span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a>		KEEP(*(.text.start))</span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a>		*(.text .text.*)</span><span class="sl" id="L8"><a class="line-link" href="#L8" aria-label="Link to line 8" title="Link to line 8">8</a>		*(.rodata .rodata.*)</span><span class="sl" id="L9"><a class="line-link" href="#L9" aria-label="Link to line 9" title="Link to line 9">9</a>	}</span><span class="sl" id="L10"><a class="line-link" href="#L10" aria-label="Link to line 10" title="Link to line 10">10</a>	.data : { *(.data .data.*) }</span><span class="sl" id="L11"><a class="line-link" href="#L11" aria-label="Link to line 11" title="Link to line 11">11</a>	.bss : { *(.bss .bss.*) *(COMMON) }</span><span class="sl" id="L12"><a class="line-link" href="#L12" aria-label="Link to line 12" title="Link to line 12">12</a>	/DISCARD/ : { *(.ARM.exidx) *(.ARM.attributes) *(.comment) }</span><span class="sl" id="L13"><a class="line-link" href="#L13" aria-label="Link to line 13" title="Link to line 13">13</a>}</span></code></pre>
+
 </div>
 <p class="muted page-note">Port-specific/changed code only · unmodified upstream FreeBSD 15.2 sources are linked externally to <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
 

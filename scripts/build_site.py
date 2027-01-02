@@ -39,6 +39,7 @@ ASSETS_DIR = SITE_DIR / "assets"
 ANNOTATIONS_DIR = ROOT / "annotations"
 DIST = Path(os.environ.get("DIST_DIR", ROOT / "dist")).resolve()
 ANNOTATION_VERSION_PREF = "Qwen4-35B-A3B"
+PAGE_LINES = 400
 UPSTREAM_BASE = "https://akhenakh.github.io/freebsd-commented"
 UPSTREAM_HOME = UPSTREAM_BASE + "/"
 TRACE_LOG = SITE_DIR / "boot-trace.log"
@@ -316,6 +317,23 @@ def local_file_rel(path: str) -> str:
     return f"file/{url_path(path)}.html"
 
 
+def local_page_rel(path: str, page: int) -> str:
+    if page <= 1:
+        return local_file_rel(path)
+    return f"file/{url_path(path)}.p{page}.html"
+
+
+def file_page_for_line(line_count: int, line: int) -> int:
+    if line_count <= PAGE_LINES or line <= 0:
+        return 1
+    return max(1, (line - 1) // PAGE_LINES + 1)
+
+
+def page_file_name(path: str, page: int) -> str:
+    base = urllib.parse.quote(Path(path).name, safe="")
+    return f"{base}.html" if page <= 1 else f"{base}.p{page}.html"
+
+
 def local_dir_rel(path: str) -> str:
     return f"file/{url_path(path)}/index.html"
 
@@ -506,16 +524,121 @@ def highlight_line_fragments(source: str, path: str) -> list[str]:
     return out
 
 
-def highlight_lines(source: str, path: str, prefix: str = "L") -> list[str]:
-    """Return one highlighted HTML line span per source line."""
-    inner_lines = highlight_line_fragments(source, path)
+def highlight_spans(inner_lines: list[str], start_line: int, prefix: str = "L") -> list[str]:
     out = []
-    for num, inner in enumerate(inner_lines, 1):
+    for offset, inner in enumerate(inner_lines):
+        num = start_line + offset
         out.append(
             f'<span class="sl" id="{prefix}{num}"><a class="line-link" href="#{prefix}{num}" '
             f'aria-label="Link to line {num}" title="Link to line {num}">{num}</a>{inner}</span>'
         )
     return out
+
+
+def highlight_lines(source: str, path: str, prefix: str = "L", start_line: int = 1) -> list[str]:
+    """Return one highlighted HTML line span per source line."""
+    return highlight_spans(highlight_line_fragments(source, path), start_line, prefix)
+
+
+def build_pager(page: int, total: int, info: str, path: str, view: str) -> str:
+    if total <= 1:
+        return ""
+    links: list[str] = []
+    if page > 1:
+        href = page_file_name(path, page - 1)
+        if view:
+            href += "?view=" + view
+        links.append(f'<a class="pager-btn" href="{href}" rel="prev">← Prev</a>')
+    nums: list[int | None] = []
+    if total <= 11:
+        nums = list(range(1, total + 1))
+    else:
+        start = max(1, page - 2)
+        end = min(total, page + 2)
+        nums = [1]
+        if start > 2:
+            nums.append(None)
+        nums.extend(n for n in range(start, end + 1) if n != 1 and n != total)
+        if end < total - 1:
+            nums.append(None)
+        nums.append(total)
+    for n in nums:
+        if n is None:
+            links.append('<span class="pager-gap" aria-hidden="true">…</span>')
+            continue
+        label = str(n)
+        if n == page:
+            links.append(f'<span class="pager-num current" aria-current="page">{label}</span>')
+        else:
+            href = page_file_name(path, n)
+            if view:
+                href += "?view=" + view
+            links.append(f'<a class="pager-num" href="{href}">{label}</a>')
+    if page < total:
+        href = page_file_name(path, page + 1)
+        if view:
+            href += "?view=" + view
+        links.append(f'<a class="pager-btn" href="{href}" rel="next">Next →</a>')
+    return f"""<nav class="pager" aria-label="Pagination">
+  <div class="pager-info">{esc(info)}</div>
+  <div class="pager-links">{"".join(links)}</div>
+</nav>"""
+
+
+def _annotated_boundary(ops, orig_len: int, ann_len: int, b: int) -> int:
+    if b <= 0:
+        return 0
+    if b >= orig_len:
+        return ann_len
+    pos = 0
+    for tag, i1, i2, j1, j2 in ops:
+        if tag == "insert":
+            if i1 >= b:
+                if i1 == b:
+                    return j1
+                pos = j2
+                continue
+            pos = j2
+            continue
+        if b < i1:
+            return j1
+        if b == i1:
+            return j1
+        if b < i2:
+            if tag == "equal":
+                return j1 + (b - i1)
+            if tag == "delete":
+                return j1
+            if tag == "replace":
+                off = b - i1
+                maxoff = j2 - j1
+                if off > maxoff:
+                    off = maxoff
+                return j1 + off
+        if b == i2:
+            pos = j2
+            continue
+        if b > i2:
+            pos = j2
+            continue
+    return pos
+
+
+def annotated_range(original: str, annotated: str, start: int, end: int) -> tuple[int, int]:
+    orig = _split_lines(original)
+    ann = _split_lines(annotated)
+    if not orig or not ann or start > end:
+        return 1, 0
+    start = max(1, start)
+    end = min(end, len(orig))
+    if start > len(orig) or start > end:
+        return 1, 0
+    ops = difflib.SequenceMatcher(None, orig, ann, autojunk=False).get_opcodes()
+    b0 = _annotated_boundary(ops, len(orig), len(ann), start - 1)
+    b1 = _annotated_boundary(ops, len(orig), len(ann), end)
+    if b1 < b0:
+        b1 = b0
+    return b0 + 1, b1
 
 
 # ---- Annotation sidecar alignment (same conventions as freebsd-src-comment) ----
@@ -944,7 +1067,7 @@ def render_help(home: dict) -> str:
 
     <section id="ai" class="help-section">
       <h2>AI annotations</h2>
-      <p>Annotated files carry an <span class="badge annotated">Annotated</span> badge and open on the <strong>Side by side</strong> tab: the real Pygments-highlighted source on the left, with the explanations aligned to the exact original line on the right by diffing comment-stripped code lines. The <strong>Source</strong> tab shows the unmodified source and the <strong>Commented code</strong> tab shows the complete annotated copy with the comments inserted. Sidecars live under <code>annotations/</code> as <code>&lt;file&gt;.annotated.Qwen4-35B-A3B</code>; the annotator used the same <code>freebsd-src-comment</code> binary, local llama.cpp server, boot-context summaries in <code>scripts/annotator-content/</code>, and a port-specific symbol/call-graph SQLite index. Generated headers under <code>freebsd/include/opt/</code> are shown unannotated because they are one-line configuration snippets.</p>
+      <p>Annotated files carry an <span class="badge annotated">Annotated</span> badge and open on the <strong>Side by side</strong> tab: the real Pygments-highlighted source on the left, with the explanations aligned to the exact original line on the right by diffing comment-stripped code lines. The <strong>Source</strong> tab shows the unmodified source and the <strong>Commented code</strong> tab shows the complete annotated copy with the comments inserted. Files longer than 400 lines are paginated with a pager on each tab; page links keep the active view via <code>?view=annotated|source|commented</code> and line anchors remain global (<code>#L</code>, <code>#S</code>, <code>#A</code>). Sidecars live under <code>annotations/</code> as <code>&lt;file&gt;.annotated.Qwen4-35B-A3B</code>; the annotator used the same <code>freebsd-src-comment</code> binary, local llama.cpp server, boot-context summaries in <code>scripts/annotator-content/</code>, and a port-specific symbol/call-graph SQLite index. Generated headers under <code>freebsd/include/opt/</code> are shown unannotated because they are one-line configuration snippets.</p>
     </section>
 
     <section id="boot" class="help-section">
@@ -1399,7 +1522,6 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
   <div style="margin-top:6px"><a class="link" href="{UPSTREAM_HOME}" target="_blank" rel="noopener">Open freebsd-commented ↗</a></div>
 </div>
 """
-        lines_html = "".join(highlight_lines(f["text"], p))
         patch_note = ""
         if p.endswith(".patch"):
             patch_note = '<p class="muted page-note">This diff is applied to the external FreeBSD 15.2 source tree by <code>freebsd/build.sh</code>. The upstream files are never edited in place in this repository.</p>'
@@ -1407,71 +1529,97 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
         ann_version = f.get("annotation_version", ANNOTATION_VERSION_PREF)
         ann_badge = ' <span class="badge annotated">Annotated</span>' if has_annotation else ""
         ann_pill = f' <span class="pill">{esc(ann_version)}</span>' if has_annotation else ""
-        if has_annotation:
-            comments = f.get("annotation_comments", {})
-            inner_lines = highlight_line_fragments(f["text"], p)
-            rows = []
-            for idx, inner in enumerate(inner_lines):
-                line_no = idx + 1
-                cs = comments.get(idx, [])
-                if cs:
-                    ann_html = render_annotation_html(cs, root, port_paths)
+        source_inner = highlight_line_fragments(f["text"], p)
+        total_lines = len(source_inner)
+        annotated_inner = highlight_line_fragments(f["annotation_text"], p) if has_annotation else []
+        comments = f.get("annotation_comments", {}) if has_annotation else {}
+        total_pages = max(1, (total_lines + PAGE_LINES - 1) // PAGE_LINES) if total_lines > PAGE_LINES else 1
+
+        for page in range(1, total_pages + 1):
+            page_rel = local_page_rel(p, page)
+            page_root = root_prefix(page_rel)
+            start = (page - 1) * PAGE_LINES + 1
+            end = min(total_lines, page * PAGE_LINES)
+            if total_pages == 1:
+                start, end = 1, total_lines
+            line_info = f"Lines {start:,}–{end:,} of {total_lines:,}"
+            page_pill = f' <span class="pill">page {page}/{total_pages}</span>' if total_pages > 1 else ""
+            source_spans = "".join(highlight_spans(source_inner[start - 1 : end], start, "L"))
+
+            if has_annotation:
+                rows = []
+                for idx in range(start - 1, end):
+                    line_no = idx + 1
+                    inner = source_inner[idx]
+                    cs = comments.get(idx, [])
+                    ann_html = render_annotation_html(cs, page_root, port_paths) if cs else ""
+                    row_cls = "diff-row has-annotation" if cs else "diff-row"
                     rows.append(
-                        f"""      <div class="diff-row has-annotation" id="S{line_no}">
+                        f"""      <div class="{row_cls}" id="S{line_no}">
         <a class="diff-ln" href="#S{line_no}" aria-label="Link to line {line_no}" title="Link to line {line_no}">{line_no}</a>
         <div class="diff-code"><pre class="line-code"><code>{inner}</code></pre></div>
         <div class="diff-ann">{ann_html}</div>
       </div>"""
                     )
-                else:
-                    rows.append(
-                        f"""      <div class="diff-row" id="S{line_no}">
-        <a class="diff-ln" href="#S{line_no}" aria-label="Link to line {line_no}" title="Link to line {line_no}">{line_no}</a>
-        <div class="diff-code"><pre class="line-code"><code>{inner}</code></pre></div>
-        <div class="diff-ann"></div>
-      </div>"""
-                    )
-            trailing = comments.get(len(inner_lines), [])
-            if trailing:
-                ann_html = render_annotation_html(trailing, root, port_paths)
-                rows.append(
-                    f"""      <div class="diff-row has-annotation annotation-only">
+                if end == total_lines:
+                    trailing = comments.get(total_lines, [])
+                    if trailing:
+                        rows.append(
+                            f"""      <div class="diff-row has-annotation annotation-only">
         <div class="diff-ln"></div>
         <div class="diff-code"><span class="diff-spacer"></span></div>
-        <div class="diff-ann">{ann_html}</div>
+        <div class="diff-ann">{render_annotation_html(trailing, page_root, port_paths)}</div>
       </div>"""
-                )
-            commented_lines = "".join(highlight_lines(f["annotation_text"], p, prefix="A"))
-            tabs_html = """<div class="tabs" role="tablist" aria-label="File views">
+                        )
+                a_start, a_end = annotated_range(f["text"], f["annotation_text"], start, end)
+                if a_start >= 1 and a_end >= a_start and a_start <= len(annotated_inner):
+                    a_end = min(a_end, len(annotated_inner))
+                    commented_html = "".join(highlight_spans(annotated_inner[a_start - 1 : a_end], a_start, "A"))
+                else:
+                    commented_html = ""
+                pager_ann = build_pager(page, total_pages, line_info, p, "annotated")
+                pager_src = build_pager(page, total_pages, line_info, p, "source")
+                pager_com = build_pager(page, total_pages, line_info, p, "commented")
+                tabs_html = """<div class="tabs" role="tablist" aria-label="File views">
   <button class="tab active" type="button" data-tab="annotated" role="tab" aria-selected="true">Side by side</button>
   <button class="tab" type="button" data-tab="source" role="tab" aria-selected="false">Source</button>
   <button class="tab" type="button" data-tab="commented" role="tab" aria-selected="false">Commented code</button>
 </div>"""
-            panels_html = f"""<div class="code-panel" id="view-annotated" data-view="annotated" role="tabpanel">
+                panels_html = f"""<div class="code-panel" id="view-annotated" data-view="annotated" role="tabpanel">
   <div class="annotation-note">
     <span><strong>AI-assisted annotations</strong> — generated with the local <code>{esc(ann_version)}</code> model through the <code>freebsd-src-comment</code> annotator, aligned to the original source by line diff. Switch tabs for plain source or the full commented copy.</span>
     <a class="btn btn-small" href="#source">Plain source view</a>
   </div>
+  {pager_ann}
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
 {chr(10).join(rows)}
   </div>
+  {pager_ann}
 </div>
 <div class="code-panel" id="view-source" data-view="source" role="tabpanel" hidden>
-<pre class="chroma code-block"><code>{lines_html}</code></pre>
+  {pager_src}
+  <pre class="chroma code-block"><code>{source_spans}</code></pre>
+  {pager_src}
 </div>
 <div class="code-panel" id="view-commented" data-view="commented" role="tabpanel" hidden>
   <div class="annotation-note">
     <span><strong>Commented code</strong> — the full annotated copy with comments inserted. Original code is preserved.</span>
     <button class="btn btn-small js-show-source" type="button">Plain source view</button>
   </div>
-<pre class="chroma code-block"><code>{commented_lines}</code></pre>
+  {pager_com}
+  <pre class="chroma code-block"><code>{commented_html}</code></pre>
+  {pager_com}
 </div>"""
-        else:
-            tabs_html = ""
-            panels_html = f"""<div class="code-panel code-panel-single" id="view-source" data-view="source">
-<pre class="chroma code-block"><code>{lines_html}</code></pre>
+            else:
+                pager_src = build_pager(page, total_pages, line_info, p, "source")
+                tabs_html = ""
+                panels_html = f"""<div class="code-panel code-panel-single" id="view-source" data-view="source">
+{pager_src}
+<pre class="chroma code-block"><code>{source_spans}</code></pre>
+{pager_src}
 </div>"""
-        body = f"""
+
+            body = f"""
 <nav class="breadcrumbs" aria-label="Breadcrumb">
   {crumb_html}
 </nav>
@@ -1487,6 +1635,7 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
     <span class="pill">{f["lines"]:,} lines</span>
     <span class="pill">{human_bytes(f["size"])}</span>
     {ann_pill}
+    {page_pill}
   </div>
 </header>
 {upstream_html}
@@ -1495,11 +1644,14 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
 {panels_html}
 <p class="muted page-note">Port-specific/changed code only · unmodified upstream FreeBSD 15.2 sources are linked externally to <a href="{UPSTREAM_HOME}" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
 """
-        out[rel] = render_page(root, Path(p).name, "", body, f"{p} — port-specific source file in the Pico2BSD viewer.")
+            title = Path(p).name + (f" (page {page})" if page > 1 else "")
+            out[page_rel] = render_page(page_root, title, "", body, f"{p} — port-specific source file in the Pico2BSD viewer.")
     return out
 
 
-def render_boot_page(boot: dict, port_paths: set[str]) -> tuple[str, dict]:
+def render_boot_page(
+    boot: dict, port_paths: set[str], port_file_lines: dict[str, int]
+) -> tuple[str, dict]:
     root = ""
     stages = boot["stages"]
     lines = boot["lines"]
@@ -1514,7 +1666,8 @@ def render_boot_page(boot: dict, port_paths: set[str]) -> tuple[str, dict]:
         line = int(ref.get("line", 0))
         label = ref["label"]
         if path in port_paths:
-            href = root_prefix(from_rel) + local_file_rel(path)
+            page = file_page_for_line(port_file_lines.get(path, 1), line)
+            href = root_prefix(from_rel) + local_page_rel(path, page)
             if line:
                 href += f"#L{line}"
             title = f"{path}:{line} (port source in this viewer)"
@@ -1708,7 +1861,8 @@ def main() -> int:
     for rel, html_text in render_file_pages(files).items():
         write_text(DIST / rel, html_text)
 
-    boot_html, boot_stats = render_boot_page(boot, port_paths)
+    port_file_lines = {f["path"]: f["lines"] for f in files}
+    boot_html, boot_stats = render_boot_page(boot, port_paths, port_file_lines)
     write_text(DIST / "boot-sequence.html", boot_html)
 
     print(

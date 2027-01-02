@@ -113,7 +113,7 @@
           <p class="trace-note">Early RP2350 bootstrap finished: start.S copied the flash-loaded .data image into SRAM, zeroed .bss, initialized UART0 and the scheduler, then called FreeBSD mi_startup().</p>
           <div class="trace-refs">
             <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/start.S.html#L63" title="freebsd/sys/arm/rp2350/start.S:63 (port source in this viewer)"><span class="trace-ref-fn">reset() → mi_startup()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/start.S:63</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.html#L845" title="freebsd/sys/arm/rp2350/sched.c:845 (port source in this viewer)"><span class="trace-ref-fn">rp2350_sched_early_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:845</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.p3.html#L845" title="freebsd/sys/arm/rp2350/sched.c:845 (port source in this viewer)"><span class="trace-ref-fn">rp2350_sched_early_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:845</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/init_main.c.html#L259" title="sys/kern/init_main.c:259 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">mi_startup()</span><code class="trace-ref-path">sys/kern/init_main.c:259 ↗</code></a>
           </div>
         </div>
@@ -252,7 +252,7 @@
         <div class="trace-detail">
           <p class="trace-note">VM SYSINIT initialized FreeBSD vm_page/vm_phys and UMA over SRAM; 61 free pages remained in the final image: 61 * 4 KiB = 244 KiB.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.html#L434" title="freebsd/sys/arm/rp2350/vm_stubs.c:434 (port source in this viewer)"><span class="trace-ref-fn">rp2350_vm_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vm_stubs.c:434</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.p2.html#L434" title="freebsd/sys/arm/rp2350/vm_stubs.c:434 (port source in this viewer)"><span class="trace-ref-fn">rp2350_vm_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vm_stubs.c:434</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_page.c.html#L2008" title="sys/vm/vm_page.c:2008 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">vm_page_alloc()</span><code class="trace-ref-path">sys/vm/vm_page.c:2008 ↗</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/uma_core.c.html#L3756" title="sys/vm/uma_core.c:3756 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">uma_zalloc_arg()</span><code class="trace-ref-path">sys/vm/uma_core.c:3756 ↗</code></a>
           </div>
@@ -269,7 +269,7 @@
         <div class="trace-detail">
           <p class="trace-note">UMA self-test allocated, corrupt-checked and freed buffers through the imported FreeBSD UMA kegs.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.html#L479" title="freebsd/sys/arm/rp2350/vm_stubs.c:479 (port source in this viewer)"><span class="trace-ref-fn">rp2350_vm_selftest()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vm_stubs.c:479</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.p2.html#L479" title="freebsd/sys/arm/rp2350/vm_stubs.c:479 (port source in this viewer)"><span class="trace-ref-fn">rp2350_vm_selftest()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vm_stubs.c:479</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/uma_core.c.html#L4608" title="sys/vm/uma_core.c:4608 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">uma_zfree_arg()</span><code class="trace-ref-path">sys/vm/uma_core.c:4608 ↗</code></a>
           </div>
         </div>
@@ -285,7 +285,7 @@
         <div class="trace-detail">
           <p class="trace-note">Ramfs mounted on / over genuine FreeBSD vnode, vop_vector and VOP_* interfaces.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L909" title="freebsd/sys/arm/rp2350/vfs.c:909 (port source in this viewer)"><span class="trace-ref-fn">rp_ramfs_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:909</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p3.html#L909" title="freebsd/sys/arm/rp2350/vfs.c:909 (port source in this viewer)"><span class="trace-ref-fn">rp_ramfs_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:909</code></a>
           </div>
         </div>
       </details>
@@ -300,7 +300,7 @@
         <div class="trace-detail">
           <p class="trace-note">VFS SYSINIT copied the flat FreeBSD-ABI Thumb userland blob from flash into reserved SRAM at 0x20078000.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L2855" title="freebsd/sys/arm/rp2350/vfs.c:2855 (port source in this viewer)"><span class="trace-ref-fn">rp_vfs_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2855</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p8.html#L2855" title="freebsd/sys/arm/rp2350/vfs.c:2855 (port source in this viewer)"><span class="trace-ref-fn">rp_vfs_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2855</code></a>
           </div>
         </div>
       </details>
@@ -315,7 +315,7 @@
         <div class="trace-detail">
           <p class="trace-note">Loopback ifnet lo0 brought up around the imported FreeBSD mbuf/socket/netinet stack.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.html#L1093" title="freebsd/sys/arm/rp2350/net.c:1093 (port source in this viewer)"><span class="trace-ref-fn">rp_net_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1093</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.p3.html#L1093" title="freebsd/sys/arm/rp2350/net.c:1093 (port source in this viewer)"><span class="trace-ref-fn">rp_net_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1093</code></a>
           </div>
         </div>
       </details>
@@ -330,7 +330,7 @@
         <div class="trace-detail">
           <p class="trace-note">Ethernet MAC address announced by FreeBSD ether_ifattach() for the simulated CYW43439 device.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html#L662" title="freebsd/sys/arm/rp2350/ethernet.c:662 (port source in this viewer)"><span class="trace-ref-fn">ether_ifattach()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:662</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.p2.html#L662" title="freebsd/sys/arm/rp2350/ethernet.c:662 (port source in this viewer)"><span class="trace-ref-fn">ether_ifattach()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:662</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/if_ethersubr.c.html#L976" title="sys/net/if_ethersubr.c:976 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">ether_ifattach()</span><code class="trace-ref-path">sys/net/if_ethersubr.c:976 ↗</code></a>
           </div>
         </div>
@@ -346,8 +346,8 @@
         <div class="trace-detail">
           <p class="trace-note">et0 init found the core-1 shared-SRAM raw bridge ring, wired if_transmit to the CYW43439 rings, and logged the bootstrap IPv4 address.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html#L716" title="freebsd/sys/arm/rp2350/ethernet.c:716 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:716</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html#L657" title="freebsd/sys/arm/rp2350/ethernet.c:657 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_if.if_transmit = rp_eth_transmit</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:657</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.p2.html#L716" title="freebsd/sys/arm/rp2350/ethernet.c:716 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:716</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.p2.html#L657" title="freebsd/sys/arm/rp2350/ethernet.c:657 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_if.if_transmit = rp_eth_transmit</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:657</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/if.c.html#L774" title="sys/net/if.c:774 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">if_attach()</span><code class="trace-ref-path">sys/net/if.c:774 ↗</code></a>
           </div>
         </div>
@@ -363,7 +363,7 @@
         <div class="trace-detail">
           <p class="trace-note">Scheduler SYSINIT spawned two FreeBSD kthreads for the sx contention and callout wakeup self-test.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.html#L925" title="freebsd/sys/arm/rp2350/sched.c:925 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_start()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:925</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.p3.html#L925" title="freebsd/sys/arm/rp2350/sched.c:925 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_start()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:925</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/sched_ule.c.html#L1889" title="sys/kern/sched_ule.c:1889 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">sched_ule_init()</span><code class="trace-ref-path">sys/kern/sched_ule.c:1889 ↗</code></a>
           </div>
         </div>
@@ -425,7 +425,7 @@
         <div class="trace-detail">
           <p class="trace-note">Kernel thread 0 takes the scheduler self-test sx lock and sleeps on a 3-tick timeout.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.html#L863" title="freebsd/sys/arm/rp2350/sched.c:863 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:863</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.p3.html#L863" title="freebsd/sys/arm/rp2350/sched.c:863 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:863</code></a>
           </div>
         </div>
       </details>
@@ -440,7 +440,7 @@
         <div class="trace-detail">
           <p class="trace-note">Kernel thread 1 contends for the held sx lock; FreeBSD turnstile and sleepqueue code handles the wait.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.html#L872" title="freebsd/sys/arm/rp2350/sched.c:872 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:872</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.p3.html#L872" title="freebsd/sys/arm/rp2350/sched.c:872 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:872</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_sx.c.html#L1" title="sys/kern/kern_sx.c:1 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">sx lock implementation (see file view)</span><code class="trace-ref-path">sys/kern/kern_sx.c:1 ↗</code></a>
           </div>
         </div>
@@ -456,8 +456,8 @@
         <div class="trace-detail">
           <p class="trace-note">The VFS start SYSINIT created the init/userland kproc and entered user mode at 0x20078000 on the PSP stack under PMSAv8 MPU.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L2820" title="freebsd/sys/arm/rp2350/vfs.c:2820 (port source in this viewer)"><span class="trace-ref-fn">rp_vfs_user_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2820</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L2860" title="freebsd/sys/arm/rp2350/vfs.c:2860 (port source in this viewer)"><span class="trace-ref-fn">rp_vfs_start()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2860</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p8.html#L2820" title="freebsd/sys/arm/rp2350/vfs.c:2820 (port source in this viewer)"><span class="trace-ref-fn">rp_vfs_user_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2820</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p8.html#L2860" title="freebsd/sys/arm/rp2350/vfs.c:2860 (port source in this viewer)"><span class="trace-ref-fn">rp_vfs_start()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2860</code></a>
             <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/context.S.html#L123" title="freebsd/sys/arm/rp2350/context.S:123 (port source in this viewer)"><span class="trace-ref-fn">rp_user_enter()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/context.S:123</code></a>
           </div>
         </div>
@@ -474,7 +474,7 @@
           <p class="trace-note">The simulator enumerated the USB CDC ACM device; console output switches from UART0 to USB CDC while input still accepts both paths.</p>
           <div class="trace-refs">
             <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/machdep.c.html#L65" title="freebsd/sys/arm/rp2350/machdep.c:65 (port source in this viewer)"><span class="trace-ref-fn">rp_console_poll()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/machdep.c:65</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/usb_cdc.c.html#L659" title="freebsd/sys/arm/rp2350/usb_cdc.c:659 (port source in this viewer)"><span class="trace-ref-fn">rp_usb_cdc_configured()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/usb_cdc.c:659</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/usb_cdc.c.p2.html#L659" title="freebsd/sys/arm/rp2350/usb_cdc.c:659 (port source in this viewer)"><span class="trace-ref-fn">rp_usb_cdc_configured()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/usb_cdc.c:659</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/dev/usb/usb_device.c.html#L1" title="sys/dev/usb/usb_device.c:1 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">upstream USB device stack (see file view)</span><code class="trace-ref-path">sys/dev/usb/usb_device.c:1 ↗</code></a>
           </div>
         </div>
@@ -535,7 +535,7 @@
           <p class="trace-note">lseek, fstat and fstatat on a ramfs vnode returned consistent size and offset values.</p>
           <div class="trace-refs">
             <a class="trace-ref" href="file/freebsd/userland/user.c.html#L341" title="freebsd/userland/user.c:341 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:341</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L1200" title="freebsd/sys/arm/rp2350/vfs.c:1200 (port source in this viewer)"><span class="trace-ref-fn">rp_sys_fstat()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:1200</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p3.html#L1200" title="freebsd/sys/arm/rp2350/vfs.c:1200 (port source in this viewer)"><span class="trace-ref-fn">rp_sys_fstat()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:1200</code></a>
           </div>
         </div>
       </details>
@@ -582,7 +582,7 @@
         <div class="trace-detail">
           <p class="trace-note">VOP_RENAME, truncate/ftruncate and statfs VFS operations passed on the ramfs.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L429" title="freebsd/userland/user.c:429 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:429</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L429" title="freebsd/userland/user.c:429 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:429</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/vfs_subr.c.html#L1" title="sys/kern/vfs_subr.c:1 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">upstream VFS layer (see file view)</span><code class="trace-ref-path">sys/kern/vfs_subr.c:1 ↗</code></a>
           </div>
         </div>
@@ -598,7 +598,7 @@
         <div class="trace-detail">
           <p class="trace-note">Userland created a 768-byte /etc/motd file over ramfs.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L455" title="freebsd/userland/user.c:455 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:455</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L455" title="freebsd/userland/user.c:455 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:455</code></a>
           </div>
         </div>
       </details>
@@ -613,8 +613,8 @@
         <div class="trace-detail">
           <p class="trace-note">getdirentries(/) returned 240 bytes listing the ramfs root: . .. hello.txt bin dev created.txt etc.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L472" title="freebsd/userland/user.c:472 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:472</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L1116" title="freebsd/sys/arm/rp2350/vfs.c:1116 (port source in this viewer)"><span class="trace-ref-fn">rp_sys_getdirentries()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:1116</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L472" title="freebsd/userland/user.c:472 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:472</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p3.html#L1116" title="freebsd/sys/arm/rp2350/vfs.c:1116 (port source in this viewer)"><span class="trace-ref-fn">rp_sys_getdirentries()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:1116</code></a>
           </div>
         </div>
       </details>
@@ -629,7 +629,7 @@
         <div class="trace-detail">
           <p class="trace-note">Userland wrote to /dev/console through the console character vnode.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L539" title="freebsd/userland/user.c:539 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:539</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L539" title="freebsd/userland/user.c:539 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:539</code></a>
           </div>
         </div>
       </details>
@@ -644,9 +644,9 @@
         <div class="trace-detail">
           <p class="trace-note">/dev/null, /dev/zero and /dev/console vnodes worked; the ramfs created them during mount.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L544" title="freebsd/userland/user.c:544 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:544</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L903" title="freebsd/sys/arm/rp2350/vfs.c:903 (port source in this viewer)"><span class="trace-ref-fn">rp_inode_alloc_dev(/dev/null)</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:903</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L905" title="freebsd/sys/arm/rp2350/vfs.c:905 (port source in this viewer)"><span class="trace-ref-fn">rp_inode_alloc_dev(/dev/console)</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:905</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L544" title="freebsd/userland/user.c:544 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:544</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p3.html#L903" title="freebsd/sys/arm/rp2350/vfs.c:903 (port source in this viewer)"><span class="trace-ref-fn">rp_inode_alloc_dev(/dev/null)</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:903</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p3.html#L905" title="freebsd/sys/arm/rp2350/vfs.c:905 (port source in this viewer)"><span class="trace-ref-fn">rp_inode_alloc_dev(/dev/console)</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:905</code></a>
           </div>
         </div>
       </details>
@@ -662,7 +662,7 @@
           <p class="trace-note">The userland signal handler ran after the program installed sigaction and raised a signal.</p>
           <div class="trace-refs">
             <a class="trace-ref" href="file/freebsd/userland/user.c.html#L309" title="freebsd/userland/user.c:309 (port source in this viewer)"><span class="trace-ref-fn">signal handler</span><code class="trace-ref-path">freebsd/userland/user.c:309</code></a>
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L555" title="freebsd/userland/user.c:555 (port source in this viewer)"><span class="trace-ref-fn">sys_sigaction()</span><code class="trace-ref-path">freebsd/userland/user.c:555</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L555" title="freebsd/userland/user.c:555 (port source in this viewer)"><span class="trace-ref-fn">sys_sigaction()</span><code class="trace-ref-path">freebsd/userland/user.c:555</code></a>
           </div>
         </div>
       </details>
@@ -677,8 +677,8 @@
         <div class="trace-detail">
           <p class="trace-note">sigaction and sigreturn round-trip through the SVC exception frame passed.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L561" title="freebsd/userland/user.c:561 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:561</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L1859" title="freebsd/sys/arm/rp2350/vfs.c:1859 (port source in this viewer)"><span class="trace-ref-fn">rp_deliver_signal()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:1859</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L561" title="freebsd/userland/user.c:561 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:561</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p5.html#L1859" title="freebsd/sys/arm/rp2350/vfs.c:1859 (port source in this viewer)"><span class="trace-ref-fn">rp_deliver_signal()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:1859</code></a>
           </div>
         </div>
       </details>
@@ -693,8 +693,8 @@
         <div class="trace-detail">
           <p class="trace-note">Process group and session syscalls (setpgid/getpgid/setsid/getsid) passed.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L593" title="freebsd/userland/user.c:593 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:593</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L2620" title="freebsd/sys/arm/rp2350/vfs.c:2620 (port source in this viewer)"><span class="trace-ref-fn">RP_SYSENT process-group syscalls</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2620</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L593" title="freebsd/userland/user.c:593 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:593</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p7.html#L2620" title="freebsd/sys/arm/rp2350/vfs.c:2620 (port source in this viewer)"><span class="trace-ref-fn">RP_SYSENT process-group syscalls</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2620</code></a>
           </div>
         </div>
       </details>
@@ -721,8 +721,8 @@
         <div class="trace-detail">
           <p class="trace-note">Netinit kthread started the real FreeBSD TCP loopback self-test over the mbuf/socket/netinet stack.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.html#L1165" title="freebsd/sys/arm/rp2350/net.c:1165 (port source in this viewer)"><span class="trace-ref-fn">rp_net_tcp_test()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1165</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.html#L1543" title="freebsd/sys/arm/rp2350/net.c:1543 (port source in this viewer)"><span class="trace-ref-fn">rp_net_start()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1543</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.p3.html#L1165" title="freebsd/sys/arm/rp2350/net.c:1165 (port source in this viewer)"><span class="trace-ref-fn">rp_net_tcp_test()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1165</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.p4.html#L1543" title="freebsd/sys/arm/rp2350/net.c:1543 (port source in this viewer)"><span class="trace-ref-fn">rp_net_start()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1543</code></a>
           </div>
         </div>
       </details>
@@ -737,7 +737,7 @@
         <div class="trace-detail">
           <p class="trace-note">Loopback TCP send/receive passed with a 37-byte message through imported tcp_input()/tcp_output().</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.html#L1278" title="freebsd/sys/arm/rp2350/net.c:1278 (port source in this viewer)"><span class="trace-ref-fn">rp_net_tcp_test()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1278</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.p4.html#L1278" title="freebsd/sys/arm/rp2350/net.c:1278 (port source in this viewer)"><span class="trace-ref-fn">rp_net_tcp_test()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1278</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_input.c.html#L594" title="sys/netinet/tcp_input.c:594 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">tcp_input_with_port()</span><code class="trace-ref-path">sys/netinet/tcp_input.c:594 ↗</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_output.c.html#L1" title="sys/netinet/tcp_output.c:1 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">upstream TCP output (see file view)</span><code class="trace-ref-path">sys/netinet/tcp_output.c:1 ↗</code></a>
           </div>
@@ -754,7 +754,7 @@
         <div class="trace-detail">
           <p class="trace-note">Ethernet selftest kthread began DHCP/ARP/NTP checks over the raw CYW43439 bridge rings.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html#L742" title="freebsd/sys/arm/rp2350/ethernet.c:742 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_selftest_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:742</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.p2.html#L742" title="freebsd/sys/arm/rp2350/ethernet.c:742 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_selftest_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:742</code></a>
           </div>
         </div>
       </details>
@@ -770,7 +770,7 @@
           <p class="trace-note">DHCPv4 client exchanged DISCOVER/REQUEST over a FreeBSD UDP socket and reconfigured et0 to 10.0.2.15/24 with gw 10.0.2.2 and DNS 10.0.2.3.</p>
           <div class="trace-refs">
             <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/dhcp.c.html#L346" title="freebsd/sys/arm/rp2350/dhcp.c:346 (port source in this viewer)"><span class="trace-ref-fn">rp_dhcp_run()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/dhcp.c:346</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html#L772" title="freebsd/sys/arm/rp2350/ethernet.c:772 (port source in this viewer)"><span class="trace-ref-fn">rp_dhcp_run() call</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:772</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.p2.html#L772" title="freebsd/sys/arm/rp2350/ethernet.c:772 (port source in this viewer)"><span class="trace-ref-fn">rp_dhcp_run() call</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:772</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/uipc_socket.c.html#L2641" title="sys/kern/uipc_socket.c:2641 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">sosend()</span><code class="trace-ref-path">sys/kern/uipc_socket.c:2641 ↗</code></a>
           </div>
         </div>
@@ -786,7 +786,7 @@
         <div class="trace-detail">
           <p class="trace-note">ARP resolved gateway 10.0.2.2 to 02:aa:bb:cc:dd:ee through the imported FreeBSD LLTABLE and if_ether.c arpresolve().</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html#L782" title="freebsd/sys/arm/rp2350/ethernet.c:782 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_selftest_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:782</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.p2.html#L782" title="freebsd/sys/arm/rp2350/ethernet.c:782 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_selftest_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:782</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/if_ether.c.html#L461" title="sys/netinet/if_ether.c:461 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">arpresolve_full()</span><code class="trace-ref-path">sys/netinet/if_ether.c:461 ↗</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/if_llatbl.c.html#L881" title="sys/net/if_llatbl.c:881 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">lltable_foreach_lle()</span><code class="trace-ref-path">sys/net/if_llatbl.c:881 ↗</code></a>
           </div>
@@ -803,7 +803,7 @@
         <div class="trace-detail">
           <p class="trace-note">UDP NTP query to 10.0.2.2:123 completed over the CYW43439 bridge and received a 48-byte reply.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html#L853" title="freebsd/sys/arm/rp2350/ethernet.c:853 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_selftest_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:853</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.p3.html#L853" title="freebsd/sys/arm/rp2350/ethernet.c:853 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_selftest_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:853</code></a>
             <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html#L367" title="freebsd/sys/arm/rp2350/ethernet.c:367 (port source in this viewer)"><span class="trace-ref-fn">rp_eth_ntp_query()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ethernet.c:367</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/udp_usrreq.c.html#L1114" title="sys/netinet/udp_usrreq.c:1114 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">udp_send()</span><code class="trace-ref-path">sys/netinet/udp_usrreq.c:1114 ↗</code></a>
           </div>
@@ -820,7 +820,7 @@
         <div class="trace-detail">
           <p class="trace-note">sshd generated a per-device ECDSA P-256 host key using the RP2350 hardware TRNG and persisted it in a reserved flash sector through the boot ROM flash_op service.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sshd.c.html#L441" title="freebsd/sys/arm/rp2350/sshd.c:441 (port source in this viewer)"><span class="trace-ref-fn">sshd host key generation</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sshd.c:441</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sshd.c.p2.html#L441" title="freebsd/sys/arm/rp2350/sshd.c:441 (port source in this viewer)"><span class="trace-ref-fn">sshd host key generation</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sshd.c:441</code></a>
             <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/trng.c.html#L29" title="freebsd/sys/arm/rp2350/trng.c:29 (port source in this viewer)"><span class="trace-ref-fn">rp2350_trng_bytes()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/trng.c:29</code></a>
             <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/rp_flash.c.html#L142" title="freebsd/sys/arm/rp2350/rp_flash.c:142 (port source in this viewer)"><span class="trace-ref-fn">rp_flash_key_save()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/rp_flash.c:142</code></a>
           </div>
@@ -837,7 +837,7 @@
         <div class="trace-detail">
           <p class="trace-note">sshd loaded the 104-byte host key blob and initialized mbedTLS crypto for SSH-2.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sshd.c.html#L1759" title="freebsd/sys/arm/rp2350/sshd.c:1759 (port source in this viewer)"><span class="trace-ref-fn">sshd init</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sshd.c:1759</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sshd.c.p5.html#L1759" title="freebsd/sys/arm/rp2350/sshd.c:1759 (port source in this viewer)"><span class="trace-ref-fn">sshd init</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sshd.c:1759</code></a>
             <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/ssh_auth.c.html#L1" title="freebsd/sys/arm/rp2350/ssh_auth.c:1 (port source in this viewer)"><span class="trace-ref-fn">SSH authenticator</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/ssh_auth.c:1</code></a>
           </div>
         </div>
@@ -853,8 +853,8 @@
         <div class="trace-detail">
           <p class="trace-note">sshd bound a real FreeBSD TCP socket through the imported socket layer and is listening on 10.0.2.15:22.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sshd.c.html#L1780" title="freebsd/sys/arm/rp2350/sshd.c:1780 (port source in this viewer)"><span class="trace-ref-fn">sshd listening</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sshd.c:1780</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sshd.c.html#L1729" title="freebsd/sys/arm/rp2350/sshd.c:1729 (port source in this viewer)"><span class="trace-ref-fn">rp_sshd_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sshd.c:1729</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sshd.c.p5.html#L1780" title="freebsd/sys/arm/rp2350/sshd.c:1780 (port source in this viewer)"><span class="trace-ref-fn">sshd listening</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sshd.c:1780</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sshd.c.p5.html#L1729" title="freebsd/sys/arm/rp2350/sshd.c:1729 (port source in this viewer)"><span class="trace-ref-fn">rp_sshd_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sshd.c:1729</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/uipc_socket.c.html#L1412" title="sys/kern/uipc_socket.c:1412 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">solisten()</span><code class="trace-ref-path">sys/kern/uipc_socket.c:1412 ↗</code></a>
           </div>
         </div>
@@ -899,8 +899,8 @@
         <div class="trace-detail">
           <p class="trace-note">The forked userland child exited with status 7; its parent observes the status through wait4().</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L2127" title="freebsd/sys/arm/rp2350/vfs.c:2127 (port source in this viewer)"><span class="trace-ref-fn">rp_exit_sys() child exit report</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2127</code></a>
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L605" title="freebsd/userland/user.c:605 (port source in this viewer)"><span class="trace-ref-fn">fork child</span><code class="trace-ref-path">freebsd/userland/user.c:605</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p6.html#L2127" title="freebsd/sys/arm/rp2350/vfs.c:2127 (port source in this viewer)"><span class="trace-ref-fn">rp_exit_sys() child exit report</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2127</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L605" title="freebsd/userland/user.c:605 (port source in this viewer)"><span class="trace-ref-fn">fork child</span><code class="trace-ref-path">freebsd/userland/user.c:605</code></a>
           </div>
         </div>
       </details>
@@ -915,7 +915,7 @@
         <div class="trace-detail">
           <p class="trace-note">Kernel thread 0&#x27;s tsleep timeout expired and returned EWOULDBLOCK (errno 35).</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.html#L865" title="freebsd/sys/arm/rp2350/sched.c:865 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:865</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.p3.html#L865" title="freebsd/sys/arm/rp2350/sched.c:865 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:865</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_sleepqueue.c.html#L652" title="sys/kern/subr_sleepqueue.c:652 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">sleepq_wait()</span><code class="trace-ref-path">sys/kern/subr_sleepqueue.c:652 ↗</code></a>
           </div>
         </div>
@@ -931,7 +931,7 @@
         <div class="trace-detail">
           <p class="trace-note">TCP retransmit/stress self-test streamed 4096 bytes over loopback, dropped one packet deterministically and recovered via the real FreeBSD TCP retransmit timer (1 retransmit counted).</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.html#L1428" title="freebsd/sys/arm/rp2350/net.c:1428 (port source in this viewer)"><span class="trace-ref-fn">rp_net_tcp_test()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1428</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.p4.html#L1428" title="freebsd/sys/arm/rp2350/net.c:1428 (port source in this viewer)"><span class="trace-ref-fn">rp_net_tcp_test()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1428</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/netinet/tcp_timer.c.html#L554" title="sys/netinet/tcp_timer.c:554 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">tcp_timer_rexmt()</span><code class="trace-ref-path">sys/netinet/tcp_timer.c:554 ↗</code></a>
           </div>
         </div>
@@ -947,7 +947,7 @@
         <div class="trace-detail">
           <p class="trace-note">UDP loopback self-test started after the TCP stress pass.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.html#L1460" title="freebsd/sys/arm/rp2350/net.c:1460 (port source in this viewer)"><span class="trace-ref-fn">rp_net_udp_test()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1460</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.p4.html#L1460" title="freebsd/sys/arm/rp2350/net.c:1460 (port source in this viewer)"><span class="trace-ref-fn">rp_net_udp_test()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1460</code></a>
           </div>
         </div>
       </details>
@@ -962,7 +962,7 @@
         <div class="trace-detail">
           <p class="trace-note">UDP loopback self-test passed a 37-byte datagram through FreeBSD UDP sockets.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.html#L1509" title="freebsd/sys/arm/rp2350/net.c:1509 (port source in this viewer)"><span class="trace-ref-fn">rp_net_udp_test()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1509</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.p4.html#L1509" title="freebsd/sys/arm/rp2350/net.c:1509 (port source in this viewer)"><span class="trace-ref-fn">rp_net_udp_test()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1509</code></a>
           </div>
         </div>
       </details>
@@ -977,7 +977,7 @@
         <div class="trace-detail">
           <p class="trace-note">Combined mbuf/socket/netinet loopback self-test passed.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.html#L1533" title="freebsd/sys/arm/rp2350/net.c:1533 (port source in this viewer)"><span class="trace-ref-fn">rp_net_test_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1533</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/net.c.p4.html#L1533" title="freebsd/sys/arm/rp2350/net.c:1533 (port source in this viewer)"><span class="trace-ref-fn">rp_net_test_thread()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/net.c:1533</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/uipc_socket.c.html#L915" title="sys/kern/uipc_socket.c:915 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">socreate()</span><code class="trace-ref-path">sys/kern/uipc_socket.c:915 ↗</code></a>
           </div>
         </div>
@@ -1008,7 +1008,7 @@
         <div class="trace-detail">
           <p class="trace-note">The parent&#x27;s wait4() was interrupted by the child&#x27;s signal and retried.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L626" title="freebsd/userland/user.c:626 (port source in this viewer)"><span class="trace-ref-fn">wait4 retry</span><code class="trace-ref-path">freebsd/userland/user.c:626</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L626" title="freebsd/userland/user.c:626 (port source in this viewer)"><span class="trace-ref-fn">wait4 retry</span><code class="trace-ref-path">freebsd/userland/user.c:626</code></a>
           </div>
         </div>
       </details>
@@ -1023,7 +1023,7 @@
         <div class="trace-detail">
           <p class="trace-note">fork/wait4 child exit status matched the expected 7 &lt;&lt; 8 status.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L633" title="freebsd/userland/user.c:633 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:633</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L633" title="freebsd/userland/user.c:633 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:633</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_fork.c.html#L107" title="sys/kern/kern_fork.c:107 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">sys_fork()</span><code class="trace-ref-path">sys/kern/kern_fork.c:107 ↗</code></a>
           </div>
         </div>
@@ -1051,7 +1051,7 @@
         <div class="trace-detail">
           <p class="trace-note">Kernel thread 1 acquired the contested sx lock after thread 0 released it.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.html#L874" title="freebsd/sys/arm/rp2350/sched.c:874 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:874</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.p3.html#L874" title="freebsd/sys/arm/rp2350/sched.c:874 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:874</code></a>
           </div>
         </div>
       </details>
@@ -1066,7 +1066,7 @@
         <div class="trace-detail">
           <p class="trace-note">Locking, sleepqueue and callout self-test passed.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.html#L879" title="freebsd/sys/arm/rp2350/sched.c:879 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:879</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.p3.html#L879" title="freebsd/sys/arm/rp2350/sched.c:879 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:879</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_sleepqueue.c.html#L307" title="sys/kern/subr_sleepqueue.c:307 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">sleepq_add()</span><code class="trace-ref-path">sys/kern/subr_sleepqueue.c:307 ↗</code></a>
           </div>
         </div>
@@ -1082,7 +1082,7 @@
         <div class="trace-detail">
           <p class="trace-note">SysTick and PendSV counters show the 100 Hz clock and userland preemption ran during boot.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.html#L880" title="freebsd/sys/arm/rp2350/sched.c:880 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:880</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/sched.c.p3.html#L880" title="freebsd/sys/arm/rp2350/sched.c:880 (port source in this viewer)"><span class="trace-ref-fn">rp_sched_worker()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/sched.c:880</code></a>
             <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/context.S.html#L163" title="freebsd/sys/arm/rp2350/context.S:163 (port source in this viewer)"><span class="trace-ref-fn">pendsv_handler()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/context.S:163</code></a>
           </div>
         </div>
@@ -1098,8 +1098,8 @@
         <div class="trace-detail">
           <p class="trace-note">Userland finished its syscall battery and called execve(/bin/hello) with argv and envp.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L642" title="freebsd/userland/user.c:642 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:642</code></a>
-            <a class="trace-ref" href="file/freebsd/userland/user.c.html#L650" title="freebsd/userland/user.c:650 (port source in this viewer)"><span class="trace-ref-fn">sys_execve()</span><code class="trace-ref-path">freebsd/userland/user.c:650</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L642" title="freebsd/userland/user.c:642 (port source in this viewer)"><span class="trace-ref-fn">user_main()</span><code class="trace-ref-path">freebsd/userland/user.c:642</code></a>
+            <a class="trace-ref" href="file/freebsd/userland/user.c.p2.html#L650" title="freebsd/userland/user.c:650 (port source in this viewer)"><span class="trace-ref-fn">sys_execve()</span><code class="trace-ref-path">freebsd/userland/user.c:650</code></a>
             <a class="trace-ref trace-ref-upstream" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_exec.c.html#L351" title="sys/kern/kern_exec.c:351 (upstream FreeBSD source, external)" target="_blank" rel="noopener"><span class="trace-ref-fn">kern_execve()</span><code class="trace-ref-path">sys/kern/kern_exec.c:351 ↗</code></a>
           </div>
         </div>
@@ -1116,7 +1116,7 @@
           <p class="trace-note">execve loaded /bin/hello (ELF32 EM_ARM PT_LOAD built from hello.S) via rp_elf_load() and started it.</p>
           <div class="trace-refs">
             <a class="trace-ref" href="file/freebsd/userland/hello.S.html#L79" title="freebsd/userland/hello.S:79 (port source in this viewer)"><span class="trace-ref-fn">hello message</span><code class="trace-ref-path">freebsd/userland/hello.S:79</code></a>
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L1565" title="freebsd/sys/arm/rp2350/vfs.c:1565 (port source in this viewer)"><span class="trace-ref-fn">rp_elf_load()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:1565</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p4.html#L1565" title="freebsd/sys/arm/rp2350/vfs.c:1565 (port source in this viewer)"><span class="trace-ref-fn">rp_elf_load()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:1565</code></a>
           </div>
         </div>
       </details>
@@ -1161,7 +1161,7 @@
         <div class="trace-detail">
           <p class="trace-note">/bin/hello exit(0) reported by the kernel user-exit path.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L2120" title="freebsd/sys/arm/rp2350/vfs.c:2120 (port source in this viewer)"><span class="trace-ref-fn">rp_exit_sys() main userland exit</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2120</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p6.html#L2120" title="freebsd/sys/arm/rp2350/vfs.c:2120 (port source in this viewer)"><span class="trace-ref-fn">rp_exit_sys() main userland exit</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2120</code></a>
           </div>
         </div>
       </details>
@@ -1176,7 +1176,7 @@
         <div class="trace-detail">
           <p class="trace-note">The VFS/ramfs/syscall/userland self-test passed, completing the simulator boot selftests.</p>
           <div class="trace-refs">
-            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.html#L2122" title="freebsd/sys/arm/rp2350/vfs.c:2122 (port source in this viewer)"><span class="trace-ref-fn">rp_exit_sys() self-test passed</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2122</code></a>
+            <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vfs.c.p6.html#L2122" title="freebsd/sys/arm/rp2350/vfs.c:2122 (port source in this viewer)"><span class="trace-ref-fn">rp_exit_sys() self-test passed</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vfs.c:2122</code></a>
           </div>
         </div>
       </details>
