@@ -1,0 +1,442 @@
+/*
+ * Kernel implementation of SipHash, the keyed pseudo-random function used across the
+ * tree for hashing short, secret-keyed inputs. tcp_keyed_hash() in
+ * sys/netinet/tcp_subr.c derives TCP initial sequence numbers and per-connection
+ * timestamp offsets from it, syncookie_mac() in sys/netinet/tcp_syncache.c builds SYN
+ * cookies, tcp_fastopen_make_cookie() and tcp_fastopen_make_psk_cookie() in
+ * sys/netinet/tcp_fastopen.c compute TFO cookies, pf_syncookie_mac() in
+ * sys/netpfil/pf/pf_syncookies.c does the same for packet-filter syncookies, and
+ * SipHash24_TestVectors() in sys/crypto/siphash/siphash_test.c checks the output against
+ * the reference vectors. The code is deliberately branch-light ARX (add, rotate, xor)
+ * arithmetic with no tables, and every multi-byte load or store goes through the
+ * little-endian helpers in sys/sys/endian.h so the digest is identical on every
+ * architecture.
+ */
+/*-
+ * Copyright (c) 2013 Andre Oppermann <andre@FreeBSD.org>
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. The name of the author may not be used to endorse or promote
+ *    products derived from this software without specific prior written
+ *    permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Algorithm reference for the implementation below. SipHash-c-d takes a 128-bit key and
+ * a byte string and returns 64 bits; c is the number of compression rounds applied per
+ * 8-byte input block and d the number of finalization rounds applied to the last block.
+ * Both are ordinary parameters here (rounds_compr and rounds_final in SIPHASH_CTX), so
+ * the same code serves SipHash-2-4 and SipHash-4-8; the SipHash24_Init() macro in
+ * sys/crypto/siphash/siphash.h is the usual entry point and selects the 2-4 parameters.
+ */
+/*
+ * SipHash is a family of PRFs SipHash-c-d where the integer parameters c and d
+ * are the number of compression rounds and the number of finalization rounds.
+ * A compression round is identical to a finalization round and this round
+ * function is called SipRound.  Given a 128-bit key k and a (possibly empty)
+ * byte string m, SipHash-c-d returns a 64-bit value SipHash-c-d(k; m).
+ *
+ * Implemented from the paper "SipHash: a fast short-input PRF", 2012.09.18,
+ * by Jean-Philippe Aumasson and Daniel J. Bernstein,
+ * Permanent Document ID b9a943a805fbfc6fde808af9fc0ecdfa
+ * https://131002.net/siphash/siphash.pdf
+ * https://131002.net/siphash/
+ */
+
+/*
+ * sys/param.h: supplies MIN(), used by SipBuf() to clamp how many message bytes fit in
+ * the 8-byte tail buffer.
+ */
+#include <sys/param.h>
+/*
+ * sys/types.h: uint8_t, uint64_t and size_t used throughout the prototypes and the
+ * SIPHASH_CTX fields.
+ */
+#include <sys/types.h>
+/*
+ * sys/systm.h: the bcopy() and bzero() macros. SipBuf() copies message bytes into
+ * ctx->buf with bcopy(), and SipHash_End() wipes the context with bzero().
+ */
+#include <sys/systm.h>
+/*
+ * sys/libkern.h: kernel string routine prototypes that back bcopy()/bzero() and the
+ * inline byte-manipulation helpers used by the hashing loops.
+ */
+#include <sys/libkern.h>
+/*
+ * sys/endian.h: le64dec(), le64enc() and le64toh(). These make every 64-bit key, block
+ * and digest access explicitly little-endian, which is what SipHash specifies and what
+ * keeps the digest architecture independent.
+ */
+#include <sys/endian.h>
+
+/*
+ * crypto/siphash/siphash.h: SIPHASH_CTX and struct _SIPHASH_CTX (the v[4] state, the buf
+ * union of b64/b8, bytes, buflen, rounds_compr, rounds_final and initialized),
+ * SIPHASH_KEY_LENGTH (the 16-byte key size, since SipHash_SetKey() reads key[0..7] and
+ * key[8..15]), SIPHASH_DIGEST_LENGTH (8), SIPHASH_BLOCK_LENGTH and the
+ * SipHash24_Init()/SipHash48_Init() convenience macros.
+ */
+#include <crypto/siphash/siphash.h>
+
+/*
+ * Forward declaration of the internal round function, defined at the bottom of this
+ * file. SipBuf(), SipHash_Update() and SipHash_End() all call it, and it is static
+ * because the round function is an implementation detail of the PRF rather than part of
+ * the exported API.
+ */
+static void	SipRounds(SIPHASH_CTX *ctx, int final);
+
+/*
+ * Initializes a SIPHASH_CTX for a SipHash-c-d computation with rc compression rounds and
+ * rf finalization rounds. The four state words are seeded with the specification
+ * constants, which spell the ASCII string "somepseudorandomlygeneratedbytes" when read
+ * as little-endian bytes; they are arbitrary but fixed, and only the key makes the
+ * function keyed. bytes accumulates the total message length (only its low byte is used
+ * in the final block), buflen tracks how much of the current 8-byte block is filled, and
+ * initialized is set to 1 to record that the state is valid but no key has been mixed in
+ * yet. Callers must run SipHash_SetKey() before SipHash_Update(); the context is
+ * otherwise a caller-private object with no locking requirements.
+ */
+void
+SipHash_InitX(SIPHASH_CTX *ctx, int rc, int rf)
+{
+
+	ctx->v[0] = 0x736f6d6570736575ull;
+	ctx->v[1] = 0x646f72616e646f6dull;
+	ctx->v[2] = 0x6c7967656e657261ull;
+	ctx->v[3] = 0x7465646279746573ull;
+	ctx->buf.b64 = 0;
+	ctx->bytes = 0;
+	ctx->buflen = 0;
+	ctx->rounds_compr = rc;
+	ctx->rounds_final = rf;
+	ctx->initialized = 1;
+}
+
+/*
+ * Mixes the 16-byte secret key into the state. The KASSERT enforces the API contract
+ * that SipHash_InitX() ran first, by checking that v[0] still holds the initialization
+ * constant and that initialized == 1; this also catches a context that was never
+ * initialized or that was already consumed by SipHash_End(). The key is split into two
+ * little-endian 64-bit halves with le64dec() and XORed into v[0]/v[2] and v[1]/v[3],
+ * giving all four state words key-dependent starting values. initialized is then
+ * advanced to 2, the state required by SipHash_Update() and SipHash_End().
+ */
+void
+SipHash_SetKey(SIPHASH_CTX *ctx, const uint8_t key[static SIPHASH_KEY_LENGTH])
+{
+	uint64_t k[2];
+
+	KASSERT(ctx->v[0] == 0x736f6d6570736575ull &&
+	    ctx->initialized == 1,
+	    ("%s: context %p not properly initialized", __func__, ctx));
+
+	k[0] = le64dec(&key[0]);
+	k[1] = le64dec(&key[8]);
+
+	ctx->v[0] ^= k[0];
+	ctx->v[1] ^= k[1];
+	ctx->v[2] ^= k[0];
+	ctx->v[3] ^= k[1];
+
+	ctx->initialized = 2;
+}
+
+/*
+ * Internal helper that copies message bytes into the 8-byte tail buffer ctx->buf and
+ * runs a compression round whenever the buffer fills or the message is finished. It
+ * returns the number of bytes consumed from *src, which SipHash_Update() uses to advance
+ * its cursor and shrink its length. src is a pointer to a pointer so the caller's
+ * position is updated in place; on the final call src is NULL and len must be zero.
+ */
+static size_t
+SipBuf(SIPHASH_CTX *ctx, const uint8_t **src, size_t len, int final)
+{
+	size_t x = 0;
+
+	/* handle hashing 0 length buffer - needed for test vectors */
+	/*
+	 * A zero-length non-final call is a no-op. This path exists so that hashing an empty
+	 * message, as the first test vector in sys/crypto/siphash/siphash_test.c does, does
+	 * not trip the KASSERT in the else branch below.
+	 */
+	if (len == 0 && final == 0)
+		return (0);
+
+	/*
+	 * Final call: the last SipHash block carries the message length in its most
+	 * significant byte. Only the low 8 bits of ctx->bytes are stored here, matching the
+	 * specification's length mod 256; the rest of the block is whatever was buffered,
+	 * and the buffer was zeroed by SipHash_InitX() or by the previous flush, so no stale
+	 * bytes leak into the digest.
+	 */
+	if (final) {
+		KASSERT(len == 0, ("%s: invalid len param", __func__));
+		ctx->buf.b8[7] = (uint8_t)ctx->bytes;
+	/*
+	 * Non-final call: at least one byte must be supplied and a valid source pointer
+	 * given, otherwise the caller has misused the incremental API.
+	 */
+	} else {
+		KASSERT((len > 0) && src && *src,
+			("%s: invalid parameters", __func__));
+		/*
+		 * Clamp the copy to the space left in the 8-byte buffer using MIN() from
+		 * sys/param.h, then advance buflen and the caller's source pointer by the number
+		 * of bytes actually taken.
+		 */
+		x = MIN(len, sizeof(ctx->buf.b64) - ctx->buflen);
+		bcopy(*src, &ctx->buf.b8[ctx->buflen], x);
+		ctx->buflen += x;
+		*src += x;
+	}
+
+	/*
+	 * Compress when the buffer is full or when this is the final call, even if the
+	 * buffer is only partially filled. The block is XORed into v[3] before the rounds
+	 * and into v[0] afterwards, which is the SipHash compression step; le64toh() makes
+	 * the block interpretation endian independent.
+	 */
+	if (ctx->buflen == 8 || final) {
+		ctx->v[3] ^= le64toh(ctx->buf.b64);
+		SipRounds(ctx, 0);
+		ctx->v[0] ^= le64toh(ctx->buf.b64);
+		ctx->buf.b64 = 0;
+		ctx->buflen = 0;
+	}
+	return (x);
+}
+
+/*
+ * Absorbs len bytes of message into the context. The KASSERT requires initialized == 2,
+ * meaning both SipHash_InitX() and SipHash_SetKey() have run. ctx->bytes accumulates the
+ * total message length across calls, which is exactly what the final block encodes. The
+ * function first drains anything smaller than a full block through SipBuf(), then
+ * processes whole 8-byte words in a tight loop, then buffers the trailing one to seven
+ * bytes.
+ */
+void
+SipHash_Update(SIPHASH_CTX *ctx, const void *src, size_t len)
+{
+	uint64_t m;
+	const uint64_t *p;
+	const uint8_t *s;
+	size_t rem;
+
+	KASSERT(ctx->initialized == 2,
+	    ("%s: context %p not properly initialized", __func__, ctx));
+
+	s = src;
+	ctx->bytes += len;
+
+	/*
+	 * Push length smaller than block size into buffer or
+	 * fill up the buffer if there is already something
+	 * in it.
+	 */
+	/*
+	 * If the buffer already holds bytes, or the remaining input is shorter than one
+	 * block, hand it to SipBuf(), which either tops up the buffer or flushes a full one.
+	 * len is then reduced by the number of bytes SipBuf() consumed, so a short message
+	 * can return here with len == 0.
+	 */
+	if (ctx->buflen > 0 || len < 8)
+		len -= SipBuf(ctx, &s, len, 0);
+	if (len == 0)
+		return;
+
+	/*
+	 * Split the remaining length into whole 8-byte words (len) and a trailing remainder
+	 * (rem). The words are consumed straight from the input buffer; the remainder is
+	 * buffered so that SipHash_End() can flush it together with the length byte.
+	 */
+	rem = len & 0x7;
+	len >>= 3;
+
+	/* Optimze for 64bit aligned/unaligned access. */
+	/*
+	 * Two loops implement the identical compression, selected by the alignment of the
+	 * source pointer. The aligned path loads uint64_t values directly and converts with
+	 * le64toh(); the unaligned path uses le64dec() so that no unaligned 64-bit access is
+	 * ever performed, which matters on architectures that fault or penalize them. Both
+	 * produce the same digest.
+	 */
+	if (((uintptr_t)s & 0x7) == 0) {
+		for (p = (const uint64_t *)s; len > 0; len--, p++) {
+			m = le64toh(*p);
+			/*
+			 * Per-word compression: XOR the word into v[3], run rounds_compr rounds,
+			 * then XOR the same word into v[0]. This is what makes the result depend on
+			 * both the key and the order of the message bytes.
+			 */
+			ctx->v[3] ^= m;
+			SipRounds(ctx, 0);
+			ctx->v[0] ^= m;
+		}
+		s = (const uint8_t *)p;
+	} else {
+		for (; len > 0; len--, s += 8) {
+			m = le64dec(s);
+			ctx->v[3] ^= m;
+			SipRounds(ctx, 0);
+			ctx->v[0] ^= m;
+		}
+	}
+
+	/* Push remainder into buffer. */
+	/*
+	 * Buffer the trailing one to seven bytes; they stay in ctx->buf until SipHash_End()
+	 * flushes them with the length byte.
+	 */
+	if (rem > 0)
+		(void)SipBuf(ctx, &s, rem, 0);
+}
+
+/*
+ * Convenience wrapper that finalizes the context and stores the raw 64-bit digest into
+ * dst in little-endian byte order via le64enc(), filling all SIPHASH_DIGEST_LENGTH
+ * bytes. Callers that want the value as an integer rather than a byte string use
+ * SipHash_End() directly, as tcp_keyed_hash() in sys/netinet/tcp_subr.c does.
+ */
+void
+SipHash_Final(uint8_t dst[static SIPHASH_DIGEST_LENGTH], SIPHASH_CTX *ctx)
+{
+	uint64_t r;
+
+	KASSERT(ctx->initialized == 2,
+	    ("%s: context %p not properly initialized", __func__, ctx));
+
+	r = SipHash_End(ctx);
+	le64enc(dst, r);
+}
+
+/*
+ * Finalizes the hash and returns the raw 64-bit value. SipBuf() with final=1 flushes the
+ * buffered tail together with the length byte, v[2] is XORed with 0xff to mark the
+ * finalization block (this is what distinguishes the last round sequence from ordinary
+ * compression rounds), and rounds_final rounds are run. The four state words are then
+ * folded together with XOR. The trailing bzero() clears the whole context, which
+ * destroys the key material and leaves initialized == 0, so any further use of this
+ * context trips the KASSERTs in SipHash_Update() and SipHash_End(); a context must be
+ * re-initialized before it can be reused.
+ */
+uint64_t
+SipHash_End(SIPHASH_CTX *ctx)
+{
+	uint64_t r;
+
+	KASSERT(ctx->initialized == 2,
+	    ("%s: context %p not properly initialized", __func__, ctx));
+
+	SipBuf(ctx, NULL, 0, 1);
+	ctx->v[2] ^= 0xff;
+	SipRounds(ctx, 1);
+	r = (ctx->v[0] ^ ctx->v[1]) ^ (ctx->v[2] ^ ctx->v[3]);
+
+	bzero(ctx, sizeof(*ctx));
+	return (r);
+}
+
+/*
+ * One-shot form of the whole construction: initialize with the requested round counts,
+ * set the key, absorb the message and return the digest. It suits callers that hash a
+ * single buffer and never keep the context. The incremental API is used where the
+ * message is assembled in pieces, for example tcp_keyed_hash() in sys/netinet/tcp_subr.c
+ * and syncookie_mac() in sys/netinet/tcp_syncache.c, which feed addresses, ports,
+ * sequence numbers and flags through separate SipHash_Update() calls.
+ */
+uint64_t
+SipHashX(SIPHASH_CTX *ctx, int rc, int rf,
+    const uint8_t key[static SIPHASH_KEY_LENGTH], const void *src, size_t len)
+{
+
+	SipHash_InitX(ctx, rc, rf);
+	SipHash_SetKey(ctx, key);
+	SipHash_Update(ctx, src, len);
+
+	return (SipHash_End(ctx));
+}
+
+/*
+ * Rotate-left macro for 64-bit values. It is only correct for shift counts in the range
+ * 1..63, which holds for the 13, 16, 17, 21 and 32 used in SipRounds(); the explicit
+ * uint64_t cast keeps the shifts well defined and the result 64 bits wide.
+ */
+#define SIP_ROTL(x, b)	(uint64_t)(((x) << (b)) | ( (x) >> (64 - (b))))
+
+/*
+ * The SipRound function of the paper: a fixed sequence of additions, XORs and rotations
+ * over the four state words, repeated rounds_compr times for compression or rounds_final
+ * times for finalization. It is pure 64-bit ARX arithmetic with no data-dependent
+ * branches and no table lookups, so it compiles to a small, uniform instruction sequence
+ * on every architecture. The context is updated in place; no synchronization is needed
+ * because a SIPHASH_CTX is always a caller-private object, typically on the stack.
+ */
+static void
+SipRounds(SIPHASH_CTX *ctx, int final)
+{
+	int rounds;
+
+	/*
+	 * Select the round count: compression rounds for intermediate blocks, finalization
+	 * rounds for the last one. SipHash-2-4 uses 2 and 4, SipHash-4-8 uses 4 and 8.
+	 */
+	if (!final)
+		rounds = ctx->rounds_compr;
+	else
+		rounds = ctx->rounds_final;
+
+	/*
+	 * The post-decrement runs the body exactly rounds times, and runs it zero times when
+	 * rounds is zero.
+	 */
+	while (rounds--) {
+		/*
+		 * Each iteration is two half-rounds. The first mixes the (v0,v1) and (v2,v3)
+		 * pairs with additions, rotations by 13 and 16, XORs and a 32-bit rotation of
+		 * v[0]; the second does the same for the (v1,v2) and (v3,v0) pairs with
+		 * rotations by 17 and 21 and a 32-bit rotation of v[2]. The alternating 32-bit
+		 * rotations are what diffuse the two halves of each state word into one another,
+		 * which is what gives SipHash its avalanche behaviour over short inputs.
+		 */
+		ctx->v[0] += ctx->v[1];
+		ctx->v[2] += ctx->v[3];
+		ctx->v[1] = SIP_ROTL(ctx->v[1], 13);
+		ctx->v[3] = SIP_ROTL(ctx->v[3], 16);
+
+		ctx->v[1] ^= ctx->v[0];
+		ctx->v[3] ^= ctx->v[2];
+		ctx->v[0] = SIP_ROTL(ctx->v[0], 32);
+
+		ctx->v[2] += ctx->v[1];
+		ctx->v[0] += ctx->v[3];
+		ctx->v[1] = SIP_ROTL(ctx->v[1], 17);
+		ctx->v[3] = SIP_ROTL(ctx->v[3], 21);
+
+		ctx->v[1] ^= ctx->v[2];
+		ctx->v[3] ^= ctx->v[0];
+		ctx->v[2] = SIP_ROTL(ctx->v[2], 32);
+	}
+}
+

@@ -1,0 +1,2191 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2020 Alexander V. Chernikov
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Compiler feature macros (__FreeBSD_version, __packed, __unused and friends). Must be
+ * the first include so the rest of the tree sees consistent attribute definitions.
+ */
+#include <sys/cdefs.h>
+/*
+ * Generated kernel config header; supplies INET (plus TCP_OFFLOAD/TCP_RFC7413 in this
+ * build) which gates the AF_INET branches of fill_pxmask_family() and the IPv4-over-IPv6
+ * nexthop tunable below.
+ */
+#include "opt_inet.h"
+/*
+ * Generated kernel config header; supplies INET6, which enables the AF_INET6 mask
+ * handling and the ipv6_nexthop sysctl.
+ */
+#include "opt_inet6.h"
+/*
+ * Generated kernel config header; supplies ROUTE_MPATH and FIB_ALGO, the options that
+ * compile in the multipath group code (add_route_flags_mpath(), change_mpath_route())
+ * used throughout this file.
+ */
+#include "opt_route.h"
+
+/*
+ * Basic kernel parameters plus htonl()/ntohl() used to build IPv4 netmasks in
+ * fill_pxmask_family().
+ */
+#include <sys/param.h>
+/*
+ * Core kernel definitions: bzero()/memset()/memcmp(), printf(), KASSERT()/MPASS() and
+ * __diagused, all used heavily by the control-plane paths below.
+ */
+#include <sys/systm.h>
+/*
+ * Malloc interface; change_mpath_route() allocates the temporary weightened_nhop array
+ * with mallocarray(M_TEMP, M_NOWAIT | M_ZERO).
+ */
+#include <sys/malloc.h>
+/*
+ * mbuf definitions, needed by the net headers pulled in below and by the rt_routemsg()
+ * notification path in sys/net/rtsock.c.
+ */
+#include <sys/mbuf.h>
+/*
+ * Socket/address definitions: struct sockaddr and the AF_INET, AF_INET6 and AF_LINK
+ * constants used by match_nhop_gw() and fill_pxmask_family().
+ */
+#include <sys/socket.h>
+/*
+ * sysctl framework: SYSCTL_DECL(), SYSCTL_UINT(), SYSCTL_NODE(), FEATURE(),
+ * CTLFLAG_VNET/RW/RD and OID_AUTO used to export the per-vnet routing tunables below.
+ */
+#include <sys/sysctl.h>
+/*
+ * Log levels LOG_INFO and LOG_DEBUG, the vocabulary used by the route_debug.h logging
+ * macros and by _DECLARE_DEBUG().
+ */
+#include <sys/syslog.h>
+/*
+ * Kernel version and boot state; bootverbose is consulted in add_route_flags_mpath()
+ * when the first multipath route turns on outbound flow hashing.
+ */
+#include <sys/kernel.h>
+/*
+ * Generic lock primitives underlying the per-RIB rmlock (struct lock_object, lock
+ * manager hooks).
+ */
+#include <sys/lock.h>
+/*
+ * Reader/writer lock implementation; RIB_RLOCK()/RIB_WLOCK() from
+ * sys/net/route/route_var.h expand to _rm_rlock()/_rm_runlock() and friends declared
+ * here.
+ */
+#include <sys/rmlock.h>
+
+/*
+ * Interface definitions (if_index, IF_ constants) used when reporting interface indices
+ * in notifications.
+ */
+#include <net/if.h>
+/*
+ * Interface variable definitions: struct ifaddr and the
+ * ifa_ifwithroute()/ifaof_ifpforaddr() helpers that rt_getifa_fib() relies on to pick a
+ * source address.
+ */
+#include <net/if_var.h>
+/*
+ * Private interface structure definition (struct ifnet) required by the ifaddr and
+ * nexthop code.
+ */
+#include <net/if_private.h>
+/*
+ * struct sockaddr_dl, used by the AF_LINK case of match_nhop_gw() to compare sdl_index
+ * values.
+ */
+#include <net/if_dl.h>
+/*
+ * VNET support: VNET_DEFINE()/VNET_DEFINE_STATIC(), VNET_NAME() and
+ * CURVNET_SET()/CURVNET_RESTORE() used for the per-vnet tunables and by
+ * rib_can_multipath().
+ */
+#include <net/vnet.h>
+/*
+ * Routing core: struct rtentry, the RTF_* and NHF_* flag bits, RT_MAX_WEIGHT,
+ * RT_DEFAULT_WEIGHT, rt_numfibs and V_fib_hash_outbound.
+ */
+#include <net/route.h>
+/*
+ * Control-plane API: struct rib_cmd_info, struct route_nhop_data, the RTM_F_* operation
+ * flags, rib_filter_f_t and ip6_writemask().
+ */
+#include <net/route/route_ctl.h>
+/*
+ * Routing table internals: struct rib_head, the RIB_RLOCK()/RIB_WLOCK()/RIB_*_ASSERT()
+ * macros, RIB_MAX_RETRIES, rib_bump_gen(), RTSTAT_INC() and the RIB_RLOCK_TRACKER
+ * witness helper.
+ */
+#include <net/route/route_var.h>
+/*
+ * Nexthop hash table helpers (cht_* primitives) used by the nexthop control code in
+ * sys/net/route/nhop_ctl.c.
+ */
+#include <net/route/nhop_utils.h>
+/*
+ * Nexthop object API: struct nhop_object, struct weightened_nhop, NH_IS_NHGRP() and the
+ * nhop_alloc()/nhop_copy()/nhop_create_from_info() family called by the add/change paths
+ * here.
+ */
+#include <net/route/nhop.h>
+/*
+ * Nexthop subsystem variables and NH_IS_PINNED(), which drives the NH_PRIORITY_HIGH
+ * logic in nhop_get_prio().
+ */
+#include <net/route/nhop_var.h>
+/* struct sockaddr_in and htonl()/ntohl() used to construct and apply IPv4 netmasks. */
+#include <netinet/in.h>
+/*
+ * IPv6 zone/scope state; relevant because IPv6 nexthop gateways carry an embedded scope
+ * id that match_nhop_gw() compares as-is.
+ */
+#include <netinet6/scope6_var.h>
+/*
+ * IPv6 variable definitions including IN6_MASK_ADDR() and ip6_writemask() helpers used
+ * by the AF_INET6 branch of fill_pxmask_family().
+ */
+#include <netinet6/in6_var.h>
+
+/*
+ * Debug plumbing: DEBUG_MOD_NAME/DEBUG_MAX_LEVEL configure sys/net/route/route_debug.h,
+ * which defines FIB_RH_LOG(), FIB_LOG(), IF_DEBUG_LEVEL() and NHOP_PRINT_BUFSIZE used by
+ * every function below. _DECLARE_DEBUG(LOG_INFO) instantiates the per-module log level
+ * variable.
+ */
+#define	DEBUG_MOD_NAME	route_ctl
+/*
+ * Caps the per-module debug verbosity for the route_ctl debug macros pulled in from
+ * sys/net/route/route_debug.h. route_debug.h uses DEBUG_MAX_LEVEL to decide which
+ * LOG_DEBUGn levels are compiled in and which sysctl tunables it creates, so setting it
+ * to LOG_DEBUG keeps the chatty LOG_DEBUG2/LOG_DEBUG3 traces used below (for example in
+ * rib_copy_route() and change_route_conditional()) available while bounding the maximum
+ * level. The value is a compile-time constant here (route_ctl_debug_level == 6), so the
+ * IF_DEBUG_LEVEL() guards around the debug blocks compile away to nothing when the level
+ * is not enabled.
+ */
+#define	DEBUG_MAX_LEVEL	LOG_DEBUG
+/*
+ * Module debug framework for the routing control plane: supplies _DECLARE_DEBUG(), the
+ * FIB_LOG()/FIB_RH_LOG() macros used throughout this file, the IF_DEBUG_LEVEL() guards,
+ * LOG_DEBUG2 and NHOP_PRINT_BUFSIZE. It must be included after DEBUG_MOD_NAME and
+ * DEBUG_MAX_LEVEL are defined, which is why it sits between those two #defines and the
+ * _DECLARE_DEBUG() call.
+ */
+#include <net/route/route_debug.h>
+_DECLARE_DEBUG(LOG_INFO);
+
+/*
+ * Control plane of the routing subsystem: everything that mutates a struct rib_head
+ * radix tree (add/change/delete of prefixes and their nexthops), plus the notification
+ * and retry logic around it. Callers are the routing socket (sys/net/rtsock.c), the
+ * netlink route handler (sys/netlink/route/rt.c), the IPv6 ND code
+ * (sys/netinet6/nd6_rtr.c) and interface address handling
+ * (sys/net/route/route_ifaddrs.c). Every entry point asserts that the caller holds the
+ * network epoch, because nexthop and rtentry lifetimes are epoch-managed.
+ */
+/*
+ * This file contains control plane routing tables functions.
+ *
+ * All functions assumes they are called in net epoch.
+ */
+
+/*
+ * File-local scratch container for a sockaddr of any supported family. The 32-byte _buf
+ * member is what actually sizes the union, so it can hold a sockaddr_in6 plus slack;
+ * rib_add_route_px(), rib_del_route_px() and rib_lookup_prefix_plen() use it as on-stack
+ * storage for the netmask built by fill_pxmask_family(). Note that this is a distinct
+ * type from the identically named union in sys/net/rtsock.c.
+ */
+union sockaddr_union {
+	struct sockaddr		sa;
+	struct sockaddr_in	sin;
+	struct sockaddr_in6	sin6;
+	char			_buf[32];
+};
+
+/*
+ * Forward declarations of the file-local helpers. The split is deliberate:
+ * rib_add_route()/rib_del_route()/rib_change_route() are the exported entry points,
+ * while add_route_byinfo(), add_route_flags(), add_route(), delete_route() and
+ * rt_delete_conditional() are the lock-held primitives they drive.
+ */
+static int add_route_byinfo(struct rib_head *rnh, struct rt_addrinfo *info,
+    struct rib_cmd_info *rc);
+static int change_route_byinfo(struct rib_head *rnh, struct rtentry *rt,
+    struct rt_addrinfo *info, struct route_nhop_data *nhd_orig,
+    struct rib_cmd_info *rc);
+
+static int add_route_flags(struct rib_head *rnh, struct rtentry *rt,
+    struct route_nhop_data *rnd_add, int op_flags, struct rib_cmd_info *rc);
+#ifdef ROUTE_MPATH
+static int add_route_flags_mpath(struct rib_head *rnh, struct rtentry *rt,
+    struct route_nhop_data *rnd_add, struct route_nhop_data *rnd_orig,
+    int op_flags, struct rib_cmd_info *rc);
+#endif
+
+static int add_route(struct rib_head *rnh, struct rtentry *rt,
+    struct route_nhop_data *rnd, struct rib_cmd_info *rc);
+static int delete_route(struct rib_head *rnh, struct rtentry *rt,
+    struct rib_cmd_info *rc);
+static int rt_delete_conditional(struct rib_head *rnh, struct rtentry *rt,
+    int prio, rib_filter_f_t *cb, void *cbdata, struct rib_cmd_info *rc);
+
+static bool fill_pxmask_family(int family, int plen, struct sockaddr *_dst,
+    struct sockaddr **pmask);
+static int get_prio_from_info(const struct rt_addrinfo *info);
+static int nhop_get_prio(const struct nhop_object *nh);
+
+#ifdef ROUTE_MPATH
+static bool rib_can_multipath(struct rib_head *rh);
+#endif
+
+/*
+ * Per-vnet multipath enable switch exported as net.route.multipath. When ROUTE_MPATH is
+ * compiled in the variable defaults to 1 and is writable; otherwise it is a read-only 0
+ * so userland can still detect that multipath is unavailable. rib_can_multipath() reads
+ * it.
+ */
+/* Per-vnet multipath routing configuration */
+SYSCTL_DECL(_net_route);
+/*
+ * Accessor macro that maps the tunable name to the per-vnet instance of
+ * rib_route_multipath. Because the variable is declared with VNET_DEFINE, every vnet has
+ * its own copy and code must either be running in the right vnet or use CURVNET_SET()
+ * before touching it; rib_can_multipath() below does exactly that using rh->rib_vnet.
+ * The macro is only used by the SYSCTL_UINT() registration and by rib_can_multipath().
+ */
+#define	V_rib_route_multipath	VNET(rib_route_multipath)
+#ifdef ROUTE_MPATH
+/*
+ * When ROUTE_MPATH is compiled in, the multipath tunable is exposed as a read/write
+ * sysctl so an administrator can disable ECMP-style path aggregation at runtime;
+ * _MP_FLAGS is a temporary macro so the same SYSCTL_UINT() line below can be shared by
+ * both build configurations.
+ */
+#define _MP_FLAGS	CTLFLAG_RW
+VNET_DEFINE(u_int, rib_route_multipath) = 1;
+#else
+/*
+ * Without ROUTE_MPATH the variable still exists but is pinned to 0 and exported
+ * read-only, so userland can query the capability without being able to enable a feature
+ * that is not compiled in. This is why rib_can_multipath() and the whole
+ * add_route_flags_mpath() path are conditional on ROUTE_MPATH elsewhere in this file.
+ */
+#define _MP_FLAGS	CTLFLAG_RD
+VNET_DEFINE(u_int, rib_route_multipath) = 0;
+#endif
+SYSCTL_UINT(_net_route, OID_AUTO, multipath, _MP_FLAGS | CTLFLAG_VNET,
+    &VNET_NAME(rib_route_multipath), 0, "Enable route multipath");
+#undef _MP_FLAGS
+
+/*
+ * fib_hash_outbound is flipped to 1 by add_route_flags_mpath() the first time a
+ * multipath group is installed, so that locally-originated packets start getting a
+ * flowid for consistent nexthop selection. mpath_entropy_key is a fixed compile-time
+ * salt mixed into that hash so that different boots do not correlate flows; it is not
+ * tunable at runtime.
+ */
+#ifdef ROUTE_MPATH
+VNET_DEFINE(u_int, fib_hash_outbound) = 0;
+SYSCTL_UINT(_net_route, OID_AUTO, hash_outbound, CTLFLAG_RD | CTLFLAG_VNET,
+    &VNET_NAME(fib_hash_outbound), 0,
+    "Compute flowid for locally-originated packets");
+
+/* Default entropy to add to the hash calculation for the outbound connections*/
+uint8_t mpath_entropy_key[MPATH_ENTROPY_KEY_LEN] = {
+	0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2,
+	0x41, 0x67, 0x25, 0x3d, 0x43, 0xa3, 0x8f, 0xb0,
+	0xd0, 0xca, 0x2b, 0xcb, 0xae, 0x7b, 0x30, 0xb4,
+	0x77, 0xcb, 0x2d, 0xa3, 0x80, 0x30, 0xf2, 0x0c,
+	0x6a, 0x42, 0xb7, 0x3b, 0xbe, 0xac, 0x01, 0xfa,
+};
+#endif
+
+/*
+ * RFC 5549 support switch: allows an AF_INET route to use an AF_INET6 nexthop.
+ * rib_can_4o6_nhop() exposes it to nhop_check_gateway() in sys/net/route/nhop_ctl.c,
+ * which otherwise rejects mismatched upper/neighbour families.
+ */
+#if defined(INET) && defined(INET6)
+FEATURE(ipv4_rfc5549_support, "Route IPv4 packets via IPv6 nexthops");
+/*
+ * Per-vnet accessor for the IPv4-over-IPv6 nexthop switch. The variable defaults to 1
+ * and is exported as net.route.ipv6_nexthop, so RFC 5549 style routes (AF_INET
+ * destination with an AF_INET6 gateway) are accepted unless the administrator turns them
+ * off. rib_can_4o6_nhop() below is the only in-kernel reader, and nhop_check_gateway()
+ * in sys/net/route/nhop_ctl.c consults it when validating a gateway family combination.
+ */
+#define V_rib_route_ipv6_nexthop VNET(rib_route_ipv6_nexthop)
+VNET_DEFINE_STATIC(u_int, rib_route_ipv6_nexthop) = 1;
+SYSCTL_UINT(_net_route, OID_AUTO, ipv6_nexthop, CTLFLAG_RW | CTLFLAG_VNET,
+    &VNET_NAME(rib_route_ipv6_nexthop), 0, "Enable IPv4 route via IPv6 Next Hop address");
+#endif
+
+/* Debug bits */
+/*
+ * Creates the net.route.debug node under which route_debug.h registers the per-module
+ * debug level sysctls.
+ */
+SYSCTL_NODE(_net_route, OID_AUTO, debug, CTLFLAG_RD | CTLFLAG_MPSAFE, 0, "");
+
+/*
+ * Selects the routing table (struct rib_head) for a request by combining the FIB number
+ * with the address family of RTAX_DST. The KASSERT documents the caller contract that
+ * fibnum must already be validated against rt_numfibs; rt_tables_get_rnh() in
+ * sys/net/route/route_tables.c returns NULL for families with no attached domain, which
+ * every caller turns into EAFNOSUPPORT.
+ */
+static struct rib_head *
+get_rnh(uint32_t fibnum, const struct rt_addrinfo *info)
+{
+	struct rib_head *rnh;
+	struct sockaddr *dst;
+
+	KASSERT((fibnum < rt_numfibs), ("rib_add_route: bad fibnum"));
+
+	dst = info->rti_info[RTAX_DST];
+	rnh = rt_tables_get_rnh(fibnum, dst->sa_family);
+
+	return (rnh);
+}
+
+#if defined(INET) && defined(INET6)
+/*
+ * Reports whether IPv4-over-IPv6 nexthops are permitted in the current vnet. Called from
+ * nhop_check_gateway() in sys/net/route/nhop_ctl.c while validating a gateway family
+ * combination.
+ */
+bool
+rib_can_4o6_nhop(void)
+{
+	return (!!V_rib_route_ipv6_nexthop);
+}
+#endif
+
+#ifdef ROUTE_MPATH
+/*
+ * Reads the per-vnet multipath tunable for the vnet that owns @rh. The
+ * CURVNET_SET()/CURVNET_RESTORE() pair is required because control-plane callers may run
+ * in a different vnet context than the routing table they are modifying (for example
+ * when interface routes are propagated into new FIBs).
+ */
+static bool
+rib_can_multipath(struct rib_head *rh)
+{
+	int result;
+
+	CURVNET_SET(rh->rib_vnet);
+	result = !!V_rib_route_multipath;
+	CURVNET_RESTORE();
+
+	return (result);
+}
+
+/*
+ * Check is nhop is multipath-eligible.
+ * Avoid nhops without gateways and redirects.
+ *
+ * Returns 1 for multipath-eligible nexthop,
+ * 0 otherwise.
+ */
+/*
+ * Decides whether a nexthop may participate in a multipath group. NHF_MULTIPATH is an
+ * explicit opt-in that wins over everything; otherwise the nexthop must have a gateway
+ * (direct/interface routes with no gateway are excluded) and must not be a redirect,
+ * since a redirect nexthop is per-flow state.
+ */
+bool
+nhop_can_multipath(const struct nhop_object *nh)
+{
+
+	if ((nh->nh_flags & NHF_MULTIPATH) != 0)
+		return (1);
+	if ((nh->nh_flags & NHF_GATEWAY) == 0)
+		return (0);
+	if ((nh->nh_flags & NHF_REDIRECT) != 0)
+		return (0);
+
+	return (1);
+}
+#endif
+
+/*
+ * Extracts the requested route weight from the RTV_WEIGHT metric, falling back to
+ * @default_weight when the metric is absent or zero. The result is clamped to
+ * RT_MAX_WEIGHT because the upper byte of the weight field is reserved for
+ * administrative distance.
+ */
+static int
+get_info_weight(const struct rt_addrinfo *info, uint32_t default_weight)
+{
+	uint32_t weight;
+
+	if (info->rti_mflags & RTV_WEIGHT)
+		weight = info->rti_rmx->rmx_weight;
+	else
+		weight = default_weight;
+	/* Keep upper 1 byte for adm distance purposes */
+	if (weight > RT_MAX_WEIGHT)
+		weight = RT_MAX_WEIGHT;
+	else if (weight == 0)
+		weight = default_weight;
+
+	return (weight);
+}
+
+/*
+ * File-local concept for distingushing between the normal and
+ * RTF_PINNED routes tha can override the "normal" one.
+ */
+/*
+ * File-local priority levels for pinned routes. A pinned nexthop cannot be replaced or
+ * deleted by an ordinary request, which is how the kernel protects routes it installed
+ * itself (interface routes, redirects) from userland churn.
+ */
+#define	NH_PRIORITY_HIGH	2
+/*
+ * Priority level for routes that do not carry RTF_PINNED. The two-level scheme exists so
+ * that a pinned route (NH_PRIORITY_HIGH) cannot be silently replaced or deleted by an
+ * ordinary request: add_route_flags() refuses RTM_F_REPLACE against a high-priority
+ * existing nexthop, and rt_delete_conditional() returns EADDRINUSE when the caller's
+ * priority is lower than the nexthop's. get_prio_from_info() derives the priority from
+ * the request flags and nhop_get_prio() from the nexthop flags, so the two are always
+ * comparable.
+ */
+#define	NH_PRIORITY_NORMAL	1
+/*
+ * Priority implied by an incoming request: RTM_F_FORCE / RTF_PINNED requests may
+ * override pinned routes, everything else is normal priority.
+ */
+static int
+get_prio_from_info(const struct rt_addrinfo *info)
+{
+	if (info->rti_flags & RTF_PINNED)
+		return (NH_PRIORITY_HIGH);
+	return (NH_PRIORITY_NORMAL);
+}
+
+/*
+ * Priority of an existing nexthop, derived from NH_IS_PINNED(). add_route_flags()
+ * refuses RTM_F_REPLACE against a high-priority nexthop and rt_delete_conditional()
+ * returns EADDRINUSE when the request priority is lower.
+ */
+static int
+nhop_get_prio(const struct nhop_object *nh)
+{
+	if (NH_IS_PINNED(nh))
+		return (NH_PRIORITY_HIGH);
+	return (NH_PRIORITY_NORMAL);
+}
+
+/*
+ * Check if specified @gw matches gw data in the nexthop @nh.
+ *
+ * Returns true if matches, false otherwise.
+ */
+/*
+ * Compares a caller-supplied gateway sockaddr against the gateway stored inline in the
+ * nexthop (nh->gw_sa plus the gw4_sa/gw6_sa/gwl_sa overlays). Family must match first;
+ * then IPv4 compares the 32-bit address, IPv6 compares the full in6_addr (kernel
+ * nexthops keep the scope id embedded, as the comment notes), and AF_LINK compares only
+ * sdl_index. Any other family falls back to a memcmp over nh->gw_sa.sa_len bytes. Used
+ * by match_gw_one(), rib_match_gw(), check_info_match_nhop() and select_nhop() in
+ * sys/net/rtsock.c.
+ */
+bool
+match_nhop_gw(const struct nhop_object *nh, const struct sockaddr *gw)
+{
+
+	if (nh->gw_sa.sa_family != gw->sa_family)
+		return (false);
+
+	switch (gw->sa_family) {
+	case AF_INET:
+		return (nh->gw4_sa.sin_addr.s_addr ==
+		    ((const struct sockaddr_in *)gw)->sin_addr.s_addr);
+	case AF_INET6:
+		{
+			const struct sockaddr_in6 *gw6;
+			gw6 = (const struct sockaddr_in6 *)gw;
+
+			/*
+			 * Currently (2020-09) IPv6 gws in kernel have their
+			 * scope embedded. Once this becomes false, this code
+			 * has to be revisited.
+			 */
+			if (IN6_ARE_ADDR_EQUAL(&nh->gw6_sa.sin6_addr,
+			    &gw6->sin6_addr))
+				return (true);
+			return (false);
+		}
+	case AF_LINK:
+		{
+			const struct sockaddr_dl *sdl;
+			sdl = (const struct sockaddr_dl *)gw;
+			return (nh->gwl_sa.sdl_index == sdl->sdl_index);
+		}
+	default:
+		return (memcmp(&nh->gw_sa, gw, nh->gw_sa.sa_len) == 0);
+	}
+
+	/* NOTREACHED */
+	return (false);
+}
+
+/*
+ * Matches all nexthop with given @gw.
+ * Can be used as rib_filter_f callback.
+ */
+/*
+ * Adapter that presents match_nhop_gw() with the rib_filter_f_t signature (rt, nh, void
+ * *data) so it can be passed to the generic filter machinery. The netlink delete path in
+ * sys/netlink/route/rt.c uses it from path_match_func().
+ */
+int
+rib_match_gw(const struct rtentry *rt, const struct nhop_object *nh, void *gw_sa)
+{
+	const struct sockaddr *gw = (const struct sockaddr *)gw_sa;
+
+	return (match_nhop_gw(nh, gw));
+}
+
+/*
+ * Filter callback context: the gateway to match plus a match counter so that only the
+ * first hit is reported. 16 bytes on amd64/arm64/riscv.
+ */
+struct gw_filter_data {
+	const struct sockaddr *gw;
+	int count;
+};
+
+/*
+ * Matches first occurence of the gateway provided in @gwd
+ */
+/*
+ * rib_filter_f_t implementation that stops at the first matching nexthop. Returning 1
+ * tells the caller (rt_delete_conditional()) that this prefix should be acted on; the
+ * counter is what keeps rtsock from emitting duplicate RTM_DELETE messages for the same
+ * prefix.
+ */
+static int
+match_gw_one(const struct rtentry *rt, const struct nhop_object *nh, void *_data)
+{
+	struct gw_filter_data *gwd = (struct gw_filter_data *)_data;
+
+	/* Return only first match to make rtsock happy */
+	if (match_nhop_gw(nh, gwd->gw) && gwd->count++ == 0)
+		return (1);
+	return (0);
+}
+
+/*
+ * Checks if data in @info matches nexhop @nh.
+ *
+ * Returns 0 on success,
+ * ESRCH if not matched,
+ * ENOENT if filter function returned false
+ */
+/*
+ * Checks whether a request in @info refers to nexthop @nh. An explicit rti_filter
+ * callback takes precedence and its rejection is reported as ENOENT; otherwise the
+ * RTAX_GATEWAY sockaddr is compared with match_nhop_gw() and a mismatch is ESRCH.
+ * change_mpath_route() uses it to locate the group member being modified.
+ */
+int
+check_info_match_nhop(const struct rt_addrinfo *info, const struct rtentry *rt,
+    const struct nhop_object *nh)
+{
+	const struct sockaddr *gw = info->rti_info[RTAX_GATEWAY];
+
+	if (info->rti_filter != NULL) {
+	    if (info->rti_filter(rt, nh, info->rti_filterdata) == 0)
+		    return (ENOENT);
+	    else
+		    return (0);
+	}
+	if ((gw != NULL) && !match_nhop_gw(nh, gw))
+		return (ESRCH);
+
+	return (0);
+}
+
+/*
+ * Runs exact prefix match based on @dst and @netmask.
+ * Returns matched @rtentry if found or NULL.
+ * If rtentry was found, saves nexthop / weight value into @rnd.
+ */
+/*
+ * Exact-prefix lookup: calls the family-specific rnh_lookup() with an explicit
+ * destination and netmask, and always writes the resulting nexthop and weight into @rnd
+ * (NULL/0 when nothing matched) so callers can distinguish 'no route' from 'stale data'.
+ * Requires the RIB lock, enforced by RIB_LOCK_ASSERT().
+ */
+static struct rtentry *
+lookup_prefix_bysa(struct rib_head *rnh, const struct sockaddr *dst,
+    const struct sockaddr *netmask, struct route_nhop_data *rnd)
+{
+	struct rtentry *rt;
+
+	RIB_LOCK_ASSERT(rnh);
+
+	rt = (struct rtentry *)rnh->rnh_lookup(dst, netmask, &rnh->head);
+	if (rt != NULL) {
+		rnd->rnd_nhop = rt->rt_nhop;
+		rnd->rnd_weight = rt->rt_weight;
+	} else {
+		rnd->rnd_nhop = NULL;
+		rnd->rnd_weight = 0;
+	}
+
+	return (rt);
+}
+
+/*
+ * lookup_prefix_bysa() applied to an existing rtentry, using
+ * rt_key_const()/rt_mask_const() to recover the prefix. This is the primitive used by
+ * add_route_flags() and change_route_conditional() to re-read the current state under
+ * the write lock.
+ */
+struct rtentry *
+lookup_prefix_rt(struct rib_head *rnh, const struct rtentry *rt,
+    struct route_nhop_data *rnd)
+{
+	return (lookup_prefix_bysa(rnh, rt_key_const(rt), rt_mask_const(rt), rnd));
+}
+
+/*
+ * Runs exact prefix match based on dst/netmask from @info.
+ * Assumes RIB lock is held.
+ * Returns matched @rtentry if found or NULL.
+ * If rtentry was found, saves nexthop / weight value into @rnd.
+ */
+/*
+ * lookup_prefix_bysa() applied to a request, taking destination and netmask straight
+ * from the rt_addrinfo. The RIB lock must already be held by the caller.
+ */
+struct rtentry *
+lookup_prefix(struct rib_head *rnh, const struct rt_addrinfo *info,
+    struct route_nhop_data *rnd)
+{
+	struct rtentry *rt;
+
+	rt = lookup_prefix_bysa(rnh, info->rti_info[RTAX_DST],
+	    info->rti_info[RTAX_NETMASK], rnd);
+
+	return (rt);
+}
+
+/*
+ * Prefix lookup by prefix length rather than by netmask sockaddr, used by the netlink
+ * RTM_F_PREFIX path in handle_rtm_getroute() in sys/netlink/route/rt.c. The netmask is
+ * synthesised on the stack by fill_pxmask_family(), which also masks @dst in place.
+ */
+const struct rtentry *
+rib_lookup_prefix_plen(struct rib_head *rnh, struct sockaddr *dst, int plen,
+    struct route_nhop_data *rnd)
+{
+	union sockaddr_union mask_storage;
+	struct sockaddr *netmask = &mask_storage.sa;
+
+	if (fill_pxmask_family(dst->sa_family, plen, dst, &netmask))
+		return (lookup_prefix_bysa(rnh, dst, netmask, rnd));
+	return (NULL);
+}
+
+/*
+ * Builds a netmask sockaddr for a prefix length and masks @dst accordingly. plen == -1
+ * means 'not applicable for this family' and yields a NULL mask; plen == 32/128 also
+ * yields NULL because the radix tree represents host routes by an absent mask.
+ * Out-of-range lengths and unsupported families return false, which callers turn into
+ * EINVAL. Note the in-place modification of *_dst: callers must pass a copy they own,
+ * which is why rib_del_route() masks into a local sockaddr_storage first.
+ */
+static bool
+fill_pxmask_family(int family, int plen, struct sockaddr *_dst,
+    struct sockaddr **pmask)
+{
+	if (plen == -1) {
+		*pmask = NULL;
+		return (true);
+	}
+
+	switch (family) {
+#ifdef INET
+	case AF_INET:
+		{
+			struct sockaddr_in *mask = (struct sockaddr_in *)(*pmask);
+			struct sockaddr_in *dst= (struct sockaddr_in *)_dst;
+
+			memset(mask, 0, sizeof(*mask));
+			mask->sin_family = family;
+			mask->sin_len = sizeof(*mask);
+			if (plen == 32)
+				*pmask = NULL;
+			else if (plen > 32 || plen < 0)
+				return (false);
+			else {
+				uint32_t daddr, maddr;
+				maddr = htonl(plen ? ~((1 << (32 - plen)) - 1) : 0);
+				mask->sin_addr.s_addr = maddr;
+				daddr = dst->sin_addr.s_addr;
+				daddr = htonl(ntohl(daddr) & ntohl(maddr));
+				dst->sin_addr.s_addr = daddr;
+			}
+			return (true);
+		}
+		break;
+#endif
+#ifdef INET6
+	case AF_INET6:
+		{
+			struct sockaddr_in6 *mask = (struct sockaddr_in6 *)(*pmask);
+			struct sockaddr_in6 *dst = (struct sockaddr_in6 *)_dst;
+
+			memset(mask, 0, sizeof(*mask));
+			mask->sin6_family = family;
+			mask->sin6_len = sizeof(*mask);
+			if (plen == 128)
+				*pmask = NULL;
+			else if (plen > 128 || plen < 0)
+				return (false);
+			else {
+				ip6_writemask(&mask->sin6_addr, plen);
+				IN6_MASK_ADDR(&dst->sin6_addr, &mask->sin6_addr);
+			}
+			return (true);
+		}
+		break;
+#endif
+	}
+	return (false);
+}
+
+/*
+ * Attempts to add @dst/plen prefix with nexthop/nexhopgroup data @rnd
+ * to the routing table.
+ *
+ * @fibnum: verified kernel rtable id to insert route to
+ * @dst: verified kernel-originated sockaddr, can be masked if plen non-empty
+ * @plen: prefix length (or -1 if host route or not applicable for AF)
+ * @op_flags: combination of RTM_F_ flags
+ * @rc: storage to report operation result
+ *
+ * Returns 0 on success.
+ */
+/*
+ * Netlink-style prefix add: takes a FIB number, a destination, a prefix length and an
+ * already-built nexthop, and installs the route. RTM_F_CREATE allocates a fresh rtentry
+ * with rt_alloc(); without it the prefix must already exist (looked up under the RIB
+ * read lock) or ESRCH is returned. All the real work, including the pinned-route and
+ * multipath policy, is delegated to add_route_flags().
+ */
+int
+rib_add_route_px(uint32_t fibnum, struct sockaddr *dst, int plen,
+    struct route_nhop_data *rnd, int op_flags, struct rib_cmd_info *rc)
+{
+	union sockaddr_union mask_storage;
+	struct sockaddr *netmask = &mask_storage.sa;
+	struct rtentry *rt = NULL;
+
+	NET_EPOCH_ASSERT();
+
+	bzero(rc, sizeof(struct rib_cmd_info));
+	rc->rc_cmd = RTM_ADD;
+
+	struct rib_head *rnh = rt_tables_get_rnh(fibnum, dst->sa_family);
+	if (rnh == NULL)
+		return (EAFNOSUPPORT);
+
+	if (!fill_pxmask_family(dst->sa_family, plen, dst, &netmask)) {
+		FIB_RH_LOG(LOG_DEBUG, rnh, "error: invalid plen %d", plen);
+		return (EINVAL);
+	}
+
+	if (op_flags & RTM_F_CREATE) {
+		if ((rt = rt_alloc(rnh, dst, netmask)) == NULL) {
+			FIB_RH_LOG(LOG_INFO, rnh, "rtentry allocation failed");
+			return (ENOMEM);
+		}
+	} else {
+		struct route_nhop_data rnd_tmp;
+		RIB_RLOCK_TRACKER;
+
+		RIB_RLOCK(rnh);
+		rt = lookup_prefix_bysa(rnh, dst, netmask, &rnd_tmp);
+		RIB_RUNLOCK(rnh);
+
+		if (rt == NULL)
+			return (ESRCH);
+	}
+
+	return (add_route_flags(rnh, rt, rnd, op_flags, rc));
+}
+
+/*
+ * Attempts to delete @dst/plen prefix matching gateway @gw from the
+ *  routing rable.
+ *
+ * @fibnum: rtable id to remove route from
+ * @dst: verified kernel-originated sockaddr, can be masked if plen non-empty
+ * @plen: prefix length (or -1 if host route or not applicable for AF)
+ * @gw: gateway to match
+ * @op_flags: combination of RTM_F_ flags
+ * @rc: storage to report operation result
+ *
+ * Returns 0 on success.
+ */
+/*
+ * Convenience wrapper that deletes the prefix @dst/plen only if one of its nexthops
+ * matches @gw, by handing match_gw_one() to rib_del_route_px().
+ */
+int
+rib_del_route_px_gw(uint32_t fibnum, struct sockaddr *dst, int plen,
+    const struct sockaddr *gw, int op_flags, struct rib_cmd_info *rc)
+{
+	struct gw_filter_data gwd = { .gw = gw };
+
+	return (rib_del_route_px(fibnum, dst, plen, match_gw_one, &gwd, op_flags, rc));
+}
+
+/*
+ * Attempts to delete @dst/plen prefix matching @filter_func from the
+ *  routing rable.
+ *
+ * @fibnum: rtable id to remove route from
+ * @dst: verified kernel-originated sockaddr, can be masked if plen non-empty
+ * @plen: prefix length (or -1 if host route or not applicable for AF)
+ * @filter_func: func to be called for each nexthop of the prefix for matching
+ * @filter_arg: argument to pass to @filter_func
+ * @op_flags: combination of RTM_F_ flags
+ * @rc: storage to report operation result
+ *
+ * Returns 0 on success.
+ */
+/*
+ * Prefix delete driven by a caller-supplied filter. RTM_F_FORCE raises the request
+ * priority so pinned routes can be removed. The lookup and rt_delete_conditional() run
+ * under the RIB write lock; notification and reclamation happen after the lock is
+ * dropped, because rib_notify() and rt_free() may sleep or schedule epoch work. When the
+ * result is RTM_CHANGE rather than RTM_DELETE (one path removed from a multipath group)
+ * the old group is released with nhop_free_any().
+ */
+int
+rib_del_route_px(uint32_t fibnum, struct sockaddr *dst, int plen,
+    rib_filter_f_t *filter_func, void *filter_arg, int op_flags,
+    struct rib_cmd_info *rc)
+{
+	union sockaddr_union mask_storage;
+	struct sockaddr *netmask = &mask_storage.sa;
+	int error;
+
+	NET_EPOCH_ASSERT();
+
+	bzero(rc, sizeof(struct rib_cmd_info));
+	rc->rc_cmd = RTM_DELETE;
+
+	struct rib_head *rnh = rt_tables_get_rnh(fibnum, dst->sa_family);
+	if (rnh == NULL)
+		return (EAFNOSUPPORT);
+
+	if (dst->sa_len > sizeof(mask_storage)) {
+		FIB_RH_LOG(LOG_DEBUG, rnh, "error: dst->sa_len too big: %d", dst->sa_len);
+		return (EINVAL);
+	}
+
+	if (!fill_pxmask_family(dst->sa_family, plen, dst, &netmask)) {
+		FIB_RH_LOG(LOG_DEBUG, rnh, "error: invalid plen %d", plen);
+		return (EINVAL);
+	}
+
+	int prio = (op_flags & RTM_F_FORCE) ? NH_PRIORITY_HIGH : NH_PRIORITY_NORMAL;
+
+	RIB_WLOCK(rnh);
+	struct route_nhop_data rnd;
+	struct rtentry *rt = lookup_prefix_bysa(rnh, dst, netmask, &rnd);
+	if (rt != NULL) {
+		error = rt_delete_conditional(rnh, rt, prio, filter_func,
+		    filter_arg, rc);
+	} else
+		error = ESRCH;
+	RIB_WUNLOCK(rnh);
+
+	if (error != 0)
+		return (error);
+
+	rib_notify(rnh, RIB_NOTIFY_DELAYED, rc);
+
+	if (rc->rc_cmd == RTM_DELETE)
+		rt_free(rc->rc_rt);
+#ifdef ROUTE_MPATH
+	else {
+		/*
+		 * Deleting 1 path may result in RTM_CHANGE to
+		 * a different mpath group/nhop.
+		 * Free old mpath group.
+		 */
+		nhop_free_any(rc->rc_nh_old);
+	}
+#endif
+
+	return (0);
+}
+
+/*
+ * Tries to copy route @rt from one rtable to the rtable specified by @dst_rh.
+ * @rt: route to copy.
+ * @rnd_src: nhop and weight. Multipath routes are not supported
+ * @rh_dst: target rtable.
+ * @rc: operation result storage
+ *
+ * Return 0 on success.
+ */
+/*
+ * Clones a kernel-installed route into another routing table. Used by
+ * pick_kernel_route() in sys/net/route/route_ifaddrs.c when a new FIB is created.
+ * Multipath groups are explicitly rejected (MPASS). The sequence is: allocate a nexthop
+ * in the destination FIB, copy the source nexthop fields, re-point it at the destination
+ * FIB, finalise it with nhop_get_nhop_internal() so it is deduplicated and referenced,
+ * allocate a matching rtentry, then install with add_route_flags(). Every failure path
+ * after the nexthop exists releases it with nhop_free().
+ */
+int
+rib_copy_route(struct rtentry *rt, const struct route_nhop_data *rnd_src,
+    struct rib_head *rh_dst, struct rib_cmd_info *rc)
+{
+	struct nhop_object __diagused *nh_src = rnd_src->rnd_nhop;
+	int error;
+
+	MPASS((nh_src->nh_flags & NHF_MULTIPATH) == 0);
+
+	/*
+	 * Debug-only trace of the copy operation, compiled only when the module debug level
+	 * reaches LOG_DEBUG2. It renders both objects into stack buffers with
+	 * nhop_print_buf_any() and rt_print_buf() (the latter handles multipath groups as
+	 * well as plain nexthops) and logs the source nexthop together with the destination
+	 * FIB taken from nhop_get_fibnum(). The buffers are NHOP_PRINT_BUFSIZE bytes and are
+	 * never used outside this block, so the cost is zero when the level is disabled.
+	 */
+	IF_DEBUG_LEVEL(LOG_DEBUG2) {
+		char nhbuf[NHOP_PRINT_BUFSIZE], rtbuf[NHOP_PRINT_BUFSIZE];
+		nhop_print_buf_any(nh_src, nhbuf, sizeof(nhbuf));
+		rt_print_buf(rt, rtbuf, sizeof(rtbuf));
+		FIB_RH_LOG(LOG_DEBUG2, rh_dst, "copying %s -> %s from fib %u",
+		    rtbuf, nhbuf, nhop_get_fibnum(nh_src));
+	}
+	/*
+	 * Allocate a fresh nexthop in the destination rtable rather than reusing the source
+	 * one. nhop_alloc() takes the target fibnum and family so that the resulting object
+	 * is placed in the correct per-FIB nexthop hash and can later be looked up by
+	 * nhop_get_rh(); failure here is fatal for the copy and returns ENOMEM without
+	 * touching @rt.
+	 */
+	struct nhop_object *nh = nhop_alloc(rh_dst->rib_fibnum, rh_dst->rib_family);
+	if (nh == NULL) {
+		FIB_RH_LOG(LOG_INFO, rh_dst, "unable to allocate new nexthop");
+		return (ENOMEM);
+	}
+	/*
+	 * Clone the nexthop fields (flags, MTU, gateway sockaddr, nh_ifp/nh_ifa/nh_aifp and
+	 * the nh_priv bookkeeping) from the source, then override the routing origin and
+	 * fibnum so the copy is attributed to the destination table. nhop_copy() copies
+	 * pointers only, so the references taken here are released again by nhop_free() on
+	 * the error paths below.
+	 */
+	nhop_copy(nh, rnd_src->rnd_nhop);
+	nhop_set_origin(nh, nhop_get_origin(rnd_src->rnd_nhop));
+	nhop_set_fibnum(nh, rh_dst->rib_fibnum);
+	/*
+	 * nhop_get_nhop_internal() is the key step: it resolves nh_aifp, gives the protocol
+	 * a chance to augment the nexthop via rnh_augment_nh, and then either finds an
+	 * already-linked equal nexthop in the destination table (freeing this one and
+	 * returning the shared object) or links the new one. On failure the partially built
+	 * object has already been freed by nhop_ctl.c, so only the error code is reported
+	 * here.
+	 */
+	nh = nhop_get_nhop_internal(rh_dst, nh, &error);
+	if (error != 0) {
+		FIB_RH_LOG(LOG_INFO, rh_dst,
+		    "unable to finalize new nexthop: error %d", error);
+		return (ENOMEM);
+	}
+
+	/*
+	 * Allocate the rtentry that will carry the copied nexthop in the destination rtable,
+	 * reusing the source prefix key and mask. If this fails the nexthop reference
+	 * obtained above must be dropped with nhop_free() before returning, otherwise the
+	 * nexthop refcount leaks.
+	 */
+	struct rtentry *rt_new = rt_alloc(rh_dst, rt_key(rt), rt_mask(rt));
+	if (rt_new == NULL) {
+		FIB_RH_LOG(LOG_INFO, rh_dst, "unable to create new rtentry");
+		nhop_free(nh);
+		return (ENOMEM);
+	}
+
+	/*
+	 * Package the finalized nexthop and the source weight into a route_nhop_data for the
+	 * generic insertion path. RTM_F_CREATE tells add_route_flags() that this rtentry is
+	 * owned by the caller and must be freed if the insert fails; RTM_F_FORCE is added
+	 * for pinned source routes so that the copy is allowed to override an existing
+	 * pinned entry in the destination table.
+	 */
+	struct route_nhop_data rnd = {
+		.rnd_nhop = nh,
+		.rnd_weight = rnd_src->rnd_weight
+	};
+	int op_flags = RTM_F_CREATE | (NH_IS_PINNED(nh) ? RTM_F_FORCE : 0);
+	error = add_route_flags(rh_dst, rt_new, &rnd, op_flags, rc);
+
+	/*
+	 * Error path: if add_route_flags() refuses the insertion (for example EEXIST because
+	 * a pinned route already occupies the prefix), the newly allocated nexthop is
+	 * released with nhop_free() and the error is propagated. On success the nexthop
+	 * reference is consumed by the rtentry and no cleanup is needed here.
+	 */
+	if (error != 0) {
+		/*
+		 * Second debug trace in rib_copy_route(), on the failure path after
+		 * add_route_flags() rejected the new rtentry. Only the prefix is printed here
+		 * because the freshly allocated nexthop has already been released by nhop_free()
+		 * on the line above; the error code is included so a routing daemon log can
+		 * distinguish EEXIST from allocation failures.
+		 */
+		IF_DEBUG_LEVEL(LOG_DEBUG2) {
+			char buf[NHOP_PRINT_BUFSIZE];
+			rt_print_buf(rt, buf, sizeof(buf));
+			FIB_RH_LOG(LOG_DEBUG, rh_dst,
+			    "Unable to add route %s: error %d", buf, error);
+		}
+		nhop_free(nh);
+	}
+	return (error);
+}
+
+/*
+ * Adds route defined by @info into the kernel table specified by @fibnum and
+ * sa_family in @info->rti_info[RTAX_DST].
+ *
+ * Returns 0 on success and fills in operation metadata into @rc.
+ */
+/*
+ * Adds a route described by an rt_addrinfo (the routing-socket representation). Enforces
+ * the RTF_HOST/netmask invariant - a host route must not carry a netmask, and a non-host
+ * route must have one - then delegates to add_route_byinfo() and emits a delayed
+ * notification on success.
+ */
+int
+rib_add_route(uint32_t fibnum, struct rt_addrinfo *info,
+    struct rib_cmd_info *rc)
+{
+	struct rib_head *rnh;
+	int error;
+
+	NET_EPOCH_ASSERT();
+
+	rnh = get_rnh(fibnum, info);
+	if (rnh == NULL)
+		return (EAFNOSUPPORT);
+
+	/*
+	 * Check consistency between RTF_HOST flag and netmask
+	 * existence.
+	 */
+	if (info->rti_flags & RTF_HOST)
+		info->rti_info[RTAX_NETMASK] = NULL;
+	else if (info->rti_info[RTAX_NETMASK] == NULL) {
+		FIB_RH_LOG(LOG_DEBUG, rnh, "error: no RTF_HOST and empty netmask");
+		return (EINVAL);
+	}
+
+	bzero(rc, sizeof(struct rib_cmd_info));
+	rc->rc_cmd = RTM_ADD;
+
+	error = add_route_byinfo(rnh, info, rc);
+	if (error == 0)
+		rib_notify(rnh, RIB_NOTIFY_DELAYED, rc);
+
+	return (error);
+}
+
+/*
+ * Builds the rtentry and nexthop for a request and hands them to add_route_flags().
+ * Validates that RTF_GATEWAY implies a gateway sockaddr, that the destination and
+ * gateway families are compatible (nhop_check_gateway()), and that the destination fits
+ * in the inline rt_dstb buffer. If the caller did not supply a source address,
+ * rt_getifa_fib() picks one for the target FIB. The operation flags encode the desired
+ * behaviour when the prefix already exists: RTM_F_REPLACE for pinned routes (which are
+ * never multipath) and RTM_F_APPEND otherwise.
+ */
+static int
+add_route_byinfo(struct rib_head *rnh, struct rt_addrinfo *info,
+    struct rib_cmd_info *rc)
+{
+	struct route_nhop_data rnd_add;
+	struct nhop_object *nh;
+	struct rtentry *rt;
+	struct sockaddr *dst, *gateway, *netmask;
+	int error;
+
+	dst = info->rti_info[RTAX_DST];
+	gateway = info->rti_info[RTAX_GATEWAY];
+	netmask = info->rti_info[RTAX_NETMASK];
+
+	if ((info->rti_flags & RTF_GATEWAY) && !gateway) {
+		FIB_RH_LOG(LOG_DEBUG, rnh, "error: RTF_GATEWAY set with empty gw");
+		return (EINVAL);
+	}
+	if (dst && gateway && !nhop_check_gateway(dst->sa_family, gateway->sa_family)) {
+		FIB_RH_LOG(LOG_DEBUG, rnh,
+		    "error: invalid dst/gateway family combination (%d, %d)",
+		    dst->sa_family, gateway->sa_family);
+		return (EINVAL);
+	}
+
+	if (dst->sa_len > sizeof(((struct rtentry *)NULL)->rt_dstb)) {
+		FIB_RH_LOG(LOG_DEBUG, rnh, "error: dst->sa_len too large: %d",
+		    dst->sa_len);
+		return (EINVAL);
+	}
+
+	if (info->rti_ifa == NULL) {
+		error = rt_getifa_fib(info, rnh->rib_fibnum);
+		if (error)
+			return (error);
+	}
+
+	if ((rt = rt_alloc(rnh, dst, netmask)) == NULL)
+		return (ENOBUFS);
+
+	error = nhop_create_from_info(rnh, info, &nh);
+	if (error != 0) {
+		rt_free_immediate(rt);
+		return (error);
+	}
+
+	rnd_add.rnd_nhop = nh;
+	rnd_add.rnd_weight = get_info_weight(info, RT_DEFAULT_WEIGHT);
+
+	int op_flags = RTM_F_CREATE;
+
+	/*
+	 * Set the desired action when the route already exists:
+	 * If RTF_PINNED is present, assume the direct kernel routes that cannot be multipath.
+	 * Otherwise, append the path.
+	 */
+	op_flags |= (info->rti_flags & RTF_PINNED) ? RTM_F_REPLACE : RTM_F_APPEND;
+
+	return (add_route_flags(rnh, rt, &rnd_add, op_flags, rc));
+}
+
+/*
+ * Central add policy, executed with the RIB write held for the decision and released
+ * before any sleeping work. It re-reads the current prefix with lookup_prefix_rt() and
+ * then applies the RTM_F_* contract: CREATE with no existing prefix installs it; EXCL
+ * against an existing prefix is EEXIST; REPLACE refuses to displace a pinned nexthop and
+ * otherwise calls change_route(); APPEND with multipath enabled retries
+ * add_route_flags_mpath() up to RIB_MAX_RETRIES times. The out: label is the single
+ * cleanup point - the caller-owned rtentry is released with rt_free_immediate() when
+ * RTM_F_CREATE was set, and the nexthop reference is dropped with nhop_free_any(). Note
+ * that nh is reassigned to rc->rc_nh_old after a successful change so the displaced
+ * nexthop is the one released.
+ */
+static int
+add_route_flags(struct rib_head *rnh, struct rtentry *rt, struct route_nhop_data *rnd_add,
+    int op_flags, struct rib_cmd_info *rc)
+{
+	struct route_nhop_data rnd_orig;
+	struct nhop_object *nh;
+	struct rtentry *rt_orig;
+	int error = 0;
+
+	MPASS(rt != NULL);
+
+	nh = rnd_add->rnd_nhop;
+
+	RIB_WLOCK(rnh);
+
+	rt_orig = lookup_prefix_rt(rnh, rt, &rnd_orig);
+
+	if (rt_orig == NULL) {
+		if (op_flags & RTM_F_CREATE)
+			error = add_route(rnh, rt, rnd_add, rc);
+		else
+			error = ESRCH; /* no entry but creation was not required */
+		RIB_WUNLOCK(rnh);
+		if (error != 0)
+			goto out;
+		return (0);
+	}
+
+	if (op_flags & RTM_F_EXCL) {
+		/* We have existing route in the RIB but not allowed to replace. */
+		RIB_WUNLOCK(rnh);
+		error = EEXIST;
+		goto out;
+	}
+
+	/* Now either append or replace */
+	if (op_flags & RTM_F_REPLACE) {
+		if (nhop_get_prio(rnd_orig.rnd_nhop) == NH_PRIORITY_HIGH) {
+			/* Old path is "better" (e.g. has PINNED flag set) */
+			RIB_WUNLOCK(rnh);
+			error = EEXIST;
+			goto out;
+		}
+		change_route(rnh, rt_orig, rnd_add, rc);
+		RIB_WUNLOCK(rnh);
+		nh = rc->rc_nh_old;
+		goto out;
+	}
+
+	RIB_WUNLOCK(rnh);
+
+#ifdef ROUTE_MPATH
+	if ((op_flags & RTM_F_APPEND) && rib_can_multipath(rnh) &&
+	    nhop_can_multipath(rnd_add->rnd_nhop) &&
+	    nhop_can_multipath(rnd_orig.rnd_nhop)) {
+
+		for (int i = 0; i < RIB_MAX_RETRIES; i++) {
+			error = add_route_flags_mpath(rnh, rt_orig, rnd_add, &rnd_orig,
+			    op_flags, rc);
+			if (error != EAGAIN)
+				break;
+			RTSTAT_INC(rts_add_retry);
+		}
+
+		/*
+		 *  Original nhop reference is unused in any case.
+		 */
+		nhop_free_any(rnd_add->rnd_nhop);
+		if (op_flags & RTM_F_CREATE) {
+			if (error != 0 || rc->rc_cmd != RTM_ADD)
+				rt_free_immediate(rt);
+		}
+		return (error);
+	}
+#endif
+	/* Out of options - free state and return error */
+	error = EEXIST;
+out:
+	if (op_flags & RTM_F_CREATE)
+		rt_free_immediate(rt);
+	nhop_free_any(nh);
+
+	return (error);
+}
+
+#ifdef ROUTE_MPATH
+/*
+ * Multipath append: asks nhgrp_get_addition_group() to build a new group that is the
+ * union of the existing and new nexthops. EAGAIN means the snapshot in @rnd_orig went
+ * stale (the old group was scheduled for deletion), so the prefix is re-read under the
+ * RIB read lock and the caller retries. Once change_route_conditional() succeeds and
+ * this is the first multipath group in the vnet, V_fib_hash_outbound is enabled so
+ * locally-originated traffic gets a flowid.
+ */
+static int
+add_route_flags_mpath(struct rib_head *rnh, struct rtentry *rt,
+    struct route_nhop_data *rnd_add, struct route_nhop_data *rnd_orig,
+    int op_flags, struct rib_cmd_info *rc)
+{
+	RIB_RLOCK_TRACKER;
+	struct route_nhop_data rnd_new;
+	int error = 0;
+
+	error = nhgrp_get_addition_group(rnh, rnd_orig, rnd_add, &rnd_new);
+	if (error != 0) {
+		if (error == EAGAIN) {
+			/*
+			 * Group creation failed, most probably because
+			 * @rnd_orig data got scheduled for deletion.
+			 * Refresh @rnd_orig data and retry.
+			 */
+			RIB_RLOCK(rnh);
+			lookup_prefix_rt(rnh, rt, rnd_orig);
+			RIB_RUNLOCK(rnh);
+			if (rnd_orig == NULL && !(op_flags & RTM_F_CREATE)) {
+				/* In this iteration route doesn't exist */
+				error = ENOENT;
+			}
+		}
+		return (error);
+	}
+	error = change_route_conditional(rnh, rt, rnd_orig, &rnd_new, rc);
+	if (error != 0)
+		return (error);
+
+	if (V_fib_hash_outbound == 0 && NH_IS_NHGRP(rc->rc_nh_new)) {
+		/*
+		 * First multipath route got installed. Enable local
+		 * outbound connections hashing.
+		 */
+		if (bootverbose)
+			printf("FIB: enabled flowid calculation for locally-originated packets\n");
+		V_fib_hash_outbound = 1;
+	}
+
+	return (0);
+}
+#endif
+
+/*
+ * Removes route defined by @info from the kernel table specified by @fibnum and
+ * sa_family in @info->rti_info[RTAX_DST].
+ *
+ * Returns 0 on success and fills in operation metadata into @rc.
+ */
+/*
+ * Deletes a route described by an rt_addrinfo. When a netmask is present the destination
+ * is masked into a local sockaddr_storage first, because fill/lookup semantics require a
+ * canonical prefix. The filter is either the caller-supplied rti_filter or, failing
+ * that, match_gw_one() over RTAX_GATEWAY. Priority comes from get_prio_from_info(), so
+ * only requests carrying RTF_PINNED/RTM_F_FORCE may remove a pinned route.
+ */
+int
+rib_del_route(uint32_t fibnum, struct rt_addrinfo *info, struct rib_cmd_info *rc)
+{
+	struct rib_head *rnh;
+	struct sockaddr *dst, *netmask;
+	struct sockaddr_storage mdst;
+	int error;
+
+	NET_EPOCH_ASSERT();
+
+	rnh = get_rnh(fibnum, info);
+	if (rnh == NULL)
+		return (EAFNOSUPPORT);
+
+	bzero(rc, sizeof(struct rib_cmd_info));
+	rc->rc_cmd = RTM_DELETE;
+
+	dst = info->rti_info[RTAX_DST];
+	netmask = info->rti_info[RTAX_NETMASK];
+
+	if (netmask != NULL) {
+		/* Ensure @dst is always properly masked */
+		if (dst->sa_len > sizeof(mdst)) {
+			FIB_RH_LOG(LOG_DEBUG, rnh, "error: dst->sa_len too large");
+			return (EINVAL);
+		}
+		rt_maskedcopy(dst, (struct sockaddr *)&mdst, netmask);
+		dst = (struct sockaddr *)&mdst;
+	}
+
+	rib_filter_f_t *filter_func = NULL;
+	void *filter_arg = NULL;
+	struct gw_filter_data gwd = { .gw = info->rti_info[RTAX_GATEWAY] };
+
+	if (info->rti_filter != NULL) {
+		filter_func = info->rti_filter;
+		filter_arg = info->rti_filterdata;
+	} else if (gwd.gw != NULL) {
+		filter_func = match_gw_one;
+		filter_arg = &gwd;
+	}
+
+	int prio = get_prio_from_info(info);
+
+	RIB_WLOCK(rnh);
+	struct route_nhop_data rnd;
+	struct rtentry *rt = lookup_prefix_bysa(rnh, dst, netmask, &rnd);
+	if (rt != NULL) {
+		error = rt_delete_conditional(rnh, rt, prio, filter_func,
+		    filter_arg, rc);
+	} else
+		error = ESRCH;
+	RIB_WUNLOCK(rnh);
+
+	if (error != 0)
+		return (error);
+
+	rib_notify(rnh, RIB_NOTIFY_DELAYED, rc);
+
+	if (rc->rc_cmd == RTM_DELETE)
+		rt_free(rc->rc_rt);
+#ifdef ROUTE_MPATH
+	else {
+		/*
+		 * Deleting 1 path may result in RTM_CHANGE to
+		 * a different mpath group/nhop.
+		 * Free old mpath group.
+		 */
+		nhop_free_any(rc->rc_nh_old);
+	}
+#endif
+
+	return (0);
+}
+
+/*
+ * Conditionally unlinks rtentry paths from @rnh matching @cb.
+ * Returns 0 on success with operation result stored in @rc.
+ * On error, returns:
+ * ESRCH - if prefix was not found or filter function failed to match
+ * EADDRINUSE - if trying to delete higher priority route.
+ */
+/*
+ * Conditional unlink of a prefix or of a single path inside a multipath group. For a
+ * group, nhgrp_get_filtered_group() computes the group with matching members removed; if
+ * the result is the same group object nothing matched and ESRCH is returned, otherwise
+ * change_route() swaps in the reduced group. For a plain nexthop the filter must match
+ * and the request priority must be at least the nexthop priority, otherwise EADDRINUSE
+ * protects pinned routes.
+ */
+static int
+rt_delete_conditional(struct rib_head *rnh, struct rtentry *rt,
+    int prio, rib_filter_f_t *cb, void *cbdata, struct rib_cmd_info *rc)
+{
+	struct nhop_object *nh = rt->rt_nhop;
+
+#ifdef ROUTE_MPATH
+	if (NH_IS_NHGRP(nh)) {
+		struct nhgrp_object *nhg = (struct nhgrp_object *)nh;
+		struct route_nhop_data rnd;
+		int error;
+
+		if (cb == NULL)
+			return (ESRCH);
+		error = nhgrp_get_filtered_group(rnh, rt, nhg, cb, cbdata, &rnd);
+		if (error == 0) {
+			if (rnd.rnd_nhgrp == nhg) {
+				/* No match, unreference new group and return. */
+				nhop_free_any(rnd.rnd_nhop);
+				return (ESRCH);
+			}
+			error = change_route(rnh, rt, &rnd, rc);
+		}
+		return (error);
+	}
+#endif
+	if (cb != NULL && !cb(rt, nh, cbdata))
+		return (ESRCH);
+
+	if (prio < nhop_get_prio(nh))
+		return (EADDRINUSE);
+
+	return (delete_route(rnh, rt, rc));
+}
+
+/*
+ * Change entry point. The prefix is looked up once under the RIB read lock to snapshot
+ * the current nexthop and weight, then change_route_byinfo() is retried up to
+ * RIB_MAX_RETRIES times because the operation drops and reacquires the lock in several
+ * steps and another thread may have modified the route in between. RTF_GATEWAY without a
+ * gateway sockaddr is silently cleared for route(8) compatibility.
+ */
+int
+rib_change_route(uint32_t fibnum, struct rt_addrinfo *info,
+    struct rib_cmd_info *rc)
+{
+	RIB_RLOCK_TRACKER;
+	struct route_nhop_data rnd_orig;
+	struct rib_head *rnh;
+	struct rtentry *rt;
+	int error;
+
+	NET_EPOCH_ASSERT();
+
+	rnh = get_rnh(fibnum, info);
+	if (rnh == NULL)
+		return (EAFNOSUPPORT);
+
+	bzero(rc, sizeof(struct rib_cmd_info));
+	rc->rc_cmd = RTM_CHANGE;
+
+	/* Check if updated gateway exists */
+	if ((info->rti_flags & RTF_GATEWAY) &&
+	    (info->rti_info[RTAX_GATEWAY] == NULL)) {
+
+		/*
+		 * route(8) adds RTF_GATEWAY flag if -interface is not set.
+		 * Remove RTF_GATEWAY to enforce consistency and maintain
+		 * compatibility..
+		 */
+		info->rti_flags &= ~RTF_GATEWAY;
+	}
+
+	/*
+	 * route change is done in multiple steps, with dropping and
+	 * reacquiring lock. In the situations with multiple processes
+	 * changes the same route in can lead to the case when route
+	 * is changed between the steps. Address it by retrying the operation
+	 * multiple times before failing.
+	 */
+
+	RIB_RLOCK(rnh);
+	rt = (struct rtentry *)rnh->rnh_lookup(info->rti_info[RTAX_DST],
+	    info->rti_info[RTAX_NETMASK], &rnh->head);
+
+	if (rt == NULL) {
+		RIB_RUNLOCK(rnh);
+		return (ESRCH);
+	}
+
+	rnd_orig.rnd_nhop = rt->rt_nhop;
+	rnd_orig.rnd_weight = rt->rt_weight;
+
+	RIB_RUNLOCK(rnh);
+
+	for (int i = 0; i < RIB_MAX_RETRIES; i++) {
+		error = change_route_byinfo(rnh, rt, info, &rnd_orig, rc);
+		if (error != EAGAIN)
+			break;
+	}
+
+	return (error);
+}
+
+/*
+ * Builds the replacement nexthop for a change request. A new source address must be
+ * resolved whenever the gateway changes, an explicit interface is given, or the
+ * requested RTAX_IFA differs from the current one; rt_getifa_fib() does that lookup.
+ * nhop_create_from_nhop() then clones the old nexthop and applies the request.
+ * info->rti_ifa is cleared unconditionally afterwards so the caller cannot accidentally
+ * drop or reuse the reference obtained here.
+ */
+static int
+change_nhop(struct rib_head *rnh, struct rt_addrinfo *info,
+    struct nhop_object *nh_orig, struct nhop_object **nh_new)
+{
+	int error;
+
+	/*
+	 * New gateway could require new ifaddr, ifp;
+	 * flags may also be different; ifp may be specified
+	 * by ll sockaddr when protocol address is ambiguous
+	 */
+	if (((nh_orig->nh_flags & NHF_GATEWAY) &&
+	    info->rti_info[RTAX_GATEWAY] != NULL) ||
+	    info->rti_info[RTAX_IFP] != NULL ||
+	    (info->rti_info[RTAX_IFA] != NULL &&
+	     !sa_equal(info->rti_info[RTAX_IFA], nh_orig->nh_ifa->ifa_addr))) {
+		error = rt_getifa_fib(info, rnh->rib_fibnum);
+
+		if (error != 0) {
+			info->rti_ifa = NULL;
+			return (error);
+		}
+	}
+
+	error = nhop_create_from_nhop(rnh, nh_orig, info, nh_new);
+	info->rti_ifa = NULL;
+
+	return (error);
+}
+
+#ifdef ROUTE_MPATH
+/*
+ * Change of a single member inside a multipath group. The member matching @info is
+ * located with check_info_match_nhop(); if none matches, ESRCH. A copy of the
+ * weightened_nhop array is built with the new nexthop substituted, a new group is
+ * created with nhgrp_get_group(), and the temporary reference on nh_new is dropped
+ * because the group takes its own. The swap into the radix tree is done by
+ * change_route_conditional(), which may return EAGAIN if the prefix changed underneath.
+ */
+static int
+change_mpath_route(struct rib_head *rnh, struct rtentry *rt,
+    struct rt_addrinfo *info, struct route_nhop_data *rnd_orig,
+    struct rib_cmd_info *rc)
+{
+	int error = 0, found_idx = 0;
+	struct nhop_object *nh_orig = NULL, *nh_new;
+	struct route_nhop_data rnd_new = {};
+	const struct weightened_nhop *wn = NULL;
+	struct weightened_nhop *wn_new;
+	uint32_t num_nhops;
+
+	wn = nhgrp_get_nhops(rnd_orig->rnd_nhgrp, &num_nhops);
+	for (int i = 0; i < num_nhops; i++) {
+		if (check_info_match_nhop(info, NULL, wn[i].nh) == 0) {
+			nh_orig = wn[i].nh;
+			found_idx = i;
+			break;
+		}
+	}
+
+	if (nh_orig == NULL)
+		return (ESRCH);
+
+	error = change_nhop(rnh, info, nh_orig, &nh_new);
+	if (error != 0)
+		return (error);
+
+	wn_new = mallocarray(num_nhops, sizeof(struct weightened_nhop),
+	    M_TEMP, M_NOWAIT | M_ZERO);
+	if (wn_new == NULL) {
+		nhop_free(nh_new);
+		return (EAGAIN);
+	}
+
+	memcpy(wn_new, wn, num_nhops * sizeof(struct weightened_nhop));
+	wn_new[found_idx].nh = nh_new;
+	wn_new[found_idx].weight = get_info_weight(info, wn[found_idx].weight);
+
+	error = nhgrp_get_group(rnh, wn_new, num_nhops, 0, &rnd_new.rnd_nhgrp);
+	nhop_free(nh_new);
+	free(wn_new, M_TEMP);
+
+	if (error != 0)
+		return (error);
+
+	error = change_route_conditional(rnh, rt, rnd_orig, &rnd_new, rc);
+
+	return (error);
+}
+#endif
+
+/*
+ * Dispatches a change request to the multipath path when the current nexthop is a group,
+ * otherwise builds a single replacement nexthop and swaps it in with
+ * change_route_conditional(). The weight falls back to the existing route weight when
+ * the request carries no RTV_WEIGHT metric.
+ */
+static int
+change_route_byinfo(struct rib_head *rnh, struct rtentry *rt,
+    struct rt_addrinfo *info, struct route_nhop_data *rnd_orig,
+    struct rib_cmd_info *rc)
+{
+	int error = 0;
+	struct nhop_object *nh_orig;
+	struct route_nhop_data rnd_new;
+
+	nh_orig = rnd_orig->rnd_nhop;
+	if (nh_orig == NULL)
+		return (ESRCH);
+
+#ifdef ROUTE_MPATH
+	if (NH_IS_NHGRP(nh_orig))
+		return (change_mpath_route(rnh, rt, info, rnd_orig, rc));
+#endif
+
+	rnd_new.rnd_weight = get_info_weight(info, rnd_orig->rnd_weight);
+	error = change_nhop(rnh, info, nh_orig, &rnd_new.rnd_nhop);
+	if (error != 0)
+		return (error);
+	error = change_route_conditional(rnh, rt, rnd_orig, &rnd_new, rc);
+
+	return (error);
+}
+
+/*
+ * Insert @rt with nhop data from @rnd_new to @rnh.
+ * Returns 0 on success and stores operation results in @rc.
+ */
+/*
+ * Low-level insert into the radix tree, called with the RIB write lock held. The rtentry
+ * is published by rnh_addaddr(); a non-NULL result means the prefix was not present.
+ * Expiring nexthops (nhop_get_expire() non-zero) are registered with tmproutes_update()
+ * so the temporary-route timer can remove them, and the generation counter plus prefix
+ * count are bumped before an immediate notification is emitted. A NULL result means
+ * either a duplicate prefix or allocation failure inside the radix code, both reported
+ * as EEXIST.
+ */
+static int
+add_route(struct rib_head *rnh, struct rtentry *rt,
+    struct route_nhop_data *rnd, struct rib_cmd_info *rc)
+{
+	struct radix_node *rn;
+
+	RIB_WLOCK_ASSERT(rnh);
+
+	rt->rt_nhop = rnd->rnd_nhop;
+	rt->rt_weight = rnd->rnd_weight;
+	rn = rnh->rnh_addaddr(rt_key(rt), rt_mask_const(rt), &rnh->head, rt->rt_nodes);
+
+	if (rn != NULL) {
+		if (!NH_IS_NHGRP(rnd->rnd_nhop) && nhop_get_expire(rnd->rnd_nhop))
+			tmproutes_update(rnh, rt, rnd->rnd_nhop);
+
+		/* Finalize notification */
+		rib_bump_gen(rnh);
+		rnh->rnh_prefixes++;
+
+		rc->rc_cmd = RTM_ADD;
+		rc->rc_rt = rt;
+		rc->rc_nh_old = NULL;
+		rc->rc_nh_new = rnd->rnd_nhop;
+		rc->rc_nh_weight = rnd->rnd_weight;
+
+		rib_notify(rnh, RIB_NOTIFY_IMMEDIATE, rc);
+		return (0);
+	}
+
+	/* Existing route or memory allocation failure. */
+	return (EEXIST);
+}
+
+/*
+ * Unconditionally deletes @rt from @rnh.
+ */
+/*
+ * Low-level removal from the radix tree, called with the RIB write lock held.
+ * rnh_deladdr() returns the node that was actually removed, which may differ from the
+ * one passed in, so the returned node is used for the notification. RTF_UP is cleared to
+ * mark the entry as no longer installed, the generation counter and prefix count are
+ * updated, and an immediate notification carries the old nexthop in rc_nh_old with
+ * rc_nh_new set to NULL.
+ */
+static int
+delete_route(struct rib_head *rnh, struct rtentry *rt, struct rib_cmd_info *rc)
+{
+	RIB_WLOCK_ASSERT(rnh);
+
+	/* Route deletion requested. */
+	struct radix_node *rn;
+
+	rn = rnh->rnh_deladdr(rt_key_const(rt), rt_mask_const(rt), &rnh->head);
+	if (rn == NULL)
+		return (ESRCH);
+	rt = RNTORT(rn);
+	rt->rte_flags &= ~RTF_UP;
+
+	rib_bump_gen(rnh);
+	rnh->rnh_prefixes--;
+
+	rc->rc_cmd = RTM_DELETE;
+	rc->rc_rt = rt;
+	rc->rc_nh_old = rt->rt_nhop;
+	rc->rc_nh_new = NULL;
+	rc->rc_nh_weight = rt->rt_weight;
+
+	rib_notify(rnh, RIB_NOTIFY_IMMEDIATE, rc);
+
+	return (0);
+}
+
+/*
+ * Switch @rt nhop/weigh to the ones specified in @rnd.
+ * Returns 0 on success.
+ */
+/*
+ * Swaps the nexthop and weight of an existing rtentry. A NULL rnd_nhop is treated as a
+ * delete request and forwarded to delete_route(). As in add_route(), an expiring
+ * non-group nexthop is registered with tmproutes_update() before the immediate
+ * notification reports the old and new nexthops.
+ */
+int
+change_route(struct rib_head *rnh, struct rtentry *rt,
+    struct route_nhop_data *rnd, struct rib_cmd_info *rc)
+{
+	struct nhop_object *nh_orig;
+
+	RIB_WLOCK_ASSERT(rnh);
+
+	nh_orig = rt->rt_nhop;
+
+	if (rnd->rnd_nhop == NULL)
+		return (delete_route(rnh, rt, rc));
+
+	/* Changing nexthop & weight to a new one */
+	rt->rt_nhop = rnd->rnd_nhop;
+	rt->rt_weight = rnd->rnd_weight;
+	if (!NH_IS_NHGRP(rnd->rnd_nhop) && nhop_get_expire(rnd->rnd_nhop))
+		tmproutes_update(rnh, rt, rnd->rnd_nhop);
+
+	/* Finalize notification */
+	rib_bump_gen(rnh);
+	rc->rc_cmd = RTM_CHANGE;
+	rc->rc_rt = rt;
+	rc->rc_nh_old = nh_orig;
+	rc->rc_nh_new = rnd->rnd_nhop;
+	rc->rc_nh_weight = rnd->rnd_weight;
+
+	rib_notify(rnh, RIB_NOTIFY_IMMEDIATE, rc);
+
+	return (0);
+}
+
+/*
+ * Conditionally update route nhop/weight IFF data in @nhd_orig is
+ *  consistent with the current route data.
+ * Nexthop in @nhd_new is consumed.
+ */
+/*
+ * Compare-and-swap for a prefix. Under the write lock the prefix is re-read; if the
+ * current nexthop still equals rnd_orig->rnd_nhop the precomputed replacement is
+ * installed, otherwise @rnd_orig is refreshed with the live data and EAGAIN is returned
+ * so the caller can retry. If the prefix vanished entirely and the caller expected it to
+ * exist, the same EAGAIN path is taken with rnd_nhop cleared. Ownership rule: on success
+ * the old nexthop reference in @rnd_orig is released and the new one is consumed by the
+ * route; on failure the new nexthop is released instead.
+ */
+int
+change_route_conditional(struct rib_head *rnh, struct rtentry *rt,
+    struct route_nhop_data *rnd_orig, struct route_nhop_data *rnd_new,
+    struct rib_cmd_info *rc)
+{
+	struct rtentry *rt_new;
+	int error = 0;
+
+	/*
+	 * Debug trace at the entry of change_route_conditional(), before the RIB write lock
+	 * is taken. Both the old and the new nexthop data are rendered with
+	 * nhop_print_buf_any() so that a multipath group and a plain nexthop are both
+	 * printed correctly, and the FIB number and address family are taken from the
+	 * rib_head to identify which table is being modified. Note that this runs on every
+	 * retry iteration of the RIB_MAX_RETRIES loop in rib_change_route(), so it is
+	 * deliberately gated behind LOG_DEBUG2.
+	 */
+	IF_DEBUG_LEVEL(LOG_DEBUG2) {
+		char buf_old[NHOP_PRINT_BUFSIZE], buf_new[NHOP_PRINT_BUFSIZE];
+		nhop_print_buf_any(rnd_orig->rnd_nhop, buf_old, NHOP_PRINT_BUFSIZE);
+		nhop_print_buf_any(rnd_new->rnd_nhop, buf_new, NHOP_PRINT_BUFSIZE);
+		FIB_LOG(LOG_DEBUG2, rnh->rib_fibnum, rnh->rib_family,
+		    "trying change %s -> %s", buf_old, buf_new);
+	}
+	/*
+	 * Take the RIB write lock before re-reading the prefix. Everything between here and
+	 * RIB_WUNLOCK() runs under exclusive ownership of the radix tree, which is what
+	 * makes the compare-and-swap against rnd_orig meaningful; the caller may have
+	 * dropped and reacquired the lock in between (see the retry loops in
+	 * rib_change_route() and add_route_flags_mpath()).
+	 */
+	RIB_WLOCK(rnh);
+
+	struct route_nhop_data rnd;
+	/*
+	 * Re-locate the prefix under the write lock. lookup_prefix_rt() derives the key and
+	 * mask from the passed rtentry and returns the currently installed rtentry for that
+	 * prefix, filling @rnd with its live nexthop and weight; this @rnd is the
+	 * authoritative state the caller's rnd_orig snapshot is compared against.
+	 */
+	rt_new = lookup_prefix_rt(rnh, rt, &rnd);
+
+	/*
+	 * Prefix vanished while the lock was dropped. If the caller expected no nexthop
+	 * (rnd_orig->rnd_nhop == NULL) the intent was really an insertion, so add_route() is
+	 * used to create it. Otherwise the assumption is stale: rnd_orig is updated to the
+	 * observed empty state and EAGAIN is returned so the caller (rib_change_route() or
+	 * add_route_flags_mpath()) can retry with fresh data instead of silently overwriting
+	 * a route that was deleted and possibly recreated.
+	 */
+	if (rt_new == NULL) {
+		if (rnd_orig->rnd_nhop == NULL)
+			error = add_route(rnh, rt, rnd_new, rc);
+		else {
+			/*
+			 * Prefix does not exist, which was not our assumption.
+			 * Update @rnd_orig with the new data and return
+			 */
+			rnd_orig->rnd_nhop = NULL;
+			rnd_orig->rnd_weight = 0;
+			error = EAGAIN;
+		}
+	/*
+	 * Prefix still exists. The compare-and-swap is on the nexthop pointer: if it still
+	 * matches rnd_orig->rnd_nhop nobody else modified the route, so change_route()
+	 * atomically flips rt_nhop/rt_weight to the precomputed rnd_new and emits the
+	 * RTM_CHANGE notification. If the pointer differs, another thread changed the route
+	 * in the window between the snapshot and this lock acquisition; rnd_orig is
+	 * refreshed with the current nexthop and weight and EAGAIN is returned for a retry.
+	 */
+	} else {
+		/* Prefix exists, try to update */
+		if (rnd_orig->rnd_nhop == rt_new->rt_nhop) {
+			/*
+			 * Nhop/mpath group hasn't changed. Flip
+			 * to the new precalculated one and return
+			 */
+			error = change_route(rnh, rt_new, rnd_new, rc);
+		} else {
+			/* Update and retry */
+			rnd_orig->rnd_nhop = rt_new->rt_nhop;
+			rnd_orig->rnd_weight = rt_new->rt_weight;
+			error = EAGAIN;
+		}
+	}
+
+	/*
+	 * Drop the write lock before doing anything that may sleep or that touches other
+	 * subsystems. rib_notify() and the nexthop reference handling below are deliberately
+	 * performed outside the RIB lock, which is why the notification is issued with
+	 * RIB_NOTIFY_DELAYED rather than the immediate form used inside
+	 * add_route()/delete_route().
+	 */
+	RIB_WUNLOCK(rnh);
+
+	/*
+	 * Success path: queue the delayed notification for rtsock/netlink listeners and drop
+	 * the caller's reference on the old nexthop, which is no longer reachable from the
+	 * radix tree. Failure path: the newly built nexthop in rnd_new is released instead,
+	 * since it was never installed and the caller has no other reference to it.
+	 */
+	if (error == 0) {
+		rib_notify(rnh, RIB_NOTIFY_DELAYED, rc);
+
+		if (rnd_orig->rnd_nhop != NULL)
+			nhop_free_any(rnd_orig->rnd_nhop);
+
+	} else {
+		if (rnd_new->rnd_nhop != NULL)
+			nhop_free_any(rnd_new->rnd_nhop);
+	}
+
+	return (error);
+}
+
+/*
+ * Performs modification of routing table specificed by @action.
+ * Table is specified by @fibnum and sa_family in @info->rti_info[RTAX_DST].
+ * Needs to be run in network epoch.
+ *
+ * Returns 0 on success and fills in @rc with action result.
+ */
+/*
+ * Single dispatch point used by the routing socket (rts_send() in sys/net/rtsock.c) to
+ * turn an RTM_ADD/RTM_DELETE/RTM_CHANGE request into the corresponding rib_* call.
+ * Anything else is ENOTSUP. The caller must be inside the network epoch.
+ */
+int
+rib_action(uint32_t fibnum, int action, struct rt_addrinfo *info,
+    struct rib_cmd_info *rc)
+{
+	int error;
+
+	switch (action) {
+	case RTM_ADD:
+		error = rib_add_route(fibnum, info, rc);
+		break;
+	case RTM_DELETE:
+		error = rib_del_route(fibnum, info, rc);
+		break;
+	case RTM_CHANGE:
+		error = rib_change_route(fibnum, info, rc);
+		break;
+	default:
+		error = ENOTSUP;
+	}
+
+	return (error);
+}
+
+/*
+ * State passed to the radix walk callback: the table, the head of a chain of rtentries
+ * queued for later reclamation, the filter, the priority and the per-entry result. 72
+ * bytes on amd64/arm64/riscv.
+ */
+struct rt_delinfo
+{
+	struct rib_head *rnh;
+	struct rtentry *head;
+	rib_filter_f_t *filter_f;
+	void *filter_arg;
+	int prio;
+	struct rib_cmd_info rc;
+};
+
+/*
+ * Conditionally unlinks rtenties or paths from radix tree based
+ * on the callback data passed in @arg.
+ */
+/*
+ * Walktree callback used by rib_walk_del(). rt_delete_conditional() decides whether this
+ * entry may go; entries that were fully deleted are chained onto di->head via rt_chain
+ * so they can be freed and notified after the write lock is dropped, while entries that
+ * were merely changed (a path removed from a multipath group) release their old group
+ * immediately.
+ */
+static int
+rt_checkdelroute(struct radix_node *rn, void *arg)
+{
+	struct rt_delinfo *di = (struct rt_delinfo *)arg;
+	struct rtentry *rt = (struct rtentry *)rn;
+
+	if (rt_delete_conditional(di->rnh, rt, di->prio,
+	    di->filter_f, di->filter_arg, &di->rc) != 0)
+		return (0);
+
+	/*
+	 * Add deleted rtentries to the list to GC them
+	 *  after dropping the lock.
+	 *
+	 * XXX: Delayed notifications not implemented
+	 *  for nexthop updates.
+	 */
+	if (di->rc.rc_cmd == RTM_DELETE) {
+		/* Add to the list and return */
+		rt->rt_chain = di->head;
+		di->head = rt;
+#ifdef ROUTE_MPATH
+	} else {
+		/*
+		 * RTM_CHANGE to a different nexthop or nexthop group.
+		 * Free old multipath group.
+		 */
+		nhop_free_any(di->rc.rc_nh_old);
+#endif
+	}
+
+	return (0);
+}
+
+/*
+ * Iterates over a routing table specified by @fibnum and @family and
+ *  deletes elements marked by @filter_f.
+ * @fibnum: rtable id
+ * @family: AF_ address family
+ * @filter_f: function returning non-zero value for items to delete
+ * @arg: data to pass to the @filter_f function
+ * @report: true if rtsock notification is needed.
+ */
+/*
+ * Bulk conditional delete across a whole routing table, used by the interface and
+ * address teardown paths. The epoch is entered here because callers such as ifaddr
+ * removal do not necessarily hold it. Deletions are collected under the write lock and
+ * then processed outside it: each queued rtentry gets a delayed notification, an
+ * optional rtsock RTM_DELETE message (expanding multipath groups into their members) and
+ * rt_free().
+ */
+void
+rib_walk_del(u_int fibnum, int family, rib_filter_f_t *filter_f, void *filter_arg,
+    bool report)
+{
+	struct rib_head *rnh;
+	struct rtentry *rt;
+	struct nhop_object *nh;
+	struct epoch_tracker et;
+
+	rnh = rt_tables_get_rnh(fibnum, family);
+	if (rnh == NULL)
+		return;
+
+	struct rt_delinfo di = {
+		.rnh = rnh,
+		.filter_f = filter_f,
+		.filter_arg = filter_arg,
+		.prio = NH_PRIORITY_NORMAL,
+	};
+
+	NET_EPOCH_ENTER(et);
+
+	RIB_WLOCK(rnh);
+	rnh->rnh_walktree(&rnh->head, rt_checkdelroute, &di);
+	RIB_WUNLOCK(rnh);
+
+	/* We might have something to reclaim. */
+	bzero(&di.rc, sizeof(di.rc));
+	di.rc.rc_cmd = RTM_DELETE;
+	while (di.head != NULL) {
+		rt = di.head;
+		di.head = rt->rt_chain;
+		rt->rt_chain = NULL;
+		nh = rt->rt_nhop;
+
+		di.rc.rc_rt = rt;
+		di.rc.rc_nh_old = nh;
+		rib_notify(rnh, RIB_NOTIFY_DELAYED, &di.rc);
+
+		if (report) {
+#ifdef ROUTE_MPATH
+			struct nhgrp_object *nhg;
+			const struct weightened_nhop *wn;
+			uint32_t num_nhops;
+			if (NH_IS_NHGRP(nh)) {
+				nhg = (struct nhgrp_object *)nh;
+				wn = nhgrp_get_nhops(nhg, &num_nhops);
+				for (int i = 0; i < num_nhops; i++)
+					rt_routemsg(RTM_DELETE, rt, wn[i].nh, fibnum);
+			} else
+#endif
+			rt_routemsg(RTM_DELETE, rt, nh, fibnum);
+		}
+		rt_free(rt);
+	}
+
+	NET_EPOCH_EXIT(et);
+}
+
+/*
+ * Unconditional walktree callback used only by rib_flush_routes(): delete the node and
+ * free the rtentry immediately, with no notification and no nexthop bookkeeping, because
+ * the whole table is being torn down.
+ */
+static int
+rt_delete_unconditional(struct radix_node *rn, void *arg)
+{
+	struct rtentry *rt = RNTORT(rn);
+	struct rib_head *rnh = (struct rib_head *)arg;
+
+	rn = rnh->rnh_deladdr(rt_key(rt), rt_mask(rt), &rnh->head);
+	if (RNTORT(rn) == rt)
+		rt_free(rt);
+
+	return (0);
+}
+
+/*
+ * Removes all routes from the routing table without executing notifications.
+ * rtentres will be removed after the end of a current epoch.
+ */
+/*
+ * Flushes every prefix from one routing table without emitting notifications; the
+ * rtentries are reclaimed by rt_delete_unconditional() during the walk.
+ */
+static void
+rib_flush_routes(struct rib_head *rnh)
+{
+	RIB_WLOCK(rnh);
+	rnh->rnh_walktree(&rnh->head, rt_delete_unconditional, rnh);
+	RIB_WUNLOCK(rnh);
+}
+
+/*
+ * Flushes one address family from every FIB in the vnet, skipping tables that have no
+ * rib_head for that family.
+ */
+void
+rib_flush_routes_family(int family)
+{
+	struct rib_head *rnh;
+
+	for (uint32_t fibnum = 0; fibnum < rt_numfibs; fibnum++) {
+		if ((rnh = rt_tables_get_rnh(fibnum, family)) != NULL)
+			rib_flush_routes(rnh);
+	}
+}
+
+/*
+ * Human-readable family names used by the logging macros and by nhop_print_buf() in
+ * sys/net/route/nhop_ctl.c; unknown families are reported as "unknown" rather than NULL
+ * so the format strings stay safe.
+ */
+const char *
+rib_print_family(int family)
+{
+	switch (family) {
+	case AF_INET:
+		return ("inet");
+	case AF_INET6:
+		return ("inet6");
+	case AF_LINK:
+		return ("link");
+	}
+	return ("unknown");
+}
+

@@ -1,0 +1,1579 @@
+/*
+ * TCP timer subsystem. This file implements the five per-connection TCP timers --
+ * delayed ACK, retransmission, persistence, keepalive and 2MSL -- on top of a single
+ * callout(9) per tcpcb. Its responsibilities are: (1) export the tunable timer
+ * parameters as net.inet.tcp.* sysctls, converting milliseconds typed by the
+ * administrator into ticks; (2) provide the timer dispatch vector tcp_timersw[] and the
+ * callout entry point tcp_timer_enter(); (3) implement each individual timer handler,
+ * which returns true while the tcpcb is still alive and locked, or false once the
+ * connection has been dropped or closed; (4) provide the public API
+ * tcp_timer_activate(), tcp_timer_active() and tcp_timer_stop() used by
+ * sys/netinet/tcp_input.c, sys/netinet/tcp_output.c, sys/netinet/tcp_sack.c and the
+ * alternate stacks in sys/netinet/tcp_stacks/. Every handler runs with the inpcb write
+ * lock held and inside the network epoch, because the callout is initialised with
+ * callout_init_rw(..., CALLOUT_TRYLOCK | CALLOUT_RETURNUNLOCKED) in tcp_newtcpcb().
+ */
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Copyright (c) 1982, 1986, 1988, 1990, 1993, 1995
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Core compiler attribute/feature macros (__has_attribute, __has_feature) that the
+ * kernel-wide macros pulled in below expand to.
+ */
+#include <sys/cdefs.h>
+/*
+ * Generated configuration header; supplies INET (and in this build TCP_OFFLOAD,
+ * TCP_RFC7413), which gates the IPv4 blackhole MSS tunable and the INET branches in
+ * tcp_timer_rexmt().
+ */
+#include "opt_inet.h"
+/*
+ * Generated configuration header; supplies INET6, gating netinet6/in6_pcb.h,
+ * netinet6/tcp6_var.h and the IPv6 blackhole detection paths.
+ */
+#include "opt_inet6.h"
+/*
+ * Generated configuration header; supplies RSS, which selects the default value of
+ * per_cpu_timers and enables the rss_hash2cpuid() lookup in inp_to_cpuid().
+ */
+#include "opt_rss.h"
+
+/*
+ * Basic kernel parameters; supplies MIN() used by tcp_timer_next() when accumulating the
+ * earliest timer precision.
+ */
+#include <sys/param.h>
+/*
+ * Kernel version, hz and boot state definitions used by the tick-based timeout
+ * arithmetic below.
+ */
+#include <sys/kernel.h>
+/*
+ * Lock primitives and struct lock_object/lock_class, the layer beneath the
+ * INP_WLOCK_ASSERT()/INP_WUNLOCK() macros used throughout.
+ */
+#include <sys/lock.h>
+/*
+ * mbuf definitions; needed because tcp_respond() and tcpip_maketemplate() called from
+ * tcp_timer_keep() operate on struct mbuf.
+ */
+#include <sys/mbuf.h>
+/*
+ * Mutex API; the inpcb lock asserted in every handler is an rwlock built on these
+ * primitives.
+ */
+#include <sys/mutex.h>
+/*
+ * Protocol switch definitions, supplying struct protosw and the PRU_SLOWTIMO argument
+ * used by the TCP_PROBE2() calls at the top of each timer handler.
+ */
+#include <sys/protosw.h>
+/*
+ * SMP support; supplies CPU_ABSENT() and mp_maxid used by inp_to_cpuid() to pick a CPU
+ * for the callout.
+ */
+#include <sys/smp.h>
+/*
+ * Socket definitions; supplies SO_KEEPALIVE, tested in tcp_timer_keep() to decide
+ * whether to send probes.
+ */
+#include <sys/socket.h>
+/*
+ * Socket variable structures; supplies struct socket and SBS_CANTRCVMORE, used by the
+ * fast FIN_WAIT_2 recycling test in tcp_timer_2msl().
+ */
+#include <sys/socketvar.h>
+/*
+ * Sysctl framework: SYSCTL_PROC, SYSCTL_INT, CTLTYPE_INT, CTLFLAG_RW, CTLFLAG_VNET,
+ * OID_AUTO and the sysctl_msec_to_ticks handler used by every tunable in this file.
+ */
+#include <sys/sysctl.h>
+/*
+ * General kernel prototypes plus the ticks and hz globals that all of the timeout
+ * comparisons below are expressed in.
+ */
+#include <sys/systm.h>
+
+/*
+ * Network interface definitions, pulled in for the inpcb/route structures used by
+ * in_losing() and in6_losing().
+ */
+#include <net/if.h>
+/*
+ * Routing structures (struct route) referenced through the inpcb when the retransmit
+ * timer invalidates cached routes.
+ */
+#include <net/route.h>
+/*
+ * RSS configuration API; supplies the rss_hash2cpuid() prototype used by inp_to_cpuid()
+ * to steer the timer callout.
+ */
+#include <net/rss_config.h>
+/*
+ * Virtualized network stack support: VNET_DEFINE, VNET_NAME, CURVNET_SET and
+ * CURVNET_RESTORE. Each timer handler enters the connection's vnet because the callout
+ * may fire on a CPU whose current vnet differs.
+ */
+#include <net/vnet.h>
+/*
+ * Network software interrupt definitions; supplies NETISR_CPUID_NONE, the sentinel
+ * rss_hash2cpuid() returns for non-RSS hash types.
+ */
+#include <net/netisr.h>
+
+/* IPv4 definitions: IPPROTO_* constants and struct in_addr used through the inpcb. */
+#include <netinet/in.h>
+/*
+ * DTrace/SDT probes for the network stack; supplies TCP_PROBE2() and PRU_SLOWTIMO fired
+ * at the start of each timer handler.
+ */
+#include <netinet/in_kdtrace.h>
+/*
+ * IPv4/v6 protocol control block: struct inpcb, inp_vnet, INP_WLOCK_ASSERT(),
+ * INP_WUNLOCK(), INP_IPV6 and the tptoinpcb() conversion macro.
+ */
+#include <netinet/in_pcb.h>
+/*
+ * RSS hash type definitions for inpcb flows, describing the inp_flowid/inp_flowtype pair
+ * consumed by inp_to_cpuid().
+ */
+#include <netinet/in_rss.h>
+/*
+ * Historic network type definitions (n_short, n_long, n_time) required by the IP
+ * headers.
+ */
+#include <netinet/in_systm.h>
+#ifdef INET6
+/*
+ * IPv6 PCB API; supplies in6_losing(), called from tcp_timer_rexmt() when the connection
+ * is IPv6 and the backoff has grown large.
+ */
+#include <netinet6/in6_pcb.h>
+#endif
+/*
+ * IPv4 variable state; supplies in_losing(), the IPv4 counterpart called from
+ * tcp_timer_rexmt().
+ */
+#include <netinet/ip_var.h>
+/* TCP header and sequence definitions: struct tcphdr, tcp_seq and the TH_* flag bits. */
+#include <netinet/tcp.h>
+/*
+ * TCP finite state machine constants: TCPS_CLOSED, TCPS_SYN_SENT, TCPS_ESTABLISHED,
+ * TCPS_CLOSING, TCPS_FIN_WAIT_1/2, TCPS_TIME_WAIT and the TCPS_HAVEESTABLISHED()
+ * predicate used by the handlers below.
+ */
+#include <netinet/tcp_fsm.h>
+/*
+ * TCP timer definitions: the TCPT_RANGESET() clamping macro, the
+ * TP_KEEPIDLE/TP_KEEPINTVL/TP_MAXIDLE/TP_MAXUNACKTIME accessors, the TCPTV_*
+ * compile-time defaults and TCP_MAXRXTSHIFT / TCP_RTT_INVALIDATE.
+ */
+#include <netinet/tcp_timer.h>
+/*
+ * Core TCP state: struct tcpcb, struct tcptemp, the tt_which/tt_what enumerations,
+ * tcp_output(), tcp_drop(), tcp_close(), tptoinpcb() and the TCP_EI_STATUS_*
+ * end-of-connection reason codes recorded by tcp_log_end_status().
+ */
+#include <netinet/tcp_var.h>
+/*
+ * TCP blackbox logging: tcp_bblogging_on(), tcp_log_event() and struct tcp_log_buffer,
+ * used by tcp_bblog_timer() to record timer start/stop/processing events.
+ */
+#include <netinet/tcp_log_buf.h>
+/*
+ * Sequence and timestamp comparison macros; TSTMP_GT() is used by
+ * tcp_maxunacktime_check() and the SEQ_* macros by the SACK and retransmit logic.
+ */
+#include <netinet/tcp_seq.h>
+/*
+ * Congestion control framework: CC_ALGO() and the conn_init()/cong_signal() callbacks
+ * invoked when the retransmit timer changes the MSS or backs off the window.
+ */
+#include <netinet/cc/cc.h>
+#ifdef INET6
+/*
+ * IPv6 TCP variables; supplies V_tcp_v6mssdflt, the IPv6 default MSS used by the
+ * blackhole detection fallback.
+ */
+#include <netinet6/tcp6_var.h>
+#endif
+/* Combined IP+TCP header layout (struct tcpiphdr) used by the IP-layer helpers. */
+#include <netinet/tcpip.h>
+
+/*
+ * Persistence timer bounds. tcp_persmin and tcp_persmax are plain globals rather than
+ * VNET_DEFINE entries, and both are exported with sysctl_msec_to_ticks() from
+ * sys/kern/kern_sysctl.c, which accepts milliseconds from userland but stores ticks
+ * internally. tcp_setpersist() in sys/netinet/tcp_output.c uses them as the low and high
+ * clamps of TCPT_RANGESET() when it arms TT_PERSIST, and tcp_init() in
+ * sys/netinet/tcp_subr.c seeds them from TCPTV_PERSMIN/TCPTV_PERSMAX.
+ */
+int    tcp_persmin;
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, persmin, CTLTYPE_INT | CTLFLAG_RW,
+    &tcp_persmin, 0, sysctl_msec_to_ticks, "I",
+    "minimum persistence interval");
+
+int    tcp_persmax;
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, persmax, CTLTYPE_INT | CTLFLAG_RW,
+    &tcp_persmax, 0, sysctl_msec_to_ticks, "I",
+    "maximum persistence interval");
+
+/*
+ * Time allowed to establish a connection before the keepalive timer gives up; exported
+ * in milliseconds but stored in ticks. Surfaced to the rest of the stack as
+ * TP_KEEPINIT(tp) and used by tcp_default_fb_init() in sys/netinet/tcp_subr.c when
+ * arming TT_KEEP for a non-established connection.
+ */
+int	tcp_keepinit;
+SYSCTL_PROC(_net_inet_tcp, TCPCTL_KEEPINIT, keepinit, CTLTYPE_INT | CTLFLAG_RW,
+    &tcp_keepinit, 0, sysctl_msec_to_ticks, "I",
+    "time to establish connection");
+
+/*
+ * Idle time before keepalive probes begin, surfaced as TP_KEEPIDLE(tp). tcp_timer_keep()
+ * compares ticks - tp->t_rcvtime against it both to decide whether to re-arm early and
+ * to decide when to give up on a peer.
+ */
+int	tcp_keepidle;
+SYSCTL_PROC(_net_inet_tcp, TCPCTL_KEEPIDLE, keepidle, CTLTYPE_INT | CTLFLAG_RW,
+    &tcp_keepidle, 0, sysctl_msec_to_ticks, "I",
+    "time before keepalive probes begin");
+
+/*
+ * Interval between successive keepalive probes, surfaced as TP_KEEPINTVL(tp) and used to
+ * re-arm TT_KEEP after each probe is sent.
+ */
+int	tcp_keepintvl;
+SYSCTL_PROC(_net_inet_tcp, TCPCTL_KEEPINTVL, keepintvl,
+    CTLTYPE_INT | CTLFLAG_RW, &tcp_keepintvl, 0, sysctl_msec_to_ticks, "I",
+    "time between keepalive probes");
+
+/*
+ * Duration of the delayed ACK timer. It is passed to tcp_timer_activate(tp, TT_DELACK,
+ * tcp_delacktime) from sys/netinet/tcp_input.c whenever a segment sets TF_DELACK instead
+ * of TF_ACKNOW.
+ */
+int	tcp_delacktime;
+SYSCTL_PROC(_net_inet_tcp, TCPCTL_DELACKTIME, delacktime,
+    CTLTYPE_INT | CTLFLAG_RW, &tcp_delacktime, 0, sysctl_msec_to_ticks, "I",
+    "Time before a delayed ACK is sent");
+
+/*
+ * Per-vnet maximum segment lifetime, seeded from TCPTV_MSL by tcp_init() in
+ * sys/netinet/tcp_subr.c. It underlies the TIME_WAIT duration and the idle-timeout
+ * comparisons made through TP_MAXIDLE() in tcp_timer_2msl() below.
+ */
+VNET_DEFINE(int, tcp_msl);
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, msl,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_VNET,
+    &VNET_NAME(tcp_msl), 0, sysctl_msec_to_ticks, "I",
+    "Maximum segment lifetime");
+
+/*
+ * Per-vnet maximum segment lifetime for loopback communication, seeded from
+ * TCPTV_MSL_LOCAL. Connections over the loopback interface can use a far shorter MSL
+ * than the general case.
+ */
+VNET_DEFINE(int, tcp_msl_local);
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, msl_local,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_VNET,
+    &VNET_NAME(tcp_msl_local), 0, sysctl_msec_to_ticks, "I",
+    "Maximum segment lifetime for local communication");
+
+/*
+ * Initial retransmission timeout, used as the base RTO before any RTT measurement
+ * exists. tcp_timer_rexmt() multiplies it by tcp_backoff[] for connections still in
+ * SYN_SENT or SYN_RECEIVED, where no smoothed RTT is available yet.
+ */
+int	tcp_rexmit_initial;
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, rexmit_initial, CTLTYPE_INT | CTLFLAG_RW,
+    &tcp_rexmit_initial, 0, sysctl_msec_to_ticks, "I",
+    "Initial Retransmission Timeout");
+
+/*
+ * Minimum retransmission timeout. It is copied into tp->t_rttmin in tcp_newtcpcb() and
+ * then used as the low clamp of TCPT_RANGESET() at line 635 below.
+ */
+int	tcp_rexmit_min;
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, rexmit_min, CTLTYPE_INT | CTLFLAG_RW,
+    &tcp_rexmit_min, 0, sysctl_msec_to_ticks, "I",
+    "Minimum Retransmission Timeout");
+
+/*
+ * Maximum retransmission timeout, the high clamp passed to TCPT_RANGESET() at line 635
+ * and in tcp_default_fb_init() in sys/netinet/tcp_subr.c. It bounds the exponential
+ * backoff so a stalled connection cannot wait arbitrarily long between probes.
+ */
+int	tcp_rexmit_max;
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, rexmit_max, CTLTYPE_INT | CTLFLAG_RW,
+    &tcp_rexmit_max, 0, sysctl_msec_to_ticks, "I",
+    "Maximum Retransmission Timeout");
+
+/*
+ * Retransmission timer slop, seeded from TCPTV_CPU_VAR by tcp_init() in
+ * sys/netinet/tcp_subr.c. It adds a small per-CPU allowance to the computed retransmit
+ * interval so that timer processing on different CPUs does not synchronise.
+ */
+int	tcp_rexmit_slop;
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, rexmit_slop, CTLTYPE_INT | CTLFLAG_RW,
+    &tcp_rexmit_slop, 0, sysctl_msec_to_ticks, "I",
+    "Retransmission Timer Slop");
+
+/*
+ * Defaults to 1, so keepalive probes are sent on every connection even when the
+ * application has not set SO_KEEPALIVE. tcp_timer_keep() tests this VNET variable first
+ * and only falls back to the per-socket option when it is zero.
+ */
+VNET_DEFINE(int, tcp_always_keepalive) = 1;
+SYSCTL_INT(_net_inet_tcp, OID_AUTO, always_keepalive, CTLFLAG_VNET|CTLFLAG_RW,
+    &VNET_NAME(tcp_always_keepalive) , 0,
+    "Assume SO_KEEPALIVE on all TCP connections");
+
+/*
+ * When non-zero, a FIN_WAIT_2 connection whose local application has closed its receive
+ * side is torn down immediately by the 2MSL timer instead of being kept until the idle
+ * timeout expires. Checked in tcp_timer_2msl() below.
+ */
+int    tcp_fast_finwait2_recycle = 0;
+SYSCTL_INT(_net_inet_tcp, OID_AUTO, fast_finwait2_recycle, CTLFLAG_RW,
+    &tcp_fast_finwait2_recycle, 0,
+    "Recycle closed FIN_WAIT_2 connections faster");
+
+/*
+ * Timeout used instead of the normal TIME_WAIT/idle computation when
+ * tcp_fast_finwait2_recycle is enabled; tcp_do_segment() in sys/netinet/tcp_input.c arms
+ * TT_2MSL with it after moving to FIN_WAIT_2.
+ */
+int    tcp_finwait2_timeout;
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, finwait2_timeout, CTLTYPE_INT | CTLFLAG_RW,
+    &tcp_finwait2_timeout, 0, sysctl_msec_to_ticks, "I",
+    "FIN-WAIT2 timeout");
+
+/*
+ * Number of keepalive probes to send before declaring the peer dead, defaulting to
+ * TCPTV_KEEPCNT (8). Unlike the neighbouring tunables this is a plain count, so it uses
+ * sysctl_handle_int() rather than the millisecond-to-tick conversion.
+ */
+int	tcp_keepcnt = TCPTV_KEEPCNT;
+SYSCTL_INT(_net_inet_tcp, OID_AUTO, keepcnt, CTLFLAG_RW, &tcp_keepcnt, 0,
+    "Number of keepalive probes to send");
+
+	/*
+	 * Maximum idle time tolerated while the persistence timer is backing off.
+	 * tcp_timer_persist() drops the connection once tp->t_rxtshift has reached
+	 * V_tcp_retries and the connection has been idle for at least this many ticks.
+	 */
+	/* max idle probes */
+int	tcp_maxpersistidle;
+
+/*
+ * Workaround for broken VJ header compression: when set, the third retransmitted SYN in
+ * SYN_SENT has the window-scale, timestamp and SACK-permitted options stripped so that
+ * middleboxes which cannot parse them will accept the segment. Applied at line 789
+ * below.
+ */
+int	tcp_rexmit_drop_options = 0;
+SYSCTL_INT(_net_inet_tcp, OID_AUTO, rexmit_drop_options, CTLFLAG_RW,
+    &tcp_rexmit_drop_options, 0,
+    "Drop TCP options from 3rd and later retransmitted SYN");
+
+/*
+ * Maximum time a session may linger without a substantive acknowledgement.
+ * TCPTV_MAXUNACKTIME evaluates to 0 in this build, so the progress check performed by
+ * tcp_maxunacktime_check() is disabled by default; setting it enables an additional drop
+ * criterion in both the persistence and retransmit timers.
+ */
+int	tcp_maxunacktime = TCPTV_MAXUNACKTIME;
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, maxunacktime, CTLTYPE_INT | CTLFLAG_RW,
+    &tcp_maxunacktime, 0, sysctl_msec_to_ticks, "I",
+    "Maximum time (in ms) that a session can linger without making progress");
+
+/*
+ * Path MTU Discovery black hole detection policy, per vnet: 0 disables it, 1 enables it
+ * for both address families, 2 restricts it to IPv4 and 3 restricts it to IPv6. The
+ * value is tested at line 649 below to select which family the detection logic applies
+ * to.
+ */
+VNET_DEFINE(int, tcp_pmtud_blackhole_detect);
+SYSCTL_INT(_net_inet_tcp, OID_AUTO, pmtud_blackhole_detection,
+    CTLFLAG_RW|CTLFLAG_VNET,
+    &VNET_NAME(tcp_pmtud_blackhole_detect), 0,
+    "Path MTU Discovery Black Hole Detection Enabled");
+
+#ifdef INET
+/*
+ * Lowered MSS used when IPv4 Path MTU Discovery is suspected of hitting a black hole.
+ * 1200 bytes is the conventional minimum safe MSS for IPv4, leaving room for the 20-byte
+ * IP header, 20-byte TCP header and typical options.
+ */
+VNET_DEFINE(int, tcp_pmtud_blackhole_mss) = 1200;
+SYSCTL_INT(_net_inet_tcp, OID_AUTO, pmtud_blackhole_mss,
+    CTLFLAG_RW|CTLFLAG_VNET,
+    &VNET_NAME(tcp_pmtud_blackhole_mss), 0,
+    "Path MTU Discovery Black Hole Detection lowered MSS");
+#endif
+
+#ifdef INET6
+/*
+ * IPv6 counterpart of tcp_pmtud_blackhole_mss. 1220 bytes is the conventional minimum
+ * safe MSS for IPv6, accounting for the larger 40-byte IPv6 header.
+ */
+VNET_DEFINE(int, tcp_v6pmtud_blackhole_mss) = 1220;
+SYSCTL_INT(_net_inet_tcp, OID_AUTO, v6pmtud_blackhole_mss,
+    CTLFLAG_RW|CTLFLAG_VNET,
+    &VNET_NAME(tcp_v6pmtud_blackhole_mss), 0,
+    "Path MTU Discovery IPv6 Black Hole Detection lowered MSS");
+#endif
+
+/*
+ * Selects whether TCP timer callouts are distributed across CPUs. The default follows
+ * the RSS option: with RSS compiled in the timers are spread using the flow hash,
+ * otherwise every timer runs on CPU 0. inp_to_cpuid() below turns this into a concrete
+ * CPU id for callout_reset_sbt_on().
+ */
+#ifdef	RSS
+static int	per_cpu_timers = 1;
+#else
+static int	per_cpu_timers = 0;
+#endif
+SYSCTL_INT(_net_inet_tcp, OID_AUTO, per_cpu_timers, CTLFLAG_RW,
+    &per_cpu_timers , 0, "run tcp timers on all cpus");
+
+/*
+ * Validating handler for net.inet.tcp.retries. It reads the current per-vnet value into
+ * a local, lets sysctl_handle_int() perform the transfer, and only commits the new value
+ * when it lies in the range 1..TCP_MAXRXTSHIFT. The bound matters because tcp_backoff[]
+ * is indexed by tp->t_rxtshift and has exactly TCP_MAXRXTSHIFT + 1 entries; an unbounded
+ * value would read past the end of that table.
+ */
+static int
+sysctl_net_inet_tcp_retries(SYSCTL_HANDLER_ARGS)
+{
+	int error, new;
+
+	new = V_tcp_retries;
+	error = sysctl_handle_int(oidp, &new, 0, req);
+	if (error == 0 && req->newptr) {
+		if ((new < 1) || (new > TCP_MAXRXTSHIFT))
+			error = EINVAL;
+		else
+			V_tcp_retries = new;
+	}
+	return (error);
+}
+
+/*
+ * Maximum number of consecutive timer-based retransmissions before the connection is
+ * dropped, defaulting to TCP_MAXRXTSHIFT (12). Both tcp_timer_persist() and
+ * tcp_timer_rexmt() compare tp->t_rxtshift against this per-vnet value rather than
+ * against the compile-time constant.
+ */
+VNET_DEFINE(int, tcp_retries) = TCP_MAXRXTSHIFT;
+SYSCTL_PROC(_net_inet_tcp, OID_AUTO, retries,
+    CTLTYPE_INT | CTLFLAG_VNET | CTLFLAG_RW,
+    &VNET_NAME(tcp_retries), 0, sysctl_net_inet_tcp_retries, "I",
+    "maximum number of consecutive timer based retransmissions");
+
+/*
+ * Map the given inp to a CPU id.
+ *
+ * This queries RSS if it's compiled in, else it defaults to the current
+ * CPU ID.
+ */
+/*
+ * Map a connection to the CPU that should run its timer callout. With per_cpu_timers
+ * enabled and RSS compiled in, the flow hash already computed for receive steering
+ * (inp_flowid/inp_flowtype) is passed to rss_hash2cpuid(); a NETISR_CPUID_NONE result
+ * means the flow was not hashed by RSS and the current CPU is used instead. Without RSS
+ * the flow id is simply reduced modulo mp_maxid + 1, falling back to the current CPU
+ * when the resulting id is not an active CPU. When per_cpu_timers is disabled every
+ * timer runs on CPU 0. The result is passed as the cpu argument of
+ * callout_reset_sbt_on() in tcp_timer_enter() and tcp_timer_activate().
+ */
+inline int
+inp_to_cpuid(struct inpcb *inp)
+{
+	u_int cpuid;
+
+	if (per_cpu_timers) {
+#ifdef	RSS
+		cpuid = rss_hash2cpuid(inp->inp_flowid, inp->inp_flowtype);
+		if (cpuid == NETISR_CPUID_NONE)
+			return (curcpu);	/* XXX */
+		else
+			return (cpuid);
+#endif
+		/*
+		 * We don't have a flowid -> cpuid mapping, so cheat and
+		 * just map unknown cpuids to curcpu.  Not the best, but
+		 * apparently better than defaulting to swi 0.
+		 */
+		cpuid = inp->inp_flowid % (mp_maxid + 1);
+		if (! CPU_ABSENT(cpuid))
+			return (cpuid);
+		return (curcpu);
+	} else {
+		return (0);
+	}
+}
+
+/*
+ * Exponential backoff multipliers indexed by tp->t_rxtshift: each retransmission doubles
+ * the interval until it saturates at 512. tcp_totbackoff below is the sum of this table
+ * and is used by tcp_timer_persist() to bound the total time spent probing a zero
+ * window.
+ */
+int	tcp_backoff[TCP_MAXRXTSHIFT + 1] =
+    { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 512, 512, 512 };
+
+/*
+ * Precomputed sum of tcp_backoff[], used in tcp_timer_persist() to decide that a
+ * connection which has exhausted its backoff and still seen no response for that long is
+ * unreachable.
+ */
+int tcp_totbackoff = 2559;	/* sum of tcp_backoff[] */
+
+/*
+ * Timer architecture: each tcpcb owns exactly one callout (tp->t_callout) and up to five
+ * logical timers recorded as absolute expiry times in tp->t_timers[] with per-timer
+ * precision in tp->t_precisions[]. tcp_timer_enter() picks the earliest one via
+ * tcp_timer_next(), clears it, dispatches through tcp_timersw[], and reschedules only if
+ * the handler reports that the tcpcb is still alive and locked. A handler that returns
+ * false has already destroyed or released the connection, so no rescheduling and no
+ * unlock happens.
+ */
+/*
+ * TCP timer processing.
+ *
+ * Each connection has 5 timers associated with it, which can be scheduled
+ * simultaneously.  They all are serviced by one callout tcp_timer_enter().
+ * This function executes the next timer via tcp_timersw[] vector.  Each
+ * timer is supposed to return 'true' unless the connection was destroyed.
+ * In the former case tcp_timer_enter() will schedule callout for next timer.
+ */
+
+/*
+ * Common signature for every timer handler: it receives the tcpcb with the inpcb write
+ * lock held and returns true if the connection survived, false if it was dropped or
+ * closed. The forward declarations below let tcp_timersw[] be built before the
+ * definitions.
+ */
+typedef bool tcp_timer_t(struct tcpcb *);
+static tcp_timer_t tcp_timer_delack;
+static tcp_timer_t tcp_timer_2msl;
+static tcp_timer_t tcp_timer_keep;
+static tcp_timer_t tcp_timer_persist;
+static tcp_timer_t tcp_timer_rexmt;
+
+/*
+ * Dispatch vector indexed by the tt_which enumeration, mapping each logical timer to its
+ * handler. The designated initialisers keep the table correct if the enumeration order
+ * ever changes.
+ */
+static tcp_timer_t * const tcp_timersw[TT_N] = {
+	[TT_DELACK] = tcp_timer_delack,
+	[TT_REXMT] = tcp_timer_rexmt,
+	[TT_PERSIST] = tcp_timer_persist,
+	[TT_KEEP] = tcp_timer_keep,
+	[TT_2MSL] = tcp_timer_2msl,
+};
+
+/*
+ * tcp_output_locked() s a timer specific variation of call to tcp_output(),
+ * see tcp_var.h for the rest.  It handles drop request from advanced stacks,
+ * but keeps tcpcb locked unless tcp_drop() destroyed it.
+ * Returns true if tcpcb is valid and locked.
+ */
+/*
+ * Timer-specific wrapper around the TCP output path. It calls the function block's
+ * tfb_tcp_output() rather than tcp_output() directly so that alternate stacks are
+ * honoured. A negative return value is the stack's way of requesting that the connection
+ * be dropped with that errno; the KASSERT enforces that only stacks advertising
+ * TCP_FUNC_OUTPUT_CANDROP may do so. tcp_drop() may release the inpcb lock and free the
+ * tcpcb, so the return value is simply whether tp is still valid and locked -- callers
+ * use it to decide whether to unlock and whether to reschedule.
+ */
+static inline bool
+tcp_output_locked(struct tcpcb *tp)
+{
+	int rv;
+
+	INP_WLOCK_ASSERT(tptoinpcb(tp));
+
+	if ((rv = tp->t_fb->tfb_tcp_output(tp)) < 0) {
+		KASSERT(tp->t_fb->tfb_flags & TCP_FUNC_OUTPUT_CANDROP,
+		    ("TCP stack %s requested tcp_drop(%p)",
+		    tp->t_fb->tfb_tcp_block_name, tp));
+		tp = tcp_drop(tp, -rv);
+	}
+
+	return (tp != NULL);
+}
+
+/*
+ * Delayed ACK timer. The whole point of the timer is to give the application time to
+ * produce data that can carry the acknowledgement, so on expiry we simply set TF_ACKNOW
+ * and force output. CURVNET_SET() is required because the callout may run on a CPU whose
+ * current vnet is not the connection's; the epoch tracker is needed because tcp_output()
+ * publishes packets. Returns the result of tcp_output_locked(), so a stack that requests
+ * a drop terminates the timer chain.
+ */
+static bool
+tcp_timer_delack(struct tcpcb *tp)
+{
+	struct epoch_tracker et;
+#if defined(INVARIANTS) || defined(VIMAGE)
+	struct inpcb *inp = tptoinpcb(tp);
+#endif
+	bool rv;
+
+	INP_WLOCK_ASSERT(inp);
+
+	CURVNET_SET(inp->inp_vnet);
+	tp->t_flags |= TF_ACKNOW;
+	TCPSTAT_INC(tcps_delack);
+	NET_EPOCH_ENTER(et);
+	rv = tcp_output_locked(tp);
+	NET_EPOCH_EXIT(et);
+	CURVNET_RESTORE();
+
+	return (rv);
+}
+
+/*
+ * 2MSL timer, which serves both TIME_WAIT and the fast-recycle FIN_WAIT_2 case. It runs
+ * with the inpcb write held and the connection's vnet selected. The decision logic sets
+ * close when the connection is in TIME_WAIT, or when it is in FIN_WAIT_2 with
+ * tcp_fast_finwait2_recycle enabled and the local application can no longer receive
+ * (SBS_CANTRCVMORE), in which case holding the control block any longer is pointless.
+ * Otherwise the connection is kept only if it has been idle for less than
+ * TP_MAXIDLE(tp); if so TT_2MSL is re-armed for another TP_KEEPINTVL(tp) interval.
+ * Closing goes through tcp_close() inside the network epoch, and the return value
+ * reports whether the tcpcb survived.
+ */
+static bool
+tcp_timer_2msl(struct tcpcb *tp)
+{
+	struct inpcb *inp = tptoinpcb(tp);
+	bool close = false;
+
+	INP_WLOCK_ASSERT(inp);
+
+	TCP_PROBE2(debug__user, tp, PRU_SLOWTIMO);
+	CURVNET_SET(inp->inp_vnet);
+	tcp_log_end_status(tp, TCP_EI_STATUS_2MSL);
+	tcp_free_sackholes(tp);
+	/*
+	 * 2 MSL timeout in shutdown went off.  If we're closed but
+	 * still waiting for peer to close and connection has been idle
+	 * too long delete connection control block.  Otherwise, check
+	 * again in a bit.
+	 *
+	 * If fastrecycle of FIN_WAIT_2, in FIN_WAIT_2 and receiver has closed,
+	 * there's no point in hanging onto FIN_WAIT_2 socket. Just close it.
+	 * Ignore fact that there were recent incoming segments.
+	 *
+	 * XXXGL: check if inp_socket shall always be !NULL here?
+	 */
+	/*
+	 * Three-way decision: TIME_WAIT always expires into a close; FIN_WAIT_2 with fast
+	 * recycling and a closed receive side also closes immediately, ignoring recent
+	 * incoming segments; everything else is governed by the idle-time comparison against
+	 * TP_MAXIDLE(tp).
+	 */
+	if (tp->t_state == TCPS_TIME_WAIT) {
+		close = true;
+	} else if (tp->t_state == TCPS_FIN_WAIT_2 &&
+	    tcp_fast_finwait2_recycle && inp->inp_socket &&
+	    (inp->inp_socket->so_rcv.sb_state & SBS_CANTRCVMORE)) {
+		TCPSTAT_INC(tcps_finwait2_drops);
+		close = true;
+	} else {
+		if (ticks - tp->t_rcvtime <= TP_MAXIDLE(tp))
+			tcp_timer_activate(tp, TT_2MSL, TP_KEEPINTVL(tp));
+		else
+			close = true;
+	}
+	if (close) {
+		struct epoch_tracker et;
+
+		NET_EPOCH_ENTER(et);
+		tp = tcp_close(tp);
+		NET_EPOCH_EXIT(et);
+	}
+	CURVNET_RESTORE();
+
+	return (tp != NULL);
+}
+
+/*
+ * Keepalive timer. Two distinct behaviours: in an established state the timer may fire
+ * before a probe is actually due, because it is not reset on every received segment, so
+ * the handler re-arms for the remaining idle time and returns. Once the idle time really
+ * has elapsed it either sends a probe or drops the connection. Probing requires either
+ * V_tcp_always_keepalive (the default) or SO_KEEPALIVE on the socket, and only up to
+ * TCPS_CLOSING; a connection idle for longer than TP_KEEPIDLE + TP_MAXIDLE is dropped
+ * instead.
+ */
+static bool
+tcp_timer_keep(struct tcpcb *tp)
+{
+	struct epoch_tracker et;
+	struct inpcb *inp = tptoinpcb(tp);
+	struct tcptemp *t_template;
+
+	INP_WLOCK_ASSERT(inp);
+
+	TCP_PROBE2(debug__user, tp, PRU_SLOWTIMO);
+	CURVNET_SET(inp->inp_vnet);
+	/*
+	 * Because we don't regularly reset the keepalive callout in
+	 * the ESTABLISHED state, it may be that we don't actually need
+	 * to send a keepalive yet. If that occurs, schedule another
+	 * call for the next time the keepalive timer might expire.
+	 */
+	/*
+	 * Early re-arm path: the keepalive callout is not reset when traffic arrives, so an
+	 * established connection that has been idle for less than TP_KEEPIDLE(tp) simply
+	 * schedules the next expiry at the remaining interval and returns true without
+	 * touching the network.
+	 */
+	if (TCPS_HAVEESTABLISHED(tp->t_state)) {
+		u_int idletime;
+
+		idletime = ticks - tp->t_rcvtime;
+		if (idletime < TP_KEEPIDLE(tp)) {
+			tcp_timer_activate(tp, TT_KEEP,
+			    TP_KEEPIDLE(tp) - idletime);
+			CURVNET_RESTORE();
+			return (true);
+		}
+	}
+
+	/*
+	 * Keep-alive timer went off; send something
+	 * or drop connection if idle for too long.
+	 */
+	TCPSTAT_INC(tcps_keeptimeo);
+	if (tp->t_state < TCPS_ESTABLISHED)
+		goto dropit;
+	if ((V_tcp_always_keepalive ||
+	    inp->inp_socket->so_options & SO_KEEPALIVE) &&
+	    tp->t_state <= TCPS_CLOSING) {
+		if (ticks - tp->t_rcvtime >= TP_KEEPIDLE(tp) + TP_MAXIDLE(tp))
+			goto dropit;
+		/*
+		 * Send a packet designed to force a response
+		 * if the peer is up and reachable:
+		 * either an ACK if the connection is still alive,
+		 * or an RST if the peer has closed the connection
+		 * due to timeout or reboot.
+		 * Using sequence number tp->snd_una-1
+		 * causes the transmitted zero-length segment
+		 * to lie outside the receive window;
+		 * by the protocol spec, this requires the
+		 * correspondent TCP to respond.
+		 */
+		/*
+		 * Probe construction: tcpip_maketemplate() builds a skeletal IP/TCP header pair
+		 * from the inpcb, and tcp_respond() sends a zero-length segment with sequence
+		 * number tp->snd_una - 1. That sequence number lies outside the peer's receive
+		 * window, which by the protocol requires the peer to answer with an ACK if the
+		 * connection is alive or an RST if it has gone away. The template is allocated
+		 * with M_NOWAIT, so a failure silently skips the probe and the timer is still
+		 * re-armed.
+		 */
+		TCPSTAT_INC(tcps_keepprobe);
+		t_template = tcpip_maketemplate(inp);
+		if (t_template) {
+			NET_EPOCH_ENTER(et);
+			tcp_respond(tp, t_template->tt_ipgen,
+				    &t_template->tt_t, (struct mbuf *)NULL,
+				    tp->rcv_nxt, tp->snd_una - 1, 0);
+			NET_EPOCH_EXIT(et);
+			free(t_template, M_TEMP);
+		}
+		tcp_timer_activate(tp, TT_KEEP, TP_KEEPINTVL(tp));
+	} else
+		tcp_timer_activate(tp, TT_KEEP, TP_KEEPIDLE(tp));
+
+	CURVNET_RESTORE();
+	return (true);
+
+dropit:
+	TCPSTAT_INC(tcps_keepdrops);
+	NET_EPOCH_ENTER(et);
+	tcp_log_end_status(tp, TCP_EI_STATUS_KEEP_MAX);
+	tp = tcp_drop(tp, ETIMEDOUT);
+	NET_EPOCH_EXIT(et);
+	CURVNET_RESTORE();
+
+	return (tp != NULL);
+}
+
+/*
+ * Has this session exceeded the maximum time without seeing a substantive
+ * acknowledgement? If so, return true; otherwise false.
+ */
+/*
+ * Progress check shared by the persistence and retransmit timers. It answers whether the
+ * session has exceeded the maximum time allowed without a substantive acknowledgement.
+ * Three conditions must all hold: the session is being tracked (TP_MAXUNACKTIME(tp)
+ * non-zero, which is the case only when tcp_maxunacktime has been raised above its
+ * default of 0), a measurement exists (tp->t_acktime non-zero, set whenever the send
+ * buffer makes progress), and the deadline has passed. On expiry it bumps tcps_progdrops
+ * so the drop is distinguishable from a plain retransmit timeout.
+ */
+static bool
+tcp_maxunacktime_check(struct tcpcb *tp)
+{
+
+	/* Are we tracking this timer for this session? */
+	if (TP_MAXUNACKTIME(tp) == 0)
+		return false;
+
+	/* Do we have a current measurement. */
+	if (tp->t_acktime == 0)
+		return false;
+
+	/* Are we within the acceptable range? */
+	if (TSTMP_GT(TP_MAXUNACKTIME(tp) + tp->t_acktime, (u_int)ticks))
+		return false;
+
+	/* We exceeded the timer. */
+	TCPSTAT_INC(tcps_progdrops);
+	return true;
+}
+
+/*
+ * Persistence timer, fired when the peer's advertised window is zero and there is data
+ * queued to send. It first decides whether to give up: either the progress check failed,
+ * or the backoff has been exhausted and the connection has been idle for longer than
+ * either tcp_maxpersistidle or the full backoff horizon TCP_REXMTVAL(tp) *
+ * tcp_totbackoff. A second, much shorter timeout applies once the local application has
+ * closed past CLOSE_WAIT. Otherwise tcp_setpersist() re-arms the timer with the next
+ * backoff interval, TF_FORCEDATA is set so that tcp_output() emits a one-byte probe even
+ * into a closed window, and the output is attempted; TF_FORCEDATA is cleared again on
+ * success so the next round is a normal send.
+ */
+static bool
+tcp_timer_persist(struct tcpcb *tp)
+{
+	struct epoch_tracker et;
+#if defined(INVARIANTS) || defined(VIMAGE)
+	struct inpcb *inp = tptoinpcb(tp);
+#endif
+	bool progdrop, rv;
+
+	INP_WLOCK_ASSERT(inp);
+
+	TCP_PROBE2(debug__user, tp, PRU_SLOWTIMO);
+	CURVNET_SET(inp->inp_vnet);
+	/*
+	 * Persistence timer into zero window.
+	 * Force a byte to be output, if possible.
+	 */
+	TCPSTAT_INC(tcps_persisttimeo);
+	/*
+	 * Hack: if the peer is dead/unreachable, we do not
+	 * time out if the window is closed.  After a full
+	 * backoff, drop the connection if the idle time
+	 * (no responses to probes) reaches the maximum
+	 * backoff that we would use if retransmitting.
+	 * Also, drop the connection if we haven't been making
+	 * progress.
+	 */
+	progdrop = tcp_maxunacktime_check(tp);
+	if (progdrop || (tp->t_rxtshift >= V_tcp_retries &&
+	    (ticks - tp->t_rcvtime >= tcp_maxpersistidle ||
+	     ticks - tp->t_rcvtime >= TCP_REXMTVAL(tp) * tcp_totbackoff))) {
+		if (progdrop) {
+			tcp_log_end_status(tp, TCP_EI_STATUS_PROGRESS);
+		} else {
+			TCPSTAT_INC(tcps_persistdrop);
+			tcp_log_end_status(tp, TCP_EI_STATUS_PERSIST_MAX);
+		}
+		goto dropit;
+	}
+	/*
+	 * If the user has closed the socket then drop a persisting
+	 * connection after a much reduced timeout.
+	 */
+	if (tp->t_state > TCPS_CLOSE_WAIT &&
+	    (ticks - tp->t_rcvtime) >= TCPTV_PERSMAX) {
+		TCPSTAT_INC(tcps_persistdrop);
+		tcp_log_end_status(tp, TCP_EI_STATUS_PERSIST_MAX);
+		goto dropit;
+	}
+	tcp_setpersist(tp);
+	tp->t_flags |= TF_FORCEDATA;
+	NET_EPOCH_ENTER(et);
+	if ((rv = tcp_output_locked(tp)))
+		tp->t_flags &= ~TF_FORCEDATA;
+	NET_EPOCH_EXIT(et);
+	CURVNET_RESTORE();
+
+	return (rv);
+
+dropit:
+	NET_EPOCH_ENTER(et);
+	tp = tcp_drop(tp, ETIMEDOUT);
+	NET_EPOCH_EXIT(et);
+	CURVNET_RESTORE();
+
+	return (tp != NULL);
+}
+
+/*
+ * Retransmission timer, the most involved handler in this file. It backs off
+ * tp->t_rxtcur, decides whether the connection should be dropped, adjusts the congestion
+ * state for the retransmission, optionally runs Path MTU Discovery black hole detection,
+ * and finally forces a segment out. It runs with the inpcb write lock held and the
+ * connection's vnet selected, and gives the active TCP function block a chance to run
+ * its own retransmit action first via tfb_tcp_rexmit_tmr.
+ */
+static bool
+tcp_timer_rexmt(struct tcpcb *tp)
+{
+	struct epoch_tracker et;
+	struct inpcb *inp = tptoinpcb(tp);
+	int rexmt;
+	bool isipv6, rv;
+
+	INP_WLOCK_ASSERT(inp);
+
+	TCP_PROBE2(debug__user, tp, PRU_SLOWTIMO);
+	CURVNET_SET(inp->inp_vnet);
+	if (tp->t_fb->tfb_tcp_rexmit_tmr) {
+		/* The stack has a timer action too. */
+		(*tp->t_fb->tfb_tcp_rexmit_tmr)(tp);
+	}
+	/*
+	 * Retransmission timer went off.  Message has not
+	 * been acked within retransmit interval.  Back off
+	 * to a longer retransmit interval and retransmit one segment.
+	 *
+	 * If we've either exceeded the maximum number of retransmissions,
+	 * or we've gone long enough without making progress, then drop
+	 * the session.
+	 */
+	/*
+	 * Drop decision. Incrementing tp->t_rxtshift first means the comparison uses the
+	 * shift value for this attempt; exceeding V_tcp_retries is counted as
+	 * tcps_timeoutdrop, while a failure of the progress check is not. tp->t_rxtshift is
+	 * then clamped to V_tcp_retries so that later indexing of tcp_backoff[] stays in
+	 * range. The drop happens inside the network epoch and the function returns
+	 * immediately with whether the tcpcb survived.
+	 */
+	if (++tp->t_rxtshift > V_tcp_retries || tcp_maxunacktime_check(tp)) {
+		if (tp->t_rxtshift > V_tcp_retries)
+			TCPSTAT_INC(tcps_timeoutdrop);
+		tp->t_rxtshift = V_tcp_retries;
+		tcp_log_end_status(tp, TCP_EI_STATUS_RETRAN);
+		NET_EPOCH_ENTER(et);
+		tp = tcp_drop(tp, ETIMEDOUT);
+		NET_EPOCH_EXIT(et);
+		CURVNET_RESTORE();
+
+		return (tp != NULL);
+	}
+	/*
+	 * SYN retransmission special case: forcing snd_cwnd to 1 makes cc_conn_init() in
+	 * sys/netinet/tcp_input.c reduce the initial window when the connection is
+	 * eventually established, on the assumption that a lost SYN indicates a congested
+	 * path.
+	 */
+	if (tp->t_state == TCPS_SYN_SENT) {
+		/*
+		 * If the SYN was retransmitted, indicate CWND to be
+		 * limited to 1 segment in cc_conn_init().
+		 */
+		tp->snd_cwnd = 1;
+	/*
+	 * First retransmission bookkeeping. The current cwnd, ssthresh and recovery point
+	 * are saved so that a bad retransmit -- one answered by an ACK arriving within half
+	 * an RTT, meaning the original segment was in flight all along -- can be undone by
+	 * the CC_RTO_ERR path in cc_cong_signal(). The TF_WASFRECOVERY/TF_WASCRECOVERY flags
+	 * record whether recovery was in progress, and t_badrxtwin is set to the timestamp
+	 * half an RTT ahead when timestamps were not negotiated (with timestamps,
+	 * tcp_output() records the value in the retransmitted segment instead).
+	 * tcp_resend_sackholes() resets the SACK scoreboard so all holes are retransmitted.
+	 */
+	} else if (tp->t_rxtshift == 1) {
+		/*
+		 * first retransmit; record ssthresh and cwnd so they can
+		 * be recovered if this turns out to be a "bad" retransmit.
+		 * A retransmit is considered "bad" if an ACK for this
+		 * segment is received within RTT/2 interval; the assumption
+		 * here is that the ACK was already in flight.  See
+		 * "On Estimating End-to-End Network Path Properties" by
+		 * Allman and Paxson for more details.
+		 */
+		tp->snd_cwnd_prev = tp->snd_cwnd;
+		tp->snd_ssthresh_prev = tp->snd_ssthresh;
+		tp->snd_recover_prev = tp->snd_recover;
+		if (IN_FASTRECOVERY(tp->t_flags))
+			tp->t_flags |= TF_WASFRECOVERY;
+		else
+			tp->t_flags &= ~TF_WASFRECOVERY;
+		if (IN_CONGRECOVERY(tp->t_flags))
+			tp->t_flags |= TF_WASCRECOVERY;
+		else
+			tp->t_flags &= ~TF_WASCRECOVERY;
+		if ((tp->t_flags & TF_RCVD_TSTMP) == 0)
+			tp->t_badrxtwin = ticks + (tp->t_srtt >> (TCP_RTT_SHIFT + 1));
+		/* In the event that we've negotiated timestamps
+		 * badrxtwin will be set to the value that we set
+		 * the retransmitted packet's to_tsval to by tcp_output
+		 */
+		tp->t_flags |= TF_PREVVALID;
+		tcp_resend_sackholes(tp);
+	/*
+	 * Second and later retransmissions: the saved state is no longer valid, so
+	 * TF_PREVVALID is cleared and the SACK scoreboard is discarded entirely rather than
+	 * being rewound.
+	 */
+	} else {
+		tp->t_flags &= ~TF_PREVVALID;
+		tcp_free_sackholes(tp);
+	}
+	TCPSTAT_INC(tcps_rexmttimeo);
+	/*
+	 * Select the interval for this attempt: connections that have not completed the
+	 * handshake have no RTT estimate, so tcp_rexmit_initial is used as the base;
+	 * otherwise the smoothed TCP_REXMTVAL(tp) is used. TCPT_RANGESET() then clamps the
+	 * result between tp->t_rttmin and tcp_rexmit_max and stores it in tp->t_rxtcur.
+	 */
+	if ((tp->t_state == TCPS_SYN_SENT) ||
+	    (tp->t_state == TCPS_SYN_RECEIVED))
+		rexmt = tcp_rexmit_initial * tcp_backoff[tp->t_rxtshift];
+	else
+		rexmt = TCP_REXMTVAL(tp) * tcp_backoff[tp->t_rxtshift];
+	TCPT_RANGESET(tp->t_rxtcur, rexmt, tp->t_rttmin, tcp_rexmit_max);
+
+	/*
+	 * We enter the path for PLMTUD if connection is established or, if
+	 * connection is FIN_WAIT_1 status, reason for the last is that if
+	 * amount of data we send is very small, we could send it in couple of
+	 * packets and process straight to FIN. In that case we won't catch
+	 * ESTABLISHED state.
+	 */
+#ifdef INET6
+	isipv6 = (inp->inp_vflag & INP_IPV6) ? true : false;
+#else
+	isipv6 = false;
+#endif
+	/*
+	 * Path MTU Discovery black hole detection. It runs only for established or
+	 * FIN_WAIT_1 connections -- FIN_WAIT_1 is included because a connection carrying
+	 * very little data can pass straight through ESTABLISHED without the timer ever
+	 * observing that state. Detection is entered after the first unsuccessful
+	 * retransmission and each candidate MSS is given two attempts, so t_blackhole_exit
+	 * is advanced in steps of two depending on how far the current MSS is above the
+	 * blackhole and default MSS values.
+	 */
+	if (((V_tcp_pmtud_blackhole_detect == 1) ||
+	    (V_tcp_pmtud_blackhole_detect == 2 && !isipv6) ||
+	    (V_tcp_pmtud_blackhole_detect == 3 && isipv6)) &&
+	    ((tp->t_state == TCPS_ESTABLISHED) ||
+	    (tp->t_state == TCPS_FIN_WAIT_1))) {
+		if (tp->t_rxtshift == 1) {
+			/*
+			 * We enter blackhole detection after the first
+			 * unsuccessful timer based retransmission.
+			 * Then we reduce up to two times the MSS, each
+			 * candidate giving two tries of retransmissions.
+			 * But we give a candidate only two tries, if it
+			 * actually reduces the MSS.
+			 */
+			tp->t_blackhole_enter = 2;
+			tp->t_blackhole_exit = tp->t_blackhole_enter;
+			if (isipv6) {
+#ifdef INET6
+				if (tp->t_maxseg > V_tcp_v6pmtud_blackhole_mss)
+					tp->t_blackhole_exit += 2;
+				if (tp->t_maxseg > V_tcp_v6mssdflt &&
+				    V_tcp_v6pmtud_blackhole_mss > V_tcp_v6mssdflt)
+					tp->t_blackhole_exit += 2;
+#endif
+			} else {
+#ifdef INET
+				if (tp->t_maxseg > V_tcp_pmtud_blackhole_mss)
+					tp->t_blackhole_exit += 2;
+				if (tp->t_maxseg > V_tcp_mssdflt &&
+				    V_tcp_pmtud_blackhole_mss > V_tcp_mssdflt)
+					tp->t_blackhole_exit += 2;
+#endif
+			}
+		}
+		/*
+		 * The condition for actually lowering the MSS: the connection must have been
+		 * using PMTUD (TF2_PLPMTU_PMTUD) and must have sent at least one full-MSS
+		 * segment (TF2_PLPMTU_MAXSEGSNT), the retransmit shift must be inside the
+		 * candidate window, and the shift must be even relative to t_blackhole_enter so
+		 * that each candidate gets exactly two tries. On entry the previous MSS is saved
+		 * in tp->t_pmtud_saved_maxseg and TF2_PLPMTU_BLACKHOLE is latched; the MSS is
+		 * then reduced to the tunable blackhole value, or to the default MSS with PMTUD
+		 * disabled if the tunable is not more aggressive.
+		 */
+		if (((tp->t_flags2 & (TF2_PLPMTU_PMTUD|TF2_PLPMTU_MAXSEGSNT)) ==
+		    /*
+		     * Blackhole entry test. The retransmission timer only attempts
+		     * Path MTU black hole detection when the connection was actually
+		     * doing PMTU discovery (TF2_PLPMTU_PMTUD, set in tcp_output()
+		     * when the IP DF bit is used) and when the last segment sent was
+		     * a full t_maxseg segment (TF2_PLPMTU_MAXSEGSNT); a connection
+		     * that never filled a segment cannot conclude that the path is
+		     * black-holing. The t_rxtshift window [t_blackhole_enter,
+		     * t_blackhole_exit) plus the even-offset test means each
+		     * candidate MSS gets exactly two retransmission attempts, and
+		     * candidates are only tried at retransmission counts where the
+		     * MSS can still be lowered (see the t_blackhole_exit computation
+		     * above). Note that this whole block is only reached for
+		     * TCPS_ESTABLISHED and TCPS_FIN_WAIT_1, and only when
+		     * V_tcp_pmtud_blackhole_detect selects this address family.
+		     */
+		    (TF2_PLPMTU_PMTUD|TF2_PLPMTU_MAXSEGSNT)) &&
+		    (tp->t_rxtshift >= tp->t_blackhole_enter &&
+		    tp->t_rxtshift < tp->t_blackhole_exit &&
+		    (tp->t_rxtshift - tp->t_blackhole_enter) % 2 == 0)) {
+			/*
+			 * Enter Path MTU Black-hole Detection mechanism:
+			 * - Disable Path MTU Discovery (IP "DF" bit).
+			 * - Reduce MTU to lower value than what we
+			 *   negotiated with peer.
+			 */
+			/*
+			 * First entry into blackhole detection for this connection.
+			 * TF2_PLPMTU_BLACKHOLE records that the MSS has been lowered speculatively,
+			 * and t_pmtud_saved_maxseg preserves the pre-reduction value so it can be
+			 * restored if the smaller MSS also fails. The flag is deliberately set
+			 * before the MSS is changed so that the restore path below and the exit test
+			 * can recognise the speculative state on later retransmissions.
+			 */
+			if ((tp->t_flags2 & TF2_PLPMTU_BLACKHOLE) == 0) {
+				/* Record that we may have found a black hole. */
+				tp->t_flags2 |= TF2_PLPMTU_BLACKHOLE;
+				/* Keep track of previous MSS. */
+				tp->t_pmtud_saved_maxseg = tp->t_maxseg;
+			}
+
+			/*
+			 * Reduce the MSS to blackhole value or to the default
+			 * in an attempt to retransmit.
+			 */
+/*
+ * MSS reduction ladder. The stack first tries the tunable blackhole MSS
+ * (V_tcp_v6pmtud_blackhole_mss, default 1220) but only if that value is larger than the
+ * IPv6 default MSS V_tcp_v6mssdflt, so the reduction is always meaningful. If the
+ * tunable is not above the default, the connection falls back to the default MSS and
+ * additionally clears TF2_PLPMTU_PMTUD, which disables the IP DF bit in tcp_output() so
+ * that segments can be fragmented by the router instead of being dropped. The two
+ * TCPSTAT counters distinguish these outcomes for tuning.
+ */
+#ifdef INET6
+			if (isipv6 &&
+			    tp->t_maxseg > V_tcp_v6pmtud_blackhole_mss &&
+			    V_tcp_v6pmtud_blackhole_mss > V_tcp_v6mssdflt) {
+				/* Use the sysctl tuneable blackhole MSS. */
+				tp->t_maxseg = V_tcp_v6pmtud_blackhole_mss;
+				TCPSTAT_INC(tcps_pmtud_blackhole_activated);
+			} else if (isipv6) {
+				/* Use the default MSS. */
+				tp->t_maxseg = V_tcp_v6mssdflt;
+				/*
+				 * Disable Path MTU Discovery when we switch to
+				 * minmss.
+				 */
+				tp->t_flags2 &= ~TF2_PLPMTU_PMTUD;
+				TCPSTAT_INC(tcps_pmtud_blackhole_activated_min_mss);
+			}
+#endif
+#if defined(INET6) && defined(INET)
+			else
+#endif
+/*
+ * IPv4 counterpart of the IPv6 ladder above: use V_tcp_pmtud_blackhole_mss (default
+ * 1200) when it exceeds V_tcp_mssdflt, otherwise drop to the default MSS and clear
+ * TF2_PLPMTU_PMTUD to stop setting the DF bit. The #if defined(INET6) && defined(INET)
+ * else above makes this the non-IPv6 branch, so exactly one of the two ladders runs per
+ * retransmission.
+ */
+#ifdef INET
+			if (tp->t_maxseg > V_tcp_pmtud_blackhole_mss &&
+			    V_tcp_pmtud_blackhole_mss > V_tcp_mssdflt) {
+				/* Use the sysctl tuneable blackhole MSS. */
+				tp->t_maxseg = V_tcp_pmtud_blackhole_mss;
+				TCPSTAT_INC(tcps_pmtud_blackhole_activated);
+			} else {
+				/* Use the default MSS. */
+				tp->t_maxseg = V_tcp_mssdflt;
+				/*
+				 * Disable Path MTU Discovery when we switch to
+				 * minmss.
+				 */
+				tp->t_flags2 &= ~TF2_PLPMTU_PMTUD;
+				TCPSTAT_INC(tcps_pmtud_blackhole_activated_min_mss);
+			}
+#endif
+			/*
+			 * After changing t_maxseg the congestion control module must be
+			 * re-initialised, because the slow-start flight size and other
+			 * per-connection state derived from the MSS (see cc_conn_init() in
+			 * sys/netinet/tcp_input.c and tcp_compute_initwnd()) are now stale. Calling
+			 * CC_ALGO(tp)->conn_init() here is optional by design: alternative stacks
+			 * may not implement it.
+			 */
+			/*
+			 * Reset the slow-start flight size
+			 * as it may depend on the new MSS.
+			 */
+			if (CC_ALGO(tp)->conn_init != NULL)
+				CC_ALGO(tp)->conn_init(&tp->t_ccv);
+		/*
+		 * Exit path: if retransmissions keep failing even with the lowered MSS, the
+		 * black hole hypothesis is wrong once t_rxtshift reaches t_blackhole_exit. PMTUD
+		 * is re-enabled, TF2_PLPMTU_BLACKHOLE cleared, the saved MSS restored, and the
+		 * congestion window re-initialised because the flight size depends on the MSS.
+		 * The TF2_PROC_SACK_PROHIBIT flag is recomputed because a restored MSS below the
+		 * default means SACK processing must again be suppressed.
+		 */
+		} else {
+			/*
+			 * If further retransmissions are still unsuccessful
+			 * with a lowered MTU, maybe this isn't a blackhole and
+			 * we restore the previous MSS and blackhole detection
+			 * flags.
+			 */
+			/*
+			 * Retraction path. If retransmissions at the reduced MSS also fail and
+			 * t_rxtshift reaches t_blackhole_exit, the blackhole hypothesis is wrong, so
+			 * Path MTU Discovery is re-enabled (TF2_PLPMTU_PMTUD set,
+			 * TF2_PLPMTU_BLACKHOLE cleared) and t_maxseg is restored from
+			 * t_pmtud_saved_maxseg. The TF2_PROC_SACK_PROHIBIT flag is recomputed from
+			 * the restored MSS because a very small MSS makes the connection vulnerable
+			 * to SACK-based attacks; the same rule appears in tcp_mss_update() and
+			 * tcp_mtudisc(). tcps_pmtud_blackhole_failed records that a detection
+			 * attempt was abandoned.
+			 */
+			if ((tp->t_flags2 & TF2_PLPMTU_BLACKHOLE) &&
+			    (tp->t_rxtshift >= tp->t_blackhole_exit)) {
+				tp->t_flags2 |= TF2_PLPMTU_PMTUD;
+				tp->t_flags2 &= ~TF2_PLPMTU_BLACKHOLE;
+				tp->t_maxseg = tp->t_pmtud_saved_maxseg;
+				if (tp->t_maxseg < V_tcp_mssdflt) {
+					/*
+					 * The MSS is so small we should not
+					 * process incoming SACK's since we are
+					 * subject to attack in such a case.
+					 */
+					tp->t_flags2 |= TF2_PROC_SACK_PROHIBIT;
+				} else {
+					tp->t_flags2 &= ~TF2_PROC_SACK_PROHIBIT;
+				}
+				/*
+				 * Statistics and congestion state after abandoning blackhole detection:
+				 * the failure counter is incremented and the congestion control module
+				 * is re-initialised so that the flight size matches the restored MSS
+				 * rather than the temporarily reduced one.
+				 */
+				TCPSTAT_INC(tcps_pmtud_blackhole_failed);
+				/*
+				 * Reset the slow-start flight size as it
+				 * may depend on the new MSS.
+				 */
+				if (CC_ALGO(tp)->conn_init != NULL)
+					CC_ALGO(tp)->conn_init(&tp->t_ccv);
+			}
+		}
+	}
+
+	/*
+	 * Disable RFC1323 and SACK if we haven't got any response to
+	 * our third SYN to work-around some broken terminal servers
+	 * (most of which have hopefully been retired) that have bad VJ
+	 * header compression code which trashes TCP segments containing
+	 * unknown-to-them TCP options.
+	 */
+	/*
+	 * Compatibility workaround: after three unanswered SYNs, drop the window-scale,
+	 * timestamp and SACK-permitted options so that middleboxes with broken VJ header
+	 * compression, which mangle segments carrying options they do not understand, will
+	 * let the SYN through.
+	 */
+	if (tcp_rexmit_drop_options && (tp->t_state == TCPS_SYN_SENT) &&
+	    (tp->t_rxtshift == 3))
+		tp->t_flags &= ~(TF_REQ_SCALE|TF_REQ_TSTMP|TF_SACK_PERMIT);
+	/*
+	 * If we backed off this far, notify the L3 protocol that we're having
+	 * connection problems.
+	 */
+	/*
+	 * Once the backoff exceeds TCP_RTT_INVALIDATE the path is presumed broken, so the
+	 * cached route/host-cache information is invalidated by asking the L3 protocol to
+	 * re-evaluate it -- in6_losing() for IPv6 connections, in_losing() otherwise.
+	 */
+	if (tp->t_rxtshift > TCP_RTT_INVALIDATE) {
+#ifdef INET6
+		if ((inp->inp_vflag & INP_IPV6) != 0)
+			in6_losing(inp);
+		else
+#endif
+			in_losing(inp);
+	}
+	/*
+	 * Rewind the send state to the last cumulative acknowledgement and set the recovery
+	 * point to the highest sequence sent, then force output with TF_ACKNOW and stop any
+	 * RTT measurement in progress. cc_cong_signal(CC_RTO) tells the congestion algorithm
+	 * about the timeout, but is deliberately skipped for SYN_SENT so that a SYN
+	 * retransmission does not collapse the initial window before the connection exists.
+	 */
+	tp->snd_nxt = tp->snd_una;
+	tp->snd_recover = tp->snd_max;
+	/*
+	 * Force a segment to be sent.
+	 */
+	tp->t_flags |= TF_ACKNOW;
+	/*
+	 * If timing a segment in this window, stop the timer.
+	 */
+	tp->t_rtttime = 0;
+
+	/* Do not overwrite the snd_cwnd on SYN retransmissions. */
+	if (tp->t_state != TCPS_SYN_SENT)
+		cc_cong_signal(tp, NULL, CC_RTO);
+	NET_EPOCH_ENTER(et);
+	rv = tcp_output_locked(tp);
+	NET_EPOCH_EXIT(et);
+	CURVNET_RESTORE();
+
+	return (rv);
+}
+
+/*
+ * Blackbox logging of timer events. Records which timer (which) and what happened (what:
+ * starting, stopping, processing or processed) packed into tlb_flex1. For TT_STARTING
+ * the requested delta is converted from ticks to milliseconds, saturating at UINT32_MAX,
+ * so that the log consumer can interpret the interval without knowing hz. The event is
+ * only produced when tcp_bblogging_on() reports that this connection is being logged.
+ */
+static void
+tcp_bblog_timer(struct tcpcb *tp, tt_which which, tt_what what, uint32_t ticks)
+{
+	struct tcp_log_buffer *lgb;
+	uint64_t ms;
+
+	INP_WLOCK_ASSERT(tptoinpcb(tp));
+	if (tcp_bblogging_on(tp))
+		lgb = tcp_log_event(tp, NULL, NULL, NULL, TCP_LOG_RTO, 0, 0,
+		    NULL, false, NULL, NULL, 0, NULL);
+	else
+		lgb = NULL;
+	if (lgb != NULL) {
+		lgb->tlb_flex1 = (what << 8) | which;
+		if (what == TT_STARTING) {
+			/* Convert ticks to ms and store it in tlb_flex2. */
+			if (hz == 1000)
+				lgb->tlb_flex2 = ticks;
+			else {
+				ms = (((uint64_t)ticks * 1000) + (hz - 1)) / hz;
+				if (ms > UINT32_MAX)
+					lgb->tlb_flex2 = UINT32_MAX;
+				else
+					lgb->tlb_flex2 = (uint32_t)ms;
+			}
+		}
+	}
+}
+
+/*
+ * Select the next timer to run. It scans all TT_N slots, skipping any set to SBT_MAX
+ * (inactive), and returns the index of the earliest absolute expiry, or TT_N if no timer
+ * is armed. The second result, before, is the minimum over active timers of expiry plus
+ * precision; the difference before - after is the tolerance the callout may have, which
+ * is passed to callout_reset_sbt_on() as the precision argument so that callout(9) can
+ * coalesce timers that expire close together. Callers that do not care about precision
+ * pass NULL.
+ */
+static inline tt_which
+tcp_timer_next(struct tcpcb *tp, sbintime_t *precision)
+{
+	tt_which i, rv;
+	sbintime_t after, before;
+
+	for (i = 0, rv = TT_N, after = before = SBT_MAX; i < TT_N; i++) {
+		if (tp->t_timers[i] == SBT_MAX)
+			continue;
+		if (tp->t_timers[i] < after) {
+			after = tp->t_timers[i];
+			rv = i;
+		}
+		before = MIN(before, tp->t_timers[i] + tp->t_precisions[i]);
+	}
+	if (precision != NULL)
+		*precision = before - after;
+
+	return (rv);
+}
+
+/*
+ * Callout entry point for a connection. It runs with the inpcb write lock already held
+ * by callout(9) (the callout was created with CALLOUT_TRYLOCK | CALLOUT_RETURNUNLOCKED).
+ * The selected timer is cleared before the handler runs, so a handler that re-arms the
+ * same timer through tcp_timer_activate() does not see a stale entry. If the handler
+ * returns true the connection is still valid: any remaining timer is rescheduled with an
+ * absolute expiry and the CPU chosen by inp_to_cpuid(), and the inpcb lock is released
+ * here. If it returns false the connection has been dropped or closed and the lock has
+ * already been released by tcp_drop()/tcp_close(), so nothing further is done.
+ */
+static void
+tcp_timer_enter(void *xtp)
+{
+	struct tcpcb *tp = xtp;
+	struct inpcb *inp = tptoinpcb(tp);
+	sbintime_t precision;
+	tt_which which;
+
+	INP_WLOCK_ASSERT(inp);
+
+	which = tcp_timer_next(tp, NULL);
+	MPASS(which < TT_N);
+	tp->t_timers[which] = SBT_MAX;
+	tp->t_precisions[which] = 0;
+
+	tcp_bblog_timer(tp, which, TT_PROCESSING, 0);
+	if (tcp_timersw[which](tp)) {
+		tcp_bblog_timer(tp, which, TT_PROCESSED, 0);
+		if ((which = tcp_timer_next(tp, &precision)) != TT_N) {
+			MPASS(tp->t_state > TCPS_CLOSED);
+			callout_reset_sbt_on(&tp->t_callout,
+			    tp->t_timers[which], precision, tcp_timer_enter,
+			    tp, inp_to_cpuid(inp), C_ABSOLUTE);
+		}
+		INP_WUNLOCK(inp);
+	}
+}
+
+/*
+ * Activate or stop (delta == 0) a TCP timer.
+ */
+/*
+ * Arm or disarm one logical timer. A non-zero delta is expressed in ticks and converted
+ * to an absolute sbintime_t by callout_when() with C_HARDCLOCK, which also fills in the
+ * precision; a zero delta disarms the timer by setting its expiry to SBT_MAX. Afterwards
+ * the earliest remaining timer is recomputed and the single per-connection callout is
+ * reset to it, or stopped entirely when no timer is left. This is the only place the TCP
+ * timer state is translated into callout(9) state, and it is called from the input,
+ * output, SACK and alternate-stack code as well as from the handlers in this file.
+ */
+void
+tcp_timer_activate(struct tcpcb *tp, tt_which which, u_int delta)
+{
+	struct inpcb *inp = tptoinpcb(tp);
+	sbintime_t precision;
+	tt_what what;
+
+#ifdef TCP_OFFLOAD
+	if (tp->t_flags & TF_TOE)
+		return;
+#endif
+
+	INP_WLOCK_ASSERT(inp);
+	MPASS(tp->t_state > TCPS_CLOSED);
+
+	if (delta > 0) {
+		what = TT_STARTING;
+		callout_when(tick_sbt * delta, 0, C_HARDCLOCK,
+		    &tp->t_timers[which], &tp->t_precisions[which]);
+	} else {
+		what = TT_STOPPING;
+		tp->t_timers[which] = SBT_MAX;
+	}
+	tcp_bblog_timer(tp, which, what, delta);
+
+	if ((which = tcp_timer_next(tp, &precision)) != TT_N)
+		callout_reset_sbt_on(&tp->t_callout, tp->t_timers[which],
+		    precision, tcp_timer_enter, tp, inp_to_cpuid(inp),
+		    C_ABSOLUTE);
+	else
+		callout_stop(&tp->t_callout);
+}
+
+/*
+ * Query whether a logical timer is armed. SBT_MAX is the sentinel used for an inactive
+ * timer, so the test is a simple inequality. Widely used to avoid arming a timer that is
+ * already running, for example in tcp_setpersist() in sys/netinet/tcp_output.c which
+ * panics if TT_REXMT is active when persistence is requested.
+ */
+bool
+tcp_timer_active(struct tcpcb *tp, tt_which which)
+{
+
+	INP_WLOCK_ASSERT(tptoinpcb(tp));
+
+	return (tp->t_timers[which] != SBT_MAX);
+}
+
+/*
+ * Stop all timers associated with tcpcb.
+ * Called when tcpcb moves to TCPS_CLOSED.
+ */
+/*
+ * Disarm every timer and stop the callout. Called when the tcpcb moves to TCPS_CLOSED,
+ * notably from tcp_close() in sys/netinet/tcp_subr.c and from rack_init() in
+ * sys/netinet/tcp_stacks/rack.c. The return value of callout_stop() is deliberately
+ * ignored: it can legitimately be zero when we are being called from the callout itself,
+ * and callout(9) can also report a spurious failure when softclock_call_cc() has
+ * finished the callout but cc_exec_curr still points at it. Clearing tp->t_timers[]
+ * afterwards is what prevents tcp_timer_enter() from rescheduling itself if it is the
+ * caller.
+ */
+void
+tcp_timer_stop(struct tcpcb *tp)
+{
+
+	INP_WLOCK_ASSERT(tptoinpcb(tp));
+
+	/*
+	 * We don't check return value from callout_stop().  There are two
+	 * reasons why it can return 0.  First, a legitimate one: we could have
+	 * been called from the callout itself.  Second, callout(9) has a bug.
+	 * It can race internally in softclock_call_cc(), when callout has
+	 * already completed, but cc_exec_curr still points at the callout.
+	 */
+	(void )callout_stop(&tp->t_callout);
+	/*
+	 * In case of being called from callout itself, we must make sure that
+	 * we don't reschedule.
+	 */
+	for (tt_which i = 0; i < TT_N; i++)
+		tp->t_timers[i] = SBT_MAX;
+}

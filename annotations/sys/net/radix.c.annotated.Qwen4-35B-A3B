@@ -1,0 +1,1823 @@
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Copyright (c) 1988, 1989, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+/*
+ * Radix tree (compressed prefix trie) implementation shared by every prefix-indexed
+ * table in the kernel: the IPv4/IPv6 routing tables built by sys/net/route.c, pf tables
+ * in sys/netpfil/pf/pf_table.c, the ipfw table algorithms in
+ * sys/netpfil/ipfw/ip_fw_table_algo.c, WireGuard peer lookups in sys/dev/wg/if_wg.c, NFS
+ * export address lists in sys/kern/vfs_export.c and the lockless FIB lookup modules in
+ * sys/netinet/in_fib_algo.c and sys/netinet6/in6_fib_algo.c. The file implements lookup,
+ * insertion, deletion and tree walks over struct radix_node but contains no locking of
+ * its own, so every caller must serialise access; radix4_lookup() in
+ * sys/netinet/in_fib_algo.c, for example, holds the RIB rmlock around rn_match(). The
+ * non-_KERNEL branch below shows the same code can be compiled for userland with stdio
+ * shims standing in for log() and panic().
+ */
+/*
+ * Routines to build and maintain radix trees for routing lookups.
+ */
+/*
+ * Fundamental definitions pulled in first; supplies the machine-independent types
+ * (caddr_t, u_char) and the min()/max() helpers used by the byte-wise comparisons below.
+ */
+#include <sys/param.h>
+/*
+ * Kernel build selection. The tree algorithms themselves are environment independent;
+ * only the surrounding shims (logging, allocation, panic) differ between the two
+ * branches.
+ */
+#ifdef	_KERNEL
+/*
+ * Lock class and lock primitives. This file takes no locks itself; the header is present
+ * because radix trees are always used under a caller-held lock, such as
+ * RIB_RLOCK()/RIB_WLOCK() around rn_match() in sys/netinet/in_fib_algo.c.
+ */
+#include <sys/lock.h>
+/*
+ * Mutex definitions, included for the same reason as sys/lock.h: the tree is lock-free
+ * and its users supply the serialisation.
+ */
+#include <sys/mutex.h>
+/*
+ * Read-mostly lock support, again only relevant to callers; the routing tables that
+ * embed a struct radix_head are protected by rmlocks held by the routing code.
+ */
+#include <sys/rmlock.h>
+/*
+ * Kernel system header supplying bcopy(), bzero(), bcmp() and log(), all used heavily
+ * below for byte-wise key comparison and for the diagnostic messages in the error paths.
+ */
+#include <sys/systm.h>
+/*
+ * malloc()/free() and the M_* allocation flags; the R_Zalloc() and R_Free() macros from
+ * sys/net/radix.h expand to a zeroed malloc() and a free() for node and mask storage.
+ */
+#include <sys/malloc.h>
+/*
+ * Syslog severities LOG_ERR and LOG_DEBUG used by the log() calls in rn_addmask(),
+ * rn_addroute(), rn_new_radix_mask() and rn_delete().
+ */
+#include <sys/syslog.h>
+/*
+ * The public radix interface: struct radix_node, struct radix_mask, struct radix_head,
+ * struct radix_mask_head, struct radix_node_head, the RNF_ACTIVE/RNF_NORMAL/RNF_ROOT
+ * flags, the R_Zalloc()/R_Free() macros and the callback typedefs installed by
+ * rn_inithead().
+ */
+#include <net/radix.h>
+/*
+ * Userland build of the same tree code; the standard C library replaces the kernel
+ * services.
+ */
+#else /* !_KERNEL */
+/* Standard stdio, needed for the fprintf() used by the log() shim below. */
+#include <stdio.h>
+/*
+ * Standard strings header providing bcmp(), bcopy() and bzero() declarations for the
+ * non-kernel build.
+ */
+#include <strings.h>
+/* Standard library header providing exit(), used by the panic() shim below. */
+#include <stdlib.h>
+/*
+ * Userland stand-in for the kernel log(): the priority argument is discarded and the
+ * formatted message goes to stderr.
+ */
+#define log(x, arg...)	fprintf(stderr, ## arg)
+/*
+ * Userland stand-in for panic(): print the message and exit, since there is no kernel
+ * state to halt.
+ */
+#define panic(x)	fprintf(stderr, "PANIC: %s", x), exit(1)
+/*
+ * Local min() for the userland build; in the kernel min() comes from sys/libkern.h via
+ * sys/systm.h and is used by rn_satisfies_leaf() and rn_match().
+ */
+#define min(a, b) ((a) < (b) ? (a) : (b) )
+/*
+ * Same public radix interface as in the kernel build: struct radix_node, struct
+ * radix_mask, the RNF_* flags and the callback typedefs.
+ */
+#include <net/radix.h>
+#endif /* !_KERNEL */
+
+/*
+ * Forward declarations for the static helpers. They are declared here rather than
+ * defined in order because rn_search(), rn_newpair() and rn_insert() are mutually
+ * dependent, and rn_addmask() is used by the exported entry points before its
+ * definition.
+ */
+static struct radix_node
+	 *rn_insert(void *, struct radix_head *, int *,
+	     struct radix_node [2]),
+	 *rn_newpair(void *, int, struct radix_node[2]),
+	 *rn_search(const void *, struct radix_node *),
+	 *rn_search_m(const void *, struct radix_node *, void *);
+static struct radix_node *rn_addmask(const void *, struct radix_mask_head *, int,int);
+
+static void rn_detachhead_internal(struct radix_head *);
+
+/*
+ * Maximum key length in bytes handled by the mask machinery. Thirty-two bytes covers a
+ * 128-bit IPv6 address with room to spare; it sizes the static rn_zeros/rn_ones keys and
+ * the on-stack addmask_key buffer in rn_addmask().
+ */
+#define	RADIX_MAX_KEY_LEN	32
+
+/*
+ * All-zero key for the left sentinel leaf of the root node pair created by
+ * rn_inithead_internal(). It is a static, effectively read-only key; no real route may
+ * use it because RNF_ROOT leaves are skipped by the walkers and refused by rn_delete().
+ */
+static char rn_zeros[RADIX_MAX_KEY_LEN];
+/*
+ * All-ones key for the right sentinel leaf. It also doubles as the implicit mask in
+ * rn_satisfies_leaf() when a leaf carries no mask, so that a host route is compared over
+ * all of its bits.
+ */
+static char rn_ones[RADIX_MAX_KEY_LEN] = {
+	-1, -1, -1, -1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1, -1, -1, -1,
+};
+
+/*
+ * Prototypes for the remaining static helpers: the mask ordering tie-breaker, the mklist
+ * annotation allocator and the masked key comparison used by rn_match().
+ */
+static int	rn_lexobetter(const void *m_arg, const void *n_arg);
+static struct radix_mask *
+		rn_new_radix_mask(struct radix_node *tt,
+		    struct radix_mask *next);
+static int	rn_satisfies_leaf(const char *trial, struct radix_node *leaf,
+		    int skip);
+
+/*
+ * Design notes for the tree. An internal node tests bit rn_bit; all of its descendants
+ * agree on the bits above it, and at least one descendant has a zero and one a one at
+ * rn_bit. Leaves carry rn_bit < 0. A route is a (key, mask) pair whose index is the
+ * position of the first zero bit of the mask; a mask is normal when every bit past that
+ * index is zero. Because a normal mask with a small index applies to a whole subtree,
+ * masks are lifted as high up the tree as possible and hung off the ancestors'
+ * rn_mklist, so a lookup only has to test a handful of annotations instead of every
+ * route.
+ */
+/*
+ * The data structure for the keys is a radix tree with one way
+ * branching removed.  The index rn_bit at an internal node n represents a bit
+ * position to be tested.  The tree is arranged so that all descendants
+ * of a node n have keys whose bits all agree up to position rn_bit - 1.
+ * (We say the index of n is rn_bit.)
+ *
+ * There is at least one descendant which has a one bit at position rn_bit,
+ * and at least one with a zero there.
+ *
+ * A route is determined by a pair of key and mask.  We require that the
+ * bit-wise logical and of the key and mask to be the key.
+ * We define the index of a route to associated with the mask to be
+ * the first bit number in the mask where 0 occurs (with bit number 0
+ * representing the highest order bit).
+ *
+ * We say a mask is normal if every bit is 0, past the index of the mask.
+ * If a node n has a descendant (k, m) with index(m) == index(n) == rn_bit,
+ * and m is a normal mask, then the route applies to every descendant of n.
+ * If the index(m) < rn_bit, this implies the trailing last few bits of k
+ * before bit b are all 0, (and hence consequently true of every descendant
+ * of n), so the route applies to all descendants of the node as well.
+ *
+ * Similar logic shows that a non-normal mask m such that
+ * index(m) <= index(n) could potentially apply to many children of n.
+ * Thus, for each non-host route, we attach its mask to a list at an internal
+ * node as high in the tree as we can go.
+ *
+ * The present version of the code makes use of normal routes in short-
+ * circuiting an explict mask and compare operation when testing whether
+ * a key satisfies a normal route, and also in remembering the unique leaf
+ * that governs a subtree.
+ */
+
+/*
+ * Keys are sockaddr-like structures whose first byte is the total length. LEN() reads
+ * that byte; the cast to int matches the dominant use in the arithmetic below and the
+ * argument is evaluated only once, so side effects are safe.
+ */
+/*
+ * Most of the functions in this code assume that the key/mask arguments
+ * are sockaddr-like structures, where the first byte is an u_char
+ * indicating the size of the entire structure.
+ *
+ * To make the assumption more explicit, we use the LEN() macro to access
+ * this field. It is safe to pass an expression with side effects
+ * to LEN() as the argument is evaluated only once.
+ * We cast the result to int as this is the dominant usage.
+ */
+/*
+ * Read the sockaddr length byte. Every comparison loop in this file uses LEN() to bound
+ * its walk over the key bytes, which is why keys must always be sockaddr-shaped with
+ * sa_len first.
+ */
+#define LEN(x) ( (int) (*(const u_char *)(x)) )
+
+/*
+ * Known wart: keys and masks are passed as void * by some callers and caddr_t by others,
+ * and caddr_t is char * rather than the natural u_char, which forces the many casts and
+ * intermediate variables visible throughout the file.
+ */
+/*
+ * XXX THIS NEEDS TO BE FIXED
+ * In the code, pointers to keys and masks are passed as either
+ * 'void *' (because callers use to pass pointers of various kinds), or
+ * 'caddr_t' (which is fine for pointer arithmetics, but not very
+ * clean when you dereference it to access data). Furthermore, caddr_t
+ * is really 'char *', while the natural type to operate on keys and
+ * masks would be 'u_char'. This mismatch require a lot of casts and
+ * intermediate variables to adapt types that clutter the code.
+ */
+
+/*
+ * Search a node in the tree matching the key.
+ */
+/*
+ * Descend the tree following the bits of the key until a leaf is reached (rn_bit < 0)
+ * and return it. rn_bmask is the single-bit mask 0x80 >> (rn_bit & 7) and rn_offset is
+ * rn_bit >> 3, so the test selects rn_right when the bit is set and rn_left otherwise.
+ * The root sentinel guarantees termination even in an empty tree, but the returned leaf
+ * may be a dupedkey or a root sentinel, so callers must verify the key themselves.
+ */
+static struct radix_node *
+rn_search(const void *v_arg, struct radix_node *head)
+{
+	struct radix_node *x;
+	c_caddr_t v;
+
+	for (x = head, v = v_arg; x->rn_bit >= 0;) {
+		if (x->rn_bmask & v[x->rn_offset])
+			x = x->rn_right;
+		else
+			x = x->rn_left;
+	}
+	return (x);
+}
+
+/*
+ * Same as above, but with an additional mask.
+ * XXX note this function is used only once.
+ */
+/*
+ * Same descent as rn_search(), but only along the path where the supplied mask has the
+ * bit set; as soon as the mask stops testing bits the descent ends and the current node
+ * is returned. rn_match() uses it to find the leaf whose rn_mask equals a non-normal
+ * mask listed on an ancestor's mklist.
+ */
+static struct radix_node *
+rn_search_m(const void *v_arg, struct radix_node *head, void *m_arg)
+{
+	struct radix_node *x;
+	c_caddr_t v = v_arg, m = m_arg;
+
+	for (x = head; x->rn_bit >= 0;) {
+		if ((x->rn_bmask & m[x->rn_offset]) &&
+		    (x->rn_bmask & v[x->rn_offset]))
+			x = x->rn_right;
+		else
+			x = x->rn_left;
+	}
+	return (x);
+}
+
+/*
+ * Return non-zero when mask m is a proper refinement of mask n: every bit set in n is
+ * also set in m, and the two are not identical (or m is longer with non-zero trailing
+ * bytes). The overlapping bytes are checked first, then the tail of the longer mask, and
+ * the result is simply whether the masks differ once containment holds. Callers use it
+ * to order routes by specificity: ifa_ifwithnet() in sys/net/if.c picks the most
+ * specific matching netmask, and rn_addroute() uses it to sort dupedkey chains and
+ * mklists.
+ */
+int
+rn_refines(const void *m_arg, const void *n_arg)
+{
+	c_caddr_t m = m_arg, n = n_arg;
+	c_caddr_t lim, lim2 = lim = n + LEN(n);
+	int longer = LEN(n++) - LEN(m++);
+	int masks_are_equal = 1;
+
+	if (longer > 0)
+		lim -= longer;
+	while (n < lim) {
+		if (*n & ~(*m))
+			return (0);
+		if (*n++ != *m++)
+			masks_are_equal = 0;
+	}
+	while (n < lim2)
+		if (*n++)
+			return (0);
+	if (masks_are_equal && (longer < 0))
+		for (lim2 = m - longer; m < lim2; )
+			if (*m++)
+				return (1);
+	return (!masks_are_equal);
+}
+
+/*
+ * Search for exact match in given @head.
+ * Assume host bits are cleared in @v_arg if @m_arg is not NULL
+ * Note that prefixes with /32 or /128 masks are treated differently
+ * from host routes.
+ */
+/*
+ * Exact prefix lookup in a tree. With a mask it returns the leaf for exactly that (key,
+ * mask) pair; with a NULL mask it returns the host route whose key is byte-for-byte
+ * identical. Note that a /32 or /128 prefix route is deliberately not returned by the
+ * host-route path. Called by pfr_lookup_addr() in sys/netpfil/pf/pf_table.c and
+ * installed as the rnh_lookup callback by rn_inithead().
+ */
+struct radix_node *
+rn_lookup(const void *v_arg, const void *m_arg, struct radix_head *head)
+{
+	struct radix_node *x;
+	caddr_t netmask;
+
+	/*
+	 * Exact prefix/mask case. The caller's mask is canonicalised through the private
+	 * mask tree with search=1, so no new mask is created and NULL means the mask is not
+	 * present; the canonical node then supplies the unique mask pointer used to identify
+	 * the right leaf.
+	 */
+	if (m_arg != NULL) {
+		/*
+		 * Most common case: search exact prefix/mask
+		 */
+		x = rn_addmask(m_arg, head->rnh_masks, 1,
+		    head->rnh_treetop->rn_offset);
+		if (x == NULL)
+			return (NULL);
+		netmask = x->rn_key;
+
+		x = rn_match(v_arg, head);
+
+		/*
+		 * Several (key, mask) pairs can share one radix key, so walk the dupedkey chain
+		 * until rn_mask matches the canonical mask pointer or the chain ends.
+		 */
+		while (x != NULL && x->rn_mask != netmask)
+			x = x->rn_dupedkey;
+
+		return (x);
+	}
+
+	/*
+	 * Search for host address.
+	 */
+	/*
+	 * Host route case with no mask: find the longest-prefix match, then require that the
+	 * key is byte-for-byte identical and that the leaf carries no mask at all, so that a
+	 * prefix route is never mistaken for a host route.
+	 */
+	if ((x = rn_match(v_arg, head)) == NULL)
+		return (NULL);
+
+	/* Check if found key is the same */
+	if (LEN(x->rn_key) != LEN(v_arg) || bcmp(x->rn_key, v_arg, LEN(v_arg)))
+		return (NULL);
+
+	/* Check if this is not host route */
+	if (x->rn_mask != NULL)
+		return (NULL);
+
+	return (x);
+}
+
+/*
+ * Test whether the trial key satisfies the leaf's (key, mask) pair, skipping the first
+ * skip bytes that the caller has already verified to be equal. A NULL mask is replaced
+ * by the all-ones rn_ones so a host route is compared over its full length. The
+ * comparison length is the shorter of the two keys, further limited by the mask length,
+ * and the test is the usual masked XOR: any bit that differs where the mask is set means
+ * no match.
+ */
+static int
+rn_satisfies_leaf(const char *trial, struct radix_node *leaf, int skip)
+{
+	const char *cp = trial, *cp2 = leaf->rn_key, *cp3 = leaf->rn_mask;
+	const char *cplim;
+	int length = min(LEN(cp), LEN(cp2));
+
+	if (cp3 == NULL)
+		cp3 = rn_ones;
+	else
+		length = min(length, LEN(cp3));
+	cplim = cp + length; cp3 += skip; cp2 += skip;
+	for (cp += skip; cp < cplim; cp++, cp2++, cp3++)
+		if ((*cp ^ *cp2) & *cp3)
+			return (0);
+	return (1);
+}
+
+/*
+ * Search for longest-prefix match in given @head
+ */
+/*
+ * Longest-prefix match, the hot path of the whole file. It descends the tree, compares
+ * the leaf key, and on mismatch falls back to scanning the dupedkey chain and then the
+ * rn_mklist annotations of every ancestor. Reached through rnh_matchaddr and called
+ * directly by radix4_lookup()/radix6_lookup() in sys/netinet/in_fib_algo.c and
+ * sys/netinet6/in6_fib_algo.c, by rn_lookup() above and by the pf table lookups in
+ * sys/netpfil/pf/pf_table.c. The caller must hold whatever lock protects the tree.
+ */
+struct radix_node *
+rn_match(const void *v_arg, struct radix_head *head)
+{
+	c_caddr_t v = v_arg;
+	struct radix_node *t = head->rnh_treetop, *x;
+	c_caddr_t cp = v, cp2;
+	c_caddr_t cplim;
+	struct radix_node *saved_t, *top = t;
+	int off = t->rn_offset, vlen = LEN(cp), matched_off;
+	int test, b, rn_bit;
+
+	/*
+	 * Open code rn_search(v, top) to avoid overhead of extra
+	 * subroutine call.
+	 */
+	for (; t->rn_bit >= 0; ) {
+		if (t->rn_bmask & cp[t->rn_offset])
+			t = t->rn_right;
+		else
+			t = t->rn_left;
+	}
+	/*
+	 * See if we match exactly as a host destination
+	 * or at least learn how many bits match, for normal mask finesse.
+	 *
+	 * It doesn't hurt us to limit how many bytes to check
+	 * to the length of the mask, since if it matches we had a genuine
+	 * match and the leaf we have is the most specific one anyway;
+	 * if it didn't match with a shorter length it would fail
+	 * with a long one.  This wins big for class B&C netmasks which
+	 * are probably the most common case...
+	 */
+	/*
+	 * If the leaf we landed on carries a mask, clamp the comparison length to the mask
+	 * length. A genuine match is still the most specific one, and this avoids comparing
+	 * bytes the mask ignores, which wins for the common class B and C netmasks.
+	 */
+	if (t->rn_mask)
+		vlen = *(u_char *)t->rn_mask;
+	cp += off; cp2 = t->rn_key + off; cplim = v + vlen;
+	for (; cp < cplim; cp++, cp2++)
+		if (*cp != *cp2)
+			goto on1;
+	/*
+	 * This extra grot is in case we are explicitly asked
+	 * to look up the default.  Ugh!
+	 *
+	 * Never return the root node itself, it seems to cause a
+	 * lot of confusion.
+	 */
+	if (t->rn_flags & RNF_ROOT)
+		t = t->rn_dupedkey;
+	return (t);
+/*
+ * First differing byte. test holds the XOR of the two bytes and the loop counts the
+ * remaining bits to derive b, the bit position of the first mismatch; rn_bit = -1 - b is
+ * the tree index of that mismatch. From here on only routes whose mask index is at or
+ * below b can still match, because a mask that tested bit b would have distinguished the
+ * two keys.
+ */
+on1:
+	test = (*cp ^ *cp2) & 0xff; /* find first bit that differs */
+	for (b = 7; (test >>= 1) > 0;)
+		b--;
+	matched_off = cp - v;
+	b += matched_off << 3;
+	rn_bit = -1 - b;
+	/*
+	 * If there is a host route in a duped-key chain, it will be first.
+	 */
+	/*
+	 * A leaf with no mask is a host route and is kept first in the dupedkey chain. It
+	 * was already ruled out by the byte comparison above, so skip it and scan the rest
+	 * of the chain.
+	 */
+	if ((saved_t = t)->rn_mask == 0)
+		t = t->rn_dupedkey;
+	for (; t; t = t->rn_dupedkey)
+		/*
+		 * Even if we don't match exactly as a host,
+		 * we may match if the leaf we wound up at is
+		 * a route to a net.
+		 */
+		if (t->rn_flags & RNF_NORMAL) {
+			if (rn_bit <= t->rn_bit)
+				return (t);
+		} else if (rn_satisfies_leaf(v, t, matched_off))
+				return (t);
+	t = saved_t;
+	/* start searching up the tree */
+	/*
+	 * Walk up towards the root examining the rn_mklist of each ancestor. These lists
+	 * hold the masks of routes that rn_addroute() lifted as high as possible, so a route
+	 * that covers the searched key but is not on the descent path is found here. The
+	 * loop terminates when the top sentinel is reached again.
+	 */
+	do {
+		struct radix_mask *m;
+		t = t->rn_parent;
+		m = t->rn_mklist;
+		/*
+		 * If non-contiguous masks ever become important
+		 * we can restore the masking and open coding of
+		 * the search and satisfaction test and put the
+		 * calculation of "off" back before the "do".
+		 */
+		/*
+		 * Normal (contiguous) masks need only an index comparison against rn_bit.
+		 * Non-normal masks require rn_search_m() to locate the leaf carrying that exact
+		 * mask, followed by an explicit rn_satisfies_leaf() test.
+		 */
+		while (m) {
+			if (m->rm_flags & RNF_NORMAL) {
+				if (rn_bit <= m->rm_bit)
+					return (m->rm_leaf);
+			} else {
+				off = min(t->rn_offset, matched_off);
+				x = rn_search_m(v, t, m->rm_mask);
+				while (x && x->rn_mask != m->rm_mask)
+					x = x->rn_dupedkey;
+				if (x && rn_satisfies_leaf(v, x, off))
+					return (x);
+			}
+			m = m->rm_mklist;
+		}
+	} while (t != top);
+	return (0);
+}
+
+/*
+ * Returns the next (wider) prefix for the key defined by @rn
+ *  if exists.
+ */
+/*
+ * Return the next wider prefix stored under the same radix key, or NULL when the
+ * dupedkey chain is exhausted. RNF_ROOT sentinels are skipped. get_inet_parent_prefix()
+ * and get_inet6_parent_prefix() in sys/net/route/route_helpers.c use it to enumerate the
+ * several prefixes that can share one trie key.
+ */
+struct radix_node *
+rn_nextprefix(struct radix_node *rn)
+{
+	for (rn = rn->rn_dupedkey; rn != NULL; rn = rn->rn_dupedkey) {
+		if (!(rn->rn_flags & RNF_ROOT))
+			return (rn);
+	}
+	return (NULL);
+}
+
+/*
+ * Debug-only bookkeeping compiled in when RN_DEBUG is defined: a node counter, a list of
+ * all allocated node pairs (rn_clist) and a switch controlling the verbose logging in
+ * rn_insert().
+ */
+#ifdef RN_DEBUG
+int	rn_nodenum;
+struct	radix_node *rn_clist;
+int	rn_saveinfo;
+int	rn_debug =  1;
+#endif
+
+/*
+ * Whenever we add a new leaf to the tree, we also add a parent node,
+ * so we allocate them as an array of two elements: the first one must be
+ * the leaf (see RNTORT() in route.c), the second one is the parent.
+ * This routine initializes the relevant fields of the nodes, so that
+ * the leaf is the left child of the parent node, and both nodes have
+ * (almost) all all fields filled as appropriate.
+ * (XXX some fields are left unset, see the '#if 0' section).
+ * The function returns a pointer to the parent node.
+ */
+
+/*
+ * Initialise a parent/leaf pair in caller-supplied storage and return the parent.
+ * nodes[0] becomes the leaf (rn_bit = -1, key = v) and nodes[1] the internal node
+ * testing bit b, with rn_bmask = 0x80 >> (b & 7) and rn_offset = b >> 3. Both are marked
+ * RNF_ACTIVE and linked to each other; the fields left unset in the disabled block are
+ * filled in by the callers. For the routing table the storage is the rn[2] array
+ * embedded in struct rtentry, which is how RNTORT() recovers the route from a leaf
+ * pointer.
+ */
+static struct radix_node *
+rn_newpair(void *v, int b, struct radix_node nodes[2])
+{
+	struct radix_node *tt = nodes, *t = tt + 1;
+	t->rn_bit = b;
+	t->rn_bmask = 0x80 >> (b & 7);
+	t->rn_left = tt;
+	t->rn_offset = b >> 3;
+
+#if 0  /* XXX perhaps we should fill these fields as well. */
+	t->rn_parent = t->rn_right = NULL;
+
+	tt->rn_mask = NULL;
+	tt->rn_dupedkey = NULL;
+	tt->rn_bmask = 0;
+#endif
+	tt->rn_bit = -1;
+	tt->rn_key = (caddr_t)v;
+	tt->rn_parent = t;
+	tt->rn_flags = t->rn_flags = RNF_ACTIVE;
+	tt->rn_mklist = t->rn_mklist = 0;
+#ifdef RN_DEBUG
+	tt->rn_info = rn_nodenum++; t->rn_info = rn_nodenum++;
+	tt->rn_twin = t;
+	tt->rn_ybro = rn_clist;
+	rn_clist = tt;
+#endif
+	return (t);
+}
+
+/*
+ * Insert key v into the tree, splitting an existing leaf when necessary. Returns the new
+ * leaf node, or the existing leaf with *dupentry set to 1 when the key is already
+ * present, in which case the caller must handle the duplicate. The caller supplies two
+ * struct radix_node slots for the new parent/leaf pair.
+ */
+static struct radix_node *
+rn_insert(void *v_arg, struct radix_head *head, int *dupentry,
+    struct radix_node nodes[2])
+{
+	caddr_t v = v_arg;
+	struct radix_node *top = head->rnh_treetop;
+	int head_off = top->rn_offset, vlen = LEN(v);
+	struct radix_node *t = rn_search(v_arg, top);
+	caddr_t cp = v + head_off;
+	unsigned b;
+	struct radix_node *p, *tt, *x;
+    	/*
+	 * Find first bit at which v and t->rn_key differ
+	 */
+	caddr_t cp2 = t->rn_key + head_off;
+	int cmp_res;
+	caddr_t cplim = v + vlen;
+
+	/*
+	 * Compare the new key against the key of the leaf rn_search() landed on, starting
+	 * past the head offset. Identical keys mean the caller asked for a duplicate:
+	 * *dupentry is set and the existing leaf is returned so rn_addroute() can splice it
+	 * into the dupedkey chain instead.
+	 */
+	while (cp < cplim)
+		if (*cp2++ != *cp++)
+			goto on1;
+	*dupentry = 1;
+	return (t);
+on1:
+	*dupentry = 0;
+	cmp_res = (cp[-1] ^ cp2[-1]) & 0xff;
+	/*
+	 * cp[-1] is the last byte pair compared; XOR gives the differing byte and the shift
+	 * loop counts the remaining bits to produce b, the bit position at which the new key
+	 * must split from the existing one.
+	 */
+	for (b = (cp - v) << 3; cmp_res; b--)
+		cmp_res >>= 1;
+
+	x = top;
+	cp = v;
+	/*
+	 * Descend from the top to the split point. The comparison casts x->rn_bit to
+	 * unsigned so that a leaf, whose rn_bit is negative, compares as a very large value
+	 * and always terminates the loop. On exit p is the parent that will own the new pair
+	 * and x is the subtree being re-parented.
+	 */
+	do {
+		p = x;
+		if (cp[x->rn_offset] & x->rn_bmask)
+			x = x->rn_right;
+		else
+			x = x->rn_left;
+	} while (b > (unsigned) x->rn_bit);
+				/* x->rn_bit < b && x->rn_bit >= 0 */
+#ifdef RN_DEBUG
+	if (rn_debug)
+		log(LOG_DEBUG, "rn_insert: Going In:\n"), traverse(p);
+#endif
+	/*
+	 * Create the new pair from the caller's storage and splice it in: the new parent
+	 * takes p's old child slot, the old subtree x becomes the child on the side of the
+	 * new split bit that does not contain the new key, and the freshly created leaf tt
+	 * becomes the other child. The leaf is returned to the caller.
+	 */
+	t = rn_newpair(v_arg, b, nodes); 
+	tt = t->rn_left;
+	if ((cp[p->rn_offset] & p->rn_bmask) == 0)
+		p->rn_left = t;
+	else
+		p->rn_right = t;
+	x->rn_parent = t;
+	t->rn_parent = p; /* frees x, p as temp vars below */
+	if ((cp[t->rn_offset] & t->rn_bmask) == 0) {
+		t->rn_right = x;
+	} else {
+		t->rn_right = tt;
+		t->rn_left = x;
+	}
+#ifdef RN_DEBUG
+	if (rn_debug)
+		log(LOG_DEBUG, "rn_insert: Coming Out:\n"), traverse(p);
+#endif
+	return (tt);
+}
+
+/*
+ * Canonicalise a netmask into the private mask tree and return the node holding it.
+ * search=1 means look up only and return NULL when the mask is absent; search=0 creates
+ * the mask if needed. skip is the number of leading sockaddr bytes to ignore. The
+ * returned node encodes the mask index in rn_bit as -1 - index and carries RNF_NORMAL
+ * when the mask is contiguous, which lets rn_match() compare indices instead of masking
+ * bytes.
+ */
+static struct radix_node *
+rn_addmask(const void *n_arg, struct radix_mask_head *maskhead, int search, int skip)
+{
+	const unsigned char *netmask = n_arg;
+	const unsigned char *c, *clim;
+	unsigned char *cp;
+	struct radix_node *x;
+	int b = 0, mlen, j;
+	int maskduplicated, isnormal;
+	struct radix_node *saved_x;
+	unsigned char addmask_key[RADIX_MAX_KEY_LEN];
+
+	/*
+	 * Clamp the mask length to RADIX_MAX_KEY_LEN so the on-stack key buffer cannot
+	 * overflow; the length byte is overwritten with the trimmed length later, before the
+	 * key is inserted.
+	 */
+	if ((mlen = LEN(netmask)) > RADIX_MAX_KEY_LEN)
+		mlen = RADIX_MAX_KEY_LEN;
+	/*
+	 * skip is the number of leading sockaddr bytes that are not part of the address. It
+	 * is zero for the mask tree, whose root is initialised with offset 0, and is forced
+	 * to 1 so the length byte itself is never masked. For the routing tree callers pass
+	 * the offset of the address field, so the sa_len/sa_family prefix is excluded from
+	 * the mask.
+	 */
+	if (skip == 0)
+		skip = 1;
+	if (mlen <= skip)
+		return (maskhead->mask_nodes);
+
+	bzero(addmask_key, RADIX_MAX_KEY_LEN);
+	if (skip > 1)
+		bcopy(rn_ones + 1, addmask_key + 1, skip - 1);
+	bcopy(netmask + skip, addmask_key + skip, mlen - skip);
+	/*
+	 * Trim trailing zeroes.
+	 */
+	/*
+	 * Trim trailing zero bytes. They carry no information about the prefix and would
+	 * otherwise make two equivalent masks compare unequal, defeating the whole point of
+	 * canonicalisation.
+	 */
+	for (cp = addmask_key + mlen; (cp > addmask_key) && cp[-1] == 0;)
+		cp--;
+	mlen = cp - addmask_key;
+	if (mlen <= skip)
+		return (maskhead->mask_nodes);
+	*addmask_key = mlen;
+	x = rn_search(addmask_key, maskhead->head.rnh_treetop);
+	if (bcmp(addmask_key, x->rn_key, mlen) != 0)
+		x = NULL;
+	if (x || search)
+		return (x);
+	/*
+	 * Allocate the node pair and the key buffer in one block; R_Zalloc() is a zeroed
+	 * malloc(). The key is stored immediately after the two struct radix_node slots,
+	 * which is why rn_freeentry() passes rn + 2 to rn_delete().
+	 */
+	R_Zalloc(x, struct radix_node *, RADIX_MAX_KEY_LEN + 2 * sizeof (*x));
+	if ((saved_x = x) == NULL)
+		return (0);
+	netmask = cp = (unsigned char *)(x + 2);
+	bcopy(addmask_key, cp, mlen);
+	x = rn_insert(cp, &maskhead->head, &maskduplicated, x);
+	if (maskduplicated) {
+		log(LOG_ERR, "rn_addmask: mask impossibly already in tree");
+		R_Free(saved_x);
+		return (x);
+	}
+	/*
+	 * Calculate index of mask, and check for normalcy.
+	 * First find the first byte with a 0 bit, then if there are
+	 * more bits left (remember we already trimmed the trailing 0's),
+	 * the bits should be contiguous, otherwise we have got
+	 * a non-contiguous mask.
+	 */
+/*
+ * CONTIG() tests whether a byte consists of a single set bit followed by zeros, i.e.
+ * whether the mask boundary falls inside this byte.
+ */
+#define	CONTIG(_c)	(((~(_c) + 1) & (_c)) == (unsigned char)(~(_c) + 1))
+	clim = netmask + mlen;
+	isnormal = 1;
+	/*
+	 * Count the leading 0xff bytes and then the leading one bits of the first partial
+	 * byte to obtain b, the index of the mask. If the partial byte is not contiguous, or
+	 * is not the last byte of the mask, the mask is non-contiguous and RNF_NORMAL is not
+	 * set, which forces rn_match() to do an explicit mask comparison for it.
+	 */
+	for (c = netmask + skip; (c < clim) && *(const u_char *)c == 0xff;)
+		c++;
+	if (c != clim) {
+		for (j = 0x80; (j & *c) != 0; j >>= 1)
+			b++;
+		if (!CONTIG(*c) || c != (clim - 1))
+			isnormal = 0;
+	}
+	b += (c - netmask) << 3;
+	/*
+	 * Store the mask index using the usual leaf encoding, rn_bit = -1 - index, so that a
+	 * larger index (a more specific mask) compares as a smaller rn_bit.
+	 */
+	x->rn_bit = -1 - b;
+	if (isnormal)
+		x->rn_flags |= RNF_NORMAL;
+	return (x);
+}
+
+/*
+ * Tie-breaker used when two masks have the same index: return 1 if m is longer than n,
+ * or if the two are the same length and m is lexicographically greater. The ordering is
+ * arbitrary for non-contiguous masks; it only has to be a strict order so that dupedkey
+ * chains and mklists stay consistently sorted between insertion in rn_addroute() and
+ * deletion in rn_delete().
+ */
+static int	/* XXX: arbitrary ordering for non-contiguous masks */
+rn_lexobetter(const void *m_arg, const void *n_arg)
+{
+	const u_char *mp = m_arg, *np = n_arg, *lim;
+
+	if (LEN(mp) > LEN(np))
+		return (1);  /* not really, but need to check longer one first */
+	if (LEN(mp) == LEN(np))
+		for (lim = mp + LEN(mp); mp < lim;)
+			if (*mp++ > *np++)
+				return (1);
+	return (0);
+}
+
+/*
+ * Allocate a struct radix_mask annotation for leaf tt and push it onto tt's rn_mklist.
+ * Normal masks store the leaf pointer in rm_leaf, non-normal masks store the mask key in
+ * rm_mask; rm_bit and rm_flags are copied from the leaf so rn_match() knows which test
+ * to apply. Returns NULL and logs an error if the allocation fails, in which case the
+ * route is simply not lifted and will not be found via the mklist path.
+ */
+static struct radix_mask *
+rn_new_radix_mask(struct radix_node *tt, struct radix_mask *next)
+{
+	struct radix_mask *m;
+
+	R_Malloc(m, struct radix_mask *, sizeof (struct radix_mask));
+	if (m == NULL) {
+		log(LOG_ERR, "Failed to allocate route mask\n");
+		return (0);
+	}
+	bzero(m, sizeof(*m));
+	m->rm_bit = tt->rn_bit;
+	m->rm_flags = tt->rn_flags;
+	if (tt->rn_flags & RNF_NORMAL)
+		m->rm_leaf = tt;
+	else
+		m->rm_mask = tt->rn_mask;
+	m->rm_mklist = next;
+	tt->rn_mklist = m;
+	return (m);
+}
+
+/*
+ * Insert a (key, mask) pair into the tree; mask may be NULL for a host route. Returns
+ * the leaf node on success, or NULL if the mask could not be canonicalised or an
+ * identical pair already exists. This is the rnh_addaddr callback installed by
+ * rn_inithead() and is called by pfr_route_kentry() in sys/netpfil/pf/pf_table.c. The
+ * caller supplies two struct radix_node slots for the new leaf/parent pair.
+ */
+struct radix_node *
+rn_addroute(void *v_arg, const void *n_arg, struct radix_head *head,
+    struct radix_node treenodes[2])
+{
+	caddr_t v = (caddr_t)v_arg, netmask = NULL;
+	struct radix_node *t, *x = NULL, *tt;
+	struct radix_node *saved_tt, *top = head->rnh_treetop;
+	short b = 0, b_leaf = 0;
+	int keyduplicated;
+	caddr_t mmask;
+	struct radix_mask *m, **mp;
+
+	/*
+	 * In dealing with non-contiguous masks, there may be
+	 * many different routes which have the same mask.
+	 * We will find it useful to have a unique pointer to
+	 * the mask to speed avoiding duplicate references at
+	 * nodes and possibly save time in calculating indices.
+	 */
+	/*
+	 * Canonicalise the caller's netmask through the mask tree first, with search=0 so
+	 * the mask is created if absent. The returned node gives a unique pointer for the
+	 * mask, its rn_bit encodes the mask index, and RNF_NORMAL is inherited by the route
+	 * leaf so lookups can skip the explicit mask test.
+	 */
+	if (n_arg)  {
+		x = rn_addmask(n_arg, head->rnh_masks, 0, top->rn_offset);
+		if (x == NULL)
+			return (0);
+		b_leaf = x->rn_bit;
+		b = -1 - x->rn_bit;
+		netmask = x->rn_key;
+	}
+	/*
+	 * Deal with duplicated keys: attach node to previous instance
+	 */
+	/*
+	 * Insert the key. When the key already exists rn_insert() reports it through
+	 * keyduplicated and returns the existing leaf; the code below then walks the
+	 * dupedkey chain to find where the new (key, mask) pair belongs, keeping the chain
+	 * ordered most specific first.
+	 */
+	saved_tt = tt = rn_insert(v, head, &keyduplicated, treenodes);
+	if (keyduplicated) {
+		for (t = tt; tt; t = tt, tt = tt->rn_dupedkey) {
+			/*
+			 * An identical (key, mask) pair is already present, so the route is a
+			 * duplicate and NULL is returned to signal failure.
+			 */
+			if (tt->rn_mask == netmask)
+				return (0);
+			if (netmask == 0 ||
+			    (tt->rn_mask &&
+			     ((b_leaf < tt->rn_bit) /* index(netmask) > node */
+			      || rn_refines(netmask, tt->rn_mask)
+			      || rn_lexobetter(netmask, tt->rn_mask))))
+				break;
+		}
+		/*
+		 * If the mask is not duplicated, we wouldn't
+		 * find it among possible duplicate key entries
+		 * anyway, so the above test doesn't hurt.
+		 *
+		 * We sort the masks for a duplicated key the same way as
+		 * in a masklist -- most specific to least specific.
+		 * This may require the unfortunate nuisance of relocating
+		 * the head of the list.
+		 *
+		 * We also reverse, or doubly link the list through the
+		 * parent pointer.
+		 */
+		/*
+		 * The new pair belongs at the head of the dupedkey chain. The caller-supplied
+		 * treenodes storage is linked in front of the old head, and the parent pointer
+		 * is repurposed as a back-link to the previous chain element so that rn_delete()
+		 * can find the predecessor.
+		 */
+		if (tt == saved_tt) {
+			struct	radix_node *xx = x;
+			/* link in at head of list */
+			(tt = treenodes)->rn_dupedkey = t;
+			tt->rn_flags = t->rn_flags;
+			tt->rn_parent = x = t->rn_parent;
+			t->rn_parent = tt;	 		/* parent */
+			if (x->rn_left == t)
+				x->rn_left = tt;
+			else
+				x->rn_right = tt;
+			saved_tt = tt; x = xx;
+		} else {
+			(tt = treenodes)->rn_dupedkey = t->rn_dupedkey;
+			t->rn_dupedkey = tt;
+			tt->rn_parent = t;			/* parent */
+			if (tt->rn_dupedkey)			/* parent */
+				tt->rn_dupedkey->rn_parent = tt; /* parent */
+		}
+#ifdef RN_DEBUG
+		t=tt+1; tt->rn_info = rn_nodenum++; t->rn_info = rn_nodenum++;
+		tt->rn_twin = t; tt->rn_ybro = rn_clist; rn_clist = tt;
+#endif
+		tt->rn_key = (caddr_t) v;
+		tt->rn_bit = -1;
+		tt->rn_flags = RNF_ACTIVE;
+	}
+	/*
+	 * Put mask in tree.
+	 */
+	/*
+	 * Attach the canonical mask to the leaf: rn_mask points at the unique mask key in
+	 * the mask tree, rn_bit is set to the mask index, and RNF_NORMAL is copied over when
+	 * the mask is contiguous.
+	 */
+	if (netmask) {
+		tt->rn_mask = netmask;
+		tt->rn_bit = x->rn_bit;
+		tt->rn_flags |= x->rn_flags & RNF_NORMAL;
+	}
+	t = saved_tt->rn_parent;
+	if (keyduplicated)
+		goto on2;
+	b_leaf = -1 - t->rn_bit;
+	if (t->rn_right == saved_tt)
+		x = t->rn_left;
+	else
+		x = t->rn_right;
+	/*
+	 * Promote general routes from the sibling subtree. When the sibling is a leaf, any
+	 * of its masked routes whose index is at least that of the new node are lifted onto
+	 * the parent's mklist, because they now apply to the whole subtree rather than one
+	 * branch of it.
+	 */
+	/* Promote general routes from below */
+	if (x->rn_bit < 0) {
+	    for (mp = &t->rn_mklist; x; x = x->rn_dupedkey)
+		if (x->rn_mask && (x->rn_bit >= b_leaf) && x->rn_mklist == 0) {
+			*mp = m = rn_new_radix_mask(x, 0);
+			if (m)
+				mp = &m->rm_mklist;
+		}
+	/*
+	 * Otherwise the sibling already has an mklist; entries whose index is greater than
+	 * the new node's are moved up to the parent, since they too now cover a larger part
+	 * of the tree.
+	 */
+	} else if (x->rn_mklist) {
+		/*
+		 * Skip over masks whose index is > that of new node
+		 */
+		for (mp = &x->rn_mklist; (m = *mp); mp = &m->rm_mklist)
+			if (m->rm_bit >= b_leaf)
+				break;
+		t->rn_mklist = m; *mp = NULL;
+	}
+/*
+ * Lift the new route as high as possible. Walk up from the leaf's parent while the mask
+ * index b is still at or below the ancestor's rn_bit, stopping at the top sentinel; the
+ * resulting ancestor x is the node whose mklist will hold the route.
+ */
+on2:
+	/* Add new route to highest possible ancestor's list */
+	if ((netmask == 0) || (b > t->rn_bit ))
+		return (tt); /* can't lift at all */
+	b_leaf = tt->rn_bit;
+	do {
+		x = t;
+		t = t->rn_parent;
+	} while (b <= t->rn_bit && x != top);
+	/*
+	 * Search through routes associated with node to
+	 * insert new route according to index.
+	 * Need same criteria as when sorting dupedkeys to avoid
+	 * double loop on deletion.
+	 */
+	/*
+	 * Insert into the ancestor's mklist using the same ordering as the dupedkey chains,
+	 * so that deletion can find the entry again. If the identical mask is already listed
+	 * only its rm_refs count is bumped and the leaf shares that annotation; otherwise
+	 * the list is split at the first entry that the new mask refines or that sorts after
+	 * it.
+	 */
+	for (mp = &x->rn_mklist; (m = *mp); mp = &m->rm_mklist) {
+		if (m->rm_bit < b_leaf)
+			continue;
+		if (m->rm_bit > b_leaf)
+			break;
+		if (m->rm_flags & RNF_NORMAL) {
+			mmask = m->rm_leaf->rn_mask;
+			if (tt->rn_flags & RNF_NORMAL) {
+			    log(LOG_ERR,
+			        "Non-unique normal route, mask not entered\n");
+				return (tt);
+			}
+		} else
+			mmask = m->rm_mask;
+		if (mmask == netmask) {
+			m->rm_refs++;
+			tt->rn_mklist = m;
+			return (tt);
+		}
+		if (rn_refines(netmask, mmask)
+		    || rn_lexobetter(netmask, mmask))
+			break;
+	}
+	/*
+	 * Append a new struct radix_mask describing this route to the end of the selected
+	 * mklist.
+	 */
+	*mp = rn_new_radix_mask(tt, *mp);
+	return (tt);
+}
+
+/*
+ * Remove the (key, mask) pair from the tree and return the leaf node, or NULL if it was
+ * not found. The caller owns the storage the leaf lives in and frees it; rt_freeentry()
+ * in sys/net/route.c and rn_freeentry() below do exactly that. The function first drops
+ * the route's annotation from the ancestor mklists, then unlinks the leaf, collapsing
+ * the parent node when there was no dupedkey chain, and finally clears RNF_ACTIVE on
+ * both nodes of the pair.
+ */
+struct radix_node *
+rn_delete(const void *v_arg, const void *netmask_arg, struct radix_head *head)
+{
+	struct radix_node *t, *p, *x, *tt;
+	struct radix_mask *m, *saved_m, **mp;
+	struct radix_node *dupedkey, *saved_tt, *top;
+	c_caddr_t v;
+	c_caddr_t netmask;
+	int b, head_off, vlen;
+
+	v = v_arg;
+	netmask = netmask_arg;
+	x = head->rnh_treetop;
+	tt = rn_search(v, x);
+	head_off = x->rn_offset;
+	vlen =  LEN(v);
+	saved_tt = tt;
+	top = x;
+	/*
+	 * Locate the leaf for the key and verify that the bytes past the head offset really
+	 * match; a mismatch means the route is not in the tree and NULL is returned.
+	 */
+	if (tt == NULL ||
+	    bcmp(v + head_off, tt->rn_key + head_off, vlen - head_off))
+		return (0);
+	/*
+	 * Delete our route from mask lists.
+	 */
+	/*
+	 * Resolve the caller's netmask to the canonical mask node with search=1, so no new
+	 * mask is created, and walk the dupedkey chain until the leaf carrying exactly that
+	 * mask is found.
+	 */
+	if (netmask) {
+		x = rn_addmask(netmask, head->rnh_masks, 1, head_off);
+		if (x == NULL)
+			return (0);
+		netmask = x->rn_key;
+		while (tt->rn_mask != netmask)
+			if ((tt = tt->rn_dupedkey) == NULL)
+				return (0);
+	}
+	/*
+	 * Remove the route's annotation from the ancestor mklists. A leaf with no mask, or
+	 * one that was never lifted and therefore has an empty rn_mklist, needs no
+	 * annotation work.
+	 */
+	if (tt->rn_mask == 0 || (saved_m = m = tt->rn_mklist) == NULL)
+		goto on1;
+	/*
+	 * For a normal (contiguous) mask the annotation must point back at this leaf and
+	 * have no extra references; anything else means the tree is inconsistent, and the
+	 * delete is aborted rather than leaving a dangling reference behind.
+	 */
+	if (tt->rn_flags & RNF_NORMAL) {
+		if (m->rm_leaf != tt || m->rm_refs > 0) {
+			log(LOG_ERR, "rn_delete: inconsistent annotation\n");
+			return (0);  /* dangling ref could cause disaster */
+		}
+	} else {
+		if (m->rm_mask != tt->rn_mask) {
+			log(LOG_ERR, "rn_delete: inconsistent annotation\n");
+			goto on1;
+		}
+		/*
+		 * For a non-normal mask the annotation is shared and reference counted; if other
+		 * routes still use it, decrement rm_refs and leave the entry in place.
+		 */
+		if (--m->rm_refs >= 0)
+			goto on1;
+	}
+	/*
+	 * b is the mask index of the route. If it is greater than the parent's rn_bit the
+	 * route was never lifted, so there is nothing to remove from any mklist.
+	 */
+	b = -1 - tt->rn_bit;
+	t = saved_tt->rn_parent;
+	if (b > t->rn_bit)
+		goto on1; /* Wasn't lifted at all */
+	do {
+		x = t;
+		t = t->rn_parent;
+	} while (b <= t->rn_bit && x != top);
+	/*
+	 * Find the annotation on the mklist of the highest ancestor it was lifted to, unlink
+	 * it and free the struct radix_mask.
+	 */
+	for (mp = &x->rn_mklist; (m = *mp); mp = &m->rm_mklist)
+		if (m == saved_m) {
+			*mp = m->rm_mklist;
+			R_Free(m);
+			break;
+		}
+	if (m == NULL) {
+		log(LOG_ERR, "rn_delete: couldn't find our annotation\n");
+		if (tt->rn_flags & RNF_NORMAL)
+			return (0); /* Dangling ref to us */
+	}
+on1:
+	/*
+	 * Eliminate us from tree
+	 */
+	/*
+	 * Refuse to delete the root sentinel leaves; they are permanent and every walker
+	 * relies on them.
+	 */
+	if (tt->rn_flags & RNF_ROOT)
+		return (0);
+#ifdef RN_DEBUG
+	/* Get us out of the creation list */
+	for (t = rn_clist; t && t->rn_ybro != tt; t = t->rn_ybro) {}
+	if (t) t->rn_ybro = tt->rn_ybro;
+#endif
+	t = tt->rn_parent;
+	dupedkey = saved_tt->rn_dupedkey;
+	/*
+	 * Unlink from the dupedkey chain. saved_tt is the head of the chain and tt the
+	 * element being removed, so the chain's parent back-links are used to find the
+	 * predecessor when tt is not the head.
+	 */
+	if (dupedkey) {
+		/*
+		 * Here, tt is the deletion target and
+		 * saved_tt is the head of the dupekey chain.
+		 */
+		if (tt == saved_tt) {
+			/* remove from head of chain */
+			x = dupedkey; x->rn_parent = t;
+			if (t->rn_left == tt)
+				t->rn_left = x;
+			else
+				t->rn_right = x;
+		} else {
+			/* find node in front of tt on the chain */
+			for (x = p = saved_tt; p && p->rn_dupedkey != tt;)
+				p = p->rn_dupedkey;
+			if (p) {
+				p->rn_dupedkey = tt->rn_dupedkey;
+				if (tt->rn_dupedkey)		/* parent */
+					tt->rn_dupedkey->rn_parent = p;
+								/* parent */
+			} else log(LOG_ERR, "rn_delete: couldn't find us\n");
+		}
+		/*
+		 * The removed leaf's parent node is still an active internal node holding the
+		 * rest of the subtree. Copy it over the leaf slot, since the two nodes are
+		 * adjacent in the caller's storage, and re-parent its children so the tree keeps
+		 * its shape without allocating anything.
+		 */
+		t = tt + 1;
+		if  (t->rn_flags & RNF_ACTIVE) {
+#ifndef RN_DEBUG
+			*++x = *t;
+			p = t->rn_parent;
+#else
+			b = t->rn_info;
+			*++x = *t;
+			t->rn_info = b;
+			p = t->rn_parent;
+#endif
+			if (p->rn_left == t)
+				p->rn_left = x;
+			else
+				p->rn_right = x;
+			x->rn_left->rn_parent = x;
+			x->rn_right->rn_parent = x;
+		}
+		goto out;
+	}
+	/*
+	 * No dupedkey chain: the leaf has a single sibling subtree x, which is spliced into
+	 * the position vacated by the parent node t.
+	 */
+	if (t->rn_left == tt)
+		x = t->rn_right;
+	else
+		x = t->rn_left;
+	p = t->rn_parent;
+	if (p->rn_right == t)
+		p->rn_right = x;
+	else
+		p->rn_left = x;
+	x->rn_parent = p;
+	/*
+	 * Demote routes attached to us.
+	 */
+	/*
+	 * Demote the routes attached to the internal node being collapsed. If the surviving
+	 * sibling is itself an internal node its mklist simply absorbs the list; otherwise
+	 * the entries are matched against the sibling's dupedkey chain and their reference
+	 * counts dropped, freeing the unreferenced ones.
+	 */
+	if (t->rn_mklist) {
+		/*
+		 * x is an internal node (rn_bit >= 0), so it owns a mask list that is already
+		 * kept sorted most-specific-first. The loop walks to the tail of x->rn_mklist
+		 * and simply appends t->rn_mklist there, preserving the ordering invariant that
+		 * rn_match() and rn_delete() rely on when they scan a mklist by rm_bit.
+		 */
+		if (x->rn_bit >= 0) {
+			for (mp = &x->rn_mklist; (m = *mp);)
+				mp = &m->rm_mklist;
+			*mp = t->rn_mklist;
+		/*
+		 * x is a leaf (rn_bit < 0), i.e. the sibling slot is the head of a duped-key
+		 * chain rather than a branching node, so there is no single mklist to append to.
+		 * Instead the code walks t->rn_mklist and, for each mask, searches the sibling
+		 * chain for a leaf that already references that same mask (m == x->rn_mklist).
+		 * Such a mask is detached from the leaf (x->rn_mklist = 0) and its rm_refs count
+		 * is decremented; when the count drops below zero the mask is no longer shared
+		 * and is freed with R_Free(). This mirrors the promotion logic in rn_addroute(),
+		 * where masks were lifted from sibling leaves onto ancestors, and it keeps the
+		 * sorted ordering of any remaining mklist intact.
+		 */
+		} else {
+			/* If there are any key,mask pairs in a sibling
+			   duped-key chain, some subset will appear sorted
+			   in the same order attached to our mklist */
+			for (m = t->rn_mklist; m && x; x = x->rn_dupedkey)
+				if (m == x->rn_mklist) {
+					struct radix_mask *mm = m->rm_mklist;
+					x->rn_mklist = 0;
+					if (--(m->rm_refs) < 0)
+						R_Free(m);
+					m = mm;
+				}
+			/*
+			 * If the sibling chain is exhausted while masks remain (m != NULL), those
+			 * annotations are orphaned: no leaf in the tree references them any more,
+			 * yet they were not consumed. This is reported with log(LOG_ERR, ...) rather
+			 * than repaired, because a stale or dangling mask annotation would silently
+			 * produce incorrect longest-prefix matches; the caller (rn_delete()) still
+			 * returns the deleted node so the routing layer can detect the
+			 * inconsistency.
+			 */
+			if (m)
+				log(LOG_ERR,
+				    "rn_delete: Orphaned Mask %p at %p\n",
+				    m, x);
+		}
+	}
+	/*
+	 * Collapsing the emptied leaf slot. Each radix entry is a pair of nodes: the leaf tt
+	 * and its parent internal node tt[1]. When the leaf is removed, its sibling x = tt +
+	 * 1 may be a fully populated internal node that now has no leaf of its own; if the
+	 * parent t is not that sibling, the internal node's contents are copied down into t
+	 * so the tree keeps a compact shape and the empty leaf position disappears.
+	 */
+	/*
+	 * We may be holding an active internal node in the tree.
+	 */
+	x = tt + 1;
+	/*
+	 * The struct assignment *t = *x copies rn_bit, rn_bmask, rn_offset, rn_left,
+	 * rn_right, rn_key, rn_mask, rn_flags and rn_mklist from the sibling internal node
+	 * into the vacated parent slot. Under RN_DEBUG the rn_info field is saved and
+	 * restored around the copy so that node identity used by the debug traversal list is
+	 * preserved. Afterwards the children's rn_parent back-pointers are rewired to t, and
+	 * the grandparent p (x->rn_parent) is updated to point at t instead of x, so every
+	 * parent/child link in the tree remains consistent.
+	 */
+	if (t != x) {
+#ifndef RN_DEBUG
+		*t = *x;
+#else
+		b = t->rn_info;
+		*t = *x;
+		t->rn_info = b;
+#endif
+		t->rn_left->rn_parent = t;
+		t->rn_right->rn_parent = t;
+		/*
+		 * p is the grandparent of the removed leaf and the parent of the sibling
+		 * internal node x. Relinking p->rn_left or p->rn_right to t (whichever
+		 * previously pointed at x) completes the splice; the choice is made by comparing
+		 * p->rn_left with x rather than by testing rn_bmask, because the identity of the
+		 * child slot is what matters here.
+		 */
+		p = x->rn_parent;
+		if (p->rn_left == x)
+			p->rn_left = t;
+		else
+			p->rn_right = t;
+	}
+/*
+ * Clear RNF_ACTIVE on both nodes of the pair and return the leaf. The leaf is embedded
+ * in the caller's allocation, an rtentry for the routing table or a pfr_kentry for pf,
+ * so the caller is responsible for freeing that storage.
+ */
+out:
+	tt->rn_flags &= ~RNF_ACTIVE;
+	tt[1].rn_flags &= ~RNF_ACTIVE;
+	return (tt);
+}
+
+/*
+ * This is the same as rn_walktree() except for the parameters and the
+ * exit.
+ */
+/*
+ * In-order traversal of the part of the tree at or below the given prefix/mask, calling
+ * f() for every non-root leaf until f() returns non-zero. Reached through
+ * rnh_walktree_from and used by rib_walk_from() in sys/net/route/route_helpers.c. The
+ * mask argument is mandatory.
+ */
+int
+rn_walktree_from(struct radix_head *h, void *a, void *m,
+    walktree_f_t *f, void *w)
+{
+	int error;
+	struct radix_node *base, *next;
+	u_char *xa = (u_char *)a;
+	u_char *xm = (u_char *)m;
+	struct radix_node *rn, *last = NULL; /* shut up gcc */
+	int stopping = 0;
+	int lastb;
+
+	/*
+	 * The traversal is defined relative to a prefix/mask pair, so a NULL mask is a
+	 * programming error and is caught here rather than producing a wrong walk.
+	 */
+	KASSERT(m != NULL, ("%s: mask needs to be specified", __func__));
+
+	/*
+	 * rn_search_m is sort-of-open-coded here. We cannot use the
+	 * function because we need to keep track of the last node seen.
+	 */
+	/* printf("about to search\n"); */
+	/*
+	 * Open-coded rn_search_m(): descend while the mask still tests a bit, remembering
+	 * the last node visited, and stop as soon as the mask no longer does. That node
+	 * bounds the region that must be walked.
+	 */
+	for (rn = h->rnh_treetop; rn->rn_bit >= 0; ) {
+		last = rn;
+		/* printf("rn_bit %d, rn_bmask %x, xm[rn_offset] %x\n",
+		       rn->rn_bit, rn->rn_bmask, xm[rn->rn_offset]); */
+		if (!(rn->rn_bmask & xm[rn->rn_offset])) {
+			break;
+		}
+		if (rn->rn_bmask & xa[rn->rn_offset]) {
+			rn = rn->rn_right;
+		} else {
+			rn = rn->rn_left;
+		}
+	}
+	/* printf("done searching\n"); */
+
+	/*
+	 * Two cases: either we stepped off the end of our mask,
+	 * in which case last == rn, or we reached a leaf, in which
+	 * case we want to start from the leaf.
+	 */
+	/*
+	 * If the descent stopped because the mask ran out rather than because a leaf was
+	 * reached, restart from the last internal node so the walk covers the whole subtree
+	 * below it.
+	 */
+	if (rn->rn_bit >= 0)
+		rn = last;
+	lastb = last->rn_bit;
+
+	/* printf("rn %p, lastb %d\n", rn, lastb);*/
+
+	/*
+	 * This gets complicated because we may delete the node
+	 * while applying the function f to it, so we need to calculate
+	 * the successor node in advance.
+	 */
+	/*
+	 * Move to the leftmost leaf below the start point; this is the first node the
+	 * callback will see.
+	 */
+	while (rn->rn_bit >= 0)
+		rn = rn->rn_left;
+
+	/*
+	 * Standard in-order walk. The successor is computed before the callback runs because
+	 * the callback is allowed to delete the node it is being handed, which is how the pf
+	 * and route teardown paths use it.
+	 */
+	while (!stopping) {
+		/* printf("node %p (%d)\n", rn, rn->rn_bit); */
+		base = rn;
+		/* If at right child go back up, otherwise, go right */
+		while (rn->rn_parent->rn_right == rn
+		       && !(rn->rn_flags & RNF_ROOT)) {
+			rn = rn->rn_parent;
+
+			/* if went up beyond last, stop */
+			if (rn->rn_bit <= lastb) {
+				stopping = 1;
+				/* printf("up too far\n"); */
+				/*
+				 * XXX we should jump to the 'Process leaves'
+				 * part, because the values of 'rn' and 'next'
+				 * we compute will not be used. Not a big deal
+				 * because this loop will terminate, but it is
+				 * inefficient and hard to understand!
+				 */
+			}
+		}
+		
+		/* 
+		 * At the top of the tree, no need to traverse the right
+		 * half, prevent the traversal of the entire tree in the
+		 * case of default route.
+		 */
+		/*
+		 * At the top of the tree there is no right half left to visit; stopping here
+		 * prevents walking the entire tree when the start point is the default route.
+		 */
+		if (rn->rn_parent->rn_flags & RNF_ROOT)
+			stopping = 1;
+
+		/* Find the next *leaf* since next node might vanish, too */
+		for (rn = rn->rn_parent->rn_right; rn->rn_bit >= 0;)
+			rn = rn->rn_left;
+		next = rn;
+		/* Process leaves */
+		/*
+		 * Process the leaves of the current subtree, including the dupedkey chain,
+		 * skipping the RNF_ROOT sentinels. A non-zero return from the callback aborts
+		 * the whole walk and is propagated to the caller.
+		 */
+		while ((rn = base) != NULL) {
+			base = rn->rn_dupedkey;
+			/* printf("leaf %p\n", rn); */
+			if (!(rn->rn_flags & RNF_ROOT)
+			    && (error = (*f)(rn, w)))
+				return (error);
+		}
+		rn = next;
+
+		if (rn->rn_flags & RNF_ROOT) {
+			/* printf("root, stopping"); */
+			stopping = 1;
+		}
+	}
+	return (0);
+}
+
+/*
+ * Full in-order traversal of every leaf in the tree, skipping the RNF_ROOT sentinels.
+ * The successor leaf is computed before invoking f() so that f() may delete the node it
+ * is being handed; this is how rt_table_destroy() in sys/net/route.c and
+ * lradix4_destroy()/lradix6_destroy() in the FIB lookup modules tear their tables down.
+ * Returns the first non-zero value produced by f(), or 0 after a complete walk.
+ */
+int
+rn_walktree(struct radix_head *h, walktree_f_t *f, void *w)
+{
+	int error;
+	struct radix_node *base, *next;
+	struct radix_node *rn = h->rnh_treetop;
+	/*
+	 * This gets complicated because we may delete the node
+	 * while applying the function f to it, so we need to calculate
+	 * the successor node in advance.
+	 */
+
+	/* First time through node, go left */
+	/* Descend to the leftmost leaf, the first node in in-order sequence. */
+	while (rn->rn_bit >= 0)
+		rn = rn->rn_left;
+	for (;;) {
+		base = rn;
+		/* If at right child go back up, otherwise, go right */
+		/*
+		 * Climb while the current node is a right child, stopping at the root sentinel,
+		 * then take the leftmost leaf of the right subtree as the successor.
+		 */
+		while (rn->rn_parent->rn_right == rn
+		       && (rn->rn_flags & RNF_ROOT) == 0)
+			rn = rn->rn_parent;
+		/* Find the next *leaf* since next node might vanish, too */
+		for (rn = rn->rn_parent->rn_right; rn->rn_bit >= 0;)
+			rn = rn->rn_left;
+		next = rn;
+		/* Process leaves */
+		while ((rn = base)) {
+			base = rn->rn_dupedkey;
+			if (!(rn->rn_flags & RNF_ROOT)
+			    && (error = (*f)(rn, w)))
+				return (error);
+		}
+		rn = next;
+		if (rn->rn_flags & RNF_ROOT)
+			return (0);
+	}
+	/* NOTREACHED */
+}
+
+/*
+ * Initialize an empty tree. This has 3 nodes, which are passed
+ * via base_nodes (in the order <left,root,right>) and are
+ * marked RNF_ROOT so they cannot be freed.
+ * The leaves have all-zero and all-one keys, with significant
+ * bits starting at 'off'.
+ */
+/*
+ * Build the three permanent sentinel nodes inside the caller-supplied base_nodes array:
+ * an all-zeros leaf, an internal root node testing bit off, and a copy of the all-zeros
+ * leaf re-keyed to all-ones. All three are marked RNF_ROOT so the walkers skip them and
+ * rn_delete() refuses to remove them. off is the bit offset of the first significant
+ * address byte; callers such as rt_table_init() in sys/net/route.c pass offsetof(struct
+ * sockaddr_in, sin_addr) * 8.
+ */
+void
+rn_inithead_internal(struct radix_head *rh, struct radix_node *base_nodes, int off)
+{
+	struct radix_node *t, *tt, *ttt;
+
+	/*
+	 * rn_newpair() initialises base_nodes[0] as the leaf and base_nodes[1] as the
+	 * internal node and returns the latter; the root's rn_bit is off, so its first test
+	 * looks at the highest address bit.
+	 */
+	t = rn_newpair(rn_zeros, off, base_nodes);
+	ttt = base_nodes + 2;
+	t->rn_right = ttt;
+	t->rn_parent = t;
+	tt = t->rn_left;	/* ... which in turn is base_nodes */
+	tt->rn_flags = t->rn_flags = RNF_ROOT | RNF_ACTIVE;
+	tt->rn_bit = -1 - off;
+	/*
+	 * The third node is a byte-for-byte copy of the first with a different key, giving
+	 * the root both a left and a right sentinel leaf.
+	 */
+	*ttt = *tt;
+	ttt->rn_key = rn_ones;
+
+	rh->rnh_treetop = t;
+}
+
+/*
+ * Free the sentinel storage. The three nodes live inside the struct radix_head itself,
+ * so a single R_Free() of the head releases them; the KASSERT catches a double detach.
+ */
+static void
+rn_detachhead_internal(struct radix_head *head)
+{
+
+	KASSERT((head != NULL),
+	    ("%s: head already freed", __func__));
+
+	/* Free <left,root,right> nodes. */
+	R_Free(head);
+}
+
+/* Functions used by 'struct radix_node_head' users */
+
+/*
+ * Allocate and initialise an empty radix tree head plus its private mask tree, and
+ * install the standard callback set. Returns 1 on success and 0 if an allocation failed;
+ * if *head is already non-NULL nothing is done and 1 is returned, which makes repeated
+ * initialisation harmless. Callers include rt_table_init() in sys/net/route.c,
+ * pfr_create_ktable() in sys/netpfil/pf/pf_table.c, lradix4_init() and lradix6_init() in
+ * the FIB lookup modules, ta_init_addr_radix() in sys/netpfil/ipfw/ip_fw_table_algo.c,
+ * vfs_create_addrlist_af() in sys/kern/vfs_export.c and wg_clone_create() in
+ * sys/dev/wg/if_wg.c.
+ */
+int
+rn_inithead(void **head, int off)
+{
+	struct radix_node_head *rnh;
+	struct radix_mask_head *rmh;
+
+	rnh = *head;
+	rmh = NULL;
+
+	if (*head != NULL)
+		return (1);
+
+	/*
+	 * Two allocations: the tree head, which embeds the three sentinel nodes, and the
+	 * mask tree head. Both must succeed; on partial failure the one that was allocated
+	 * is freed and 0 is returned.
+	 */
+	R_Zalloc(rnh, struct radix_node_head *, sizeof (*rnh));
+	R_Zalloc(rmh, struct radix_mask_head *, sizeof (*rmh));
+	if (rnh == NULL || rmh == NULL) {
+		if (rnh != NULL)
+			R_Free(rnh);
+		if (rmh != NULL)
+			R_Free(rmh);
+		return (0);
+	}
+
+	/* Init trees */
+	/*
+	 * The main tree is initialised with the caller's bit offset off; the mask tree
+	 * always uses offset 0 because mask keys are bare byte strings whose first byte is
+	 * the length.
+	 */
+	rn_inithead_internal(&rnh->rh, rnh->rnh_nodes, off);
+	rn_inithead_internal(&rmh->head, rmh->mask_nodes, 0);
+	*head = rnh;
+	rnh->rh.rnh_masks = rmh;
+
+	/*
+	 * Install the function pointers so callers can drive the tree generically through
+	 * struct radix_node_head (rnh_addaddr, rnh_deladdr, rnh_matchaddr, rnh_lookup,
+	 * rnh_walktree, rnh_walktree_from) without referring to rn_addroute() and its
+	 * siblings directly.
+	 */
+	/* Finally, set base callbacks */
+	rnh->rnh_addaddr = rn_addroute;
+	rnh->rnh_deladdr = rn_delete;
+	rnh->rnh_matchaddr = rn_match;
+	rnh->rnh_lookup = rn_lookup;
+	rnh->rnh_walktree = rn_walktree;
+	rnh->rnh_walktree_from = rn_walktree_from;
+
+	return (1);
+}
+
+/*
+ * walktree callback used by rn_detachhead() to empty the mask tree. Mask keys were
+ * allocated two struct radix_node slots ahead of the leaf node in rn_addmask(), so rn +
+ * 2 is the key pointer rn_delete() expects; the returned leaf is the start of that
+ * allocation and is freed here.
+ */
+static int
+rn_freeentry(struct radix_node *rn, void *arg)
+{
+	struct radix_head * const rnh = arg;
+	struct radix_node *x;
+
+	x = (struct radix_node *)rn_delete(rn + 2, NULL, rnh);
+	if (x != NULL)
+		R_Free(x);
+	return (0);
+}
+
+/*
+ * Tear down a radix tree: walk the private mask tree deleting and freeing every
+ * canonical mask node, then release both sentinel triples and clear *head. Used by
+ * rt_table_destroy() in sys/net/route.c, pfr_destroy_ktable() in
+ * sys/netpfil/pf/pf_table.c, lradix4_destroy() and lradix6_destroy() in the FIB lookup
+ * modules, ta_destroy_addr_radix() and ta_destroy_mac_radix() in
+ * sys/netpfil/ipfw/ip_fw_table_algo.c, vfs_free_addrlist_af() in sys/kern/vfs_export.c
+ * and wg_clone_destroy() in sys/dev/wg/if_wg.c. It does not free the route entries
+ * themselves; the caller must have removed them first.
+ */
+int
+rn_detachhead(void **head)
+{
+	struct radix_node_head *rnh;
+
+	KASSERT((head != NULL && *head != NULL),
+	    ("%s: head already freed", __func__));
+
+	rnh = (struct radix_node_head *)(*head);
+
+	/*
+	 * The mask tree must be emptied before its sentinel nodes are freed, otherwise the
+	 * canonical mask nodes would leak and a later rn_addmask() call could find stale
+	 * keys.
+	 */
+	rn_walktree(&rnh->rh.rnh_masks->head, rn_freeentry, rnh->rh.rnh_masks);
+	rn_detachhead_internal(&rnh->rh.rnh_masks->head);
+	rn_detachhead_internal(&rnh->rh);
+
+	*head = NULL;
+
+	return (1);
+}

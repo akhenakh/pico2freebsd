@@ -62,7 +62,7 @@
   <p class="page-lede">From the RP2350 boot ROM and the two-core image handoff to <code>mi_startup()</code>, the SYSINIT walk, no-MMU VM/UMA, the Cortex-M33 scheduler, unprivileged Thumb userland, imported FreeBSD networking, kernel SSH-2 and the <code>/dev/console</code> shell. Every numbered step links to local port or mirrored upstream source, with annotated views where available.</p>
   <div class="page-meta">
     <span class="pill">28 sequence steps</span>
-    <span class="pill">24 of 28 files annotated</span>
+    <span class="pill">26 of 28 files annotated</span>
     <span class="pill">RP2350 · Cortex-M33 · no MMU</span>
     <a class="pill" href="boot-sequence.html">Follow captured Pico2BSD boot →</a>
   </div>
@@ -88,7 +88,7 @@
 <p><code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/dhcp.c.html">freebsd/sys/arm/rp2350/dhcp.c</a></code> sends DHCPDISCOVER/REQUEST through a FreeBSD UDP socket, parses OFFER/ACK and reconfigures <code>et0</code>, the default route and resolver; <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/dns.c.html">freebsd/sys/arm/rp2350/dns.c</a></code> resolves A records over UDP; <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/ethernet.c.html">freebsd/sys/arm/rp2350/ethernet.c</a></code>&#x27;s boot selftest performs the ARP and UDP/NTP checks. The kernel-resident SSH-2 server in <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/sshd.c.html">freebsd/sys/arm/rp2350/sshd.c</a></code> runs on a FreeBSD TCP listening socket, uses mbedTLS for key exchange and encryption with the per-device ECDSA P-256 host key (or a provisioned RSA key), verifies password or RSA public-key authentication through <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/ssh_auth.c.html">freebsd/sys/arm/rp2350/ssh_auth.c</a></code>, and serves exec/interactive shell sessions. Both SSH and the local <code>/dev/console</code> shell (<code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/console_shell.c.html">freebsd/sys/arm/rp2350/console_shell.c</a></code>) dispatch commands through the shared engine in <code><a class="ref file-ref" href="file/freebsd/sys/arm/rp2350/shell.c.html">freebsd/sys/arm/rp2350/shell.c</a></code>.</p>
 <h2>5. How to read this tree</h2>
 <p>Use the ordered sequence below as a guided tour: it follows the reset and handoff path into the FreeBSD SYSINIT framework, then visits memory, scheduling, user isolation, console, networking, SSH, flash persistence and the shell in the order they come alive at boot.</p>
-<p>Each step opens a local source page: port code lives under <code>src/</code> and <code>freebsd/</code>, while the imported FreeBSD 15.2 files mirrored under <code>sys/</code> are unmodified copies with their existing upstream <code>Qwen4-35B-A3B</code> annotation sidecars where available. A file page shows the untouched source and, when an annotation sidecar exists, <strong>Side by side</strong> and <strong>Commented code</strong> tabs aligned by line diff. References to the 39 mirrored upstream files open locally at the exact line; other upstream FreeBSD files open in <code>freebsd-commented</code>. For a live chronological view of the same boot, open <strong>Follow Boot Sequence</strong>.</p>
+<p>Each step opens a local source page: port code lives under <code>src/</code> and <code>freebsd/</code>, while the imported FreeBSD 15.2 files mirrored under <code>sys/</code> are unmodified copies with their existing upstream <code>Qwen4-35B-A3B</code> annotation sidecars. A file page shows the untouched source and, when an annotation sidecar exists, <strong>Side by side</strong> and <strong>Commented code</strong> tabs aligned by line diff. References to the 39 mirrored upstream files open locally at the exact line; other upstream FreeBSD files open in <code>freebsd-commented</code>. For a live chronological view of the same boot, open <strong>Follow Boot Sequence</strong>.</p>
 </article>
 
 <section class="sequence" id="sequence">
@@ -97,7 +97,7 @@
       <div class="eyebrow">Ordered walkthrough</div>
       <h2>Boot and reading sequence</h2>
     </div>
-    <span class="muted">24 of 28 files annotated</span>
+    <span class="muted">26 of 28 files annotated</span>
   </div>
   <ol class="sequence-list">
     <li class="seq-step" id="step-1">
@@ -404,13 +404,13 @@
       <div class="seq-num">21</div>
       <div class="seq-body">
         <div class="seq-meta">
-          <span class="stage">Networking</span>
+          <span class="stage">Networking</span> <span class="badge annotated">Annotated</span>
         </div>
         <h3><a href="file/sys/net/if_ethersubr.c.p3.html#L976">Ethernet framing and if_ethersubr</a></h3>
         <p class="seq-summary">Unmodified FreeBSD Ethernet layer used by et0: ether_ifattach(), ether_output() and ether_input() hand frames between the ifnet, ARP, IPv4 and the bridge rings.</p>
         <div class="seq-file">
           <code>sys/net/if_ethersubr.c</code>
-          <span class="seq-links"><a class="link" href="file/sys/net/if_ethersubr.c.p3.html#L976">Read source</a></span>
+          <span class="seq-links"><a class="link" href="file/sys/net/if_ethersubr.c.p3.html#L976">Read source</a><a class="link strong" href="file/sys/net/if_ethersubr.c.p3.html#annotated">Read annotated</a></span>
           <span class="muted">1,530 lines</span>
         </div>
       </div>
@@ -419,13 +419,13 @@
       <div class="seq-num">22</div>
       <div class="seq-body">
         <div class="seq-meta">
-          <span class="stage">Networking</span>
+          <span class="stage">Networking</span> <span class="badge annotated">Annotated</span>
         </div>
         <h3><a href="file/sys/netinet/if_ether.c.p2.html#L598">ARP resolution over LLTABLE</a></h3>
         <p class="seq-summary">Imported ARP implementation behind arpresolve() and in_arpinput(); resolves the DHCP gateway MAC through the LLTABLE and if_llatbl.c before frames can be transmitted.</p>
         <div class="seq-file">
           <code>sys/netinet/if_ether.c</code>
-          <span class="seq-links"><a class="link" href="file/sys/netinet/if_ether.c.p2.html#L598">Read source</a></span>
+          <span class="seq-links"><a class="link" href="file/sys/netinet/if_ether.c.p2.html#L598">Read source</a><a class="link strong" href="file/sys/netinet/if_ether.c.p2.html#annotated">Read annotated</a></span>
           <span class="muted">1,529 lines</span>
         </div>
       </div>

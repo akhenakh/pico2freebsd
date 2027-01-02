@@ -217,9 +217,8 @@ task dist:serve         # serve dist/ at http://127.0.0.1:8789
 Mirrored upstream files under `sys/` are unmodified FreeBSD 15.2 copies for
 local browsing only; the port build still compiles from the external FreeBSD
 15.2 source tree. Their existing annotation sidecars are mirrored under
-`annotations/sys/` (currently 25 of the 39, copied from `freebsd-src-comment`);
-the other 14 mirrored files are shown as plain source until upstream sidecars
-appear. Port-side annotations are stored as sidecars under `annotations/`
+`annotations/sys/` (all 39 files, copied from `freebsd-src-comment`). Port-side
+annotations are stored as sidecars under `annotations/`
 (`<path>.annotated.Qwen4-35B-A3B`). `scripts/annotate_pico2bsd.sh` builds a
 small port-only SQLite index and invokes
 `../freebsd-src-comment/bin/freebsd-src-comment annotate` with the local

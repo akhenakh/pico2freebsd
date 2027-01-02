@@ -59,7 +59,7 @@
 <header class="page-head">
   <div class="eyebrow">Path 02 · Annotated source reference</div>
   <h1>Source Files — Annotated</h1>
-  <p class="page-lede">69 annotated files out of 173 total (69 with Qwen4-35B-A3B side-by-side annotations). Mirrored files under <code>sys/</code> are unmodified FreeBSD 15.2 sources shown locally; other upstream files link to <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
+  <p class="page-lede">83 annotated files out of 173 total (83 with Qwen4-35B-A3B side-by-side annotations). Mirrored files under <code>sys/</code> are unmodified FreeBSD 15.2 sources shown locally; other upstream files link to <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
 </header>
 
 <div class="filter-bar">
@@ -72,7 +72,7 @@
   <button class="btn" id="collapse-all" type="button">Collapse all</button>
   <span class="muted" id="filter-count" aria-live="polite"></span>
 </div>
-<p class="muted page-note" id="file-search-note">Fuzzy search matches 69 local files by full path, basename or tokens (case-insensitive). Clear the box to browse directory groups; directory paths open their own listing page. <a href="files.html">Show all source files →</a></p>
+<p class="muted page-note" id="file-search-note">Fuzzy search matches 83 local files by full path, basename or tokens (case-insensitive). Clear the box to browse directory groups; directory paths open their own listing page. <a href="files.html">Show all source files →</a></p>
 
 <div class="fuzzy-results" id="fuzzy-results" hidden></div>
 
@@ -361,6 +361,20 @@
       </li>
     </ul>
   </details>
+  <details class="dir-group" data-dir="sys/crypto/siphash">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/sys/crypto/siphash/index.html" title="Open directory listing">sys/crypto/siphash/</a>
+      <span class="dir-count">1 file</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="sys/crypto/siphash/siphash.c" data-annotated="1">
+        <a class="file-name" href="file/sys/crypto/siphash/siphash.c.html">siphash.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/crypto/siphash/siphash.c.html#annotated">Annotated</a>
+        <span class="file-meta">244 lines · 6.2 KiB</span>
+      </li>
+    </ul>
+  </details>
   <details class="dir-group" data-dir="sys/kern">
     <summary>
       <span class="dir-chevron" aria-hidden="true">▸</span>
@@ -469,13 +483,96 @@
     <summary>
       <span class="dir-chevron" aria-hidden="true">▸</span>
       <a class="dir-path dir-link" href="file/sys/net/index.html" title="Open directory listing">sys/net/</a>
-      <span class="dir-count">1 file</span>
+      <span class="dir-count">4 files</span>
     </summary>
     <ul class="file-list">
+      <li class="file-row" data-path="sys/net/if_ethersubr.c" data-annotated="1">
+        <a class="file-name" href="file/sys/net/if_ethersubr.c.html">if_ethersubr.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/net/if_ethersubr.c.html#annotated">Annotated</a>
+        <span class="file-meta">1530 lines · 38.7 KiB</span>
+      </li>
       <li class="file-row" data-path="sys/net/if_llatbl.c" data-annotated="1">
         <a class="file-name" href="file/sys/net/if_llatbl.c.html">if_llatbl.c</a>
         <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/net/if_llatbl.c.html#annotated">Annotated</a>
         <span class="file-meta">1195 lines · 26.4 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/net/radix.c" data-annotated="1">
+        <a class="file-name" href="file/sys/net/radix.c.html">radix.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/net/radix.c.html#annotated">Annotated</a>
+        <span class="file-meta">1202 lines · 31.3 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/net/route.c" data-annotated="1">
+        <a class="file-name" href="file/sys/net/route.c.html">route.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/net/route.c.html#annotated">Annotated</a>
+        <span class="file-meta">706 lines · 18.2 KiB</span>
+      </li>
+    </ul>
+  </details>
+  <details class="dir-group" data-dir="sys/net/route">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/sys/net/route/index.html" title="Open directory listing">sys/net/route/</a>
+      <span class="dir-count">1 file</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="sys/net/route/route_ctl.c" data-annotated="1">
+        <a class="file-name" href="file/sys/net/route/route_ctl.c.html">route_ctl.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/net/route/route_ctl.c.html#annotated">Annotated</a>
+        <span class="file-meta">1581 lines · 38.9 KiB</span>
+      </li>
+    </ul>
+  </details>
+  <details class="dir-group" data-dir="sys/netinet">
+    <summary>
+      <span class="dir-chevron" aria-hidden="true">▸</span>
+      <a class="dir-path dir-link" href="file/sys/netinet/index.html" title="Open directory listing">sys/netinet/</a>
+      <span class="dir-count">9 files</span>
+    </summary>
+    <ul class="file-list">
+      <li class="file-row" data-path="sys/netinet/if_ether.c" data-annotated="1">
+        <a class="file-name" href="file/sys/netinet/if_ether.c.html">if_ether.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/netinet/if_ether.c.html#annotated">Annotated</a>
+        <span class="file-meta">1529 lines · 41.5 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/netinet/in_fib.c" data-annotated="1">
+        <a class="file-name" href="file/sys/netinet/in_fib.c.html">in_fib.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/netinet/in_fib.c.html#annotated">Annotated</a>
+        <span class="file-meta">333 lines · 8.6 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/netinet/ip_input.c" data-annotated="1">
+        <a class="file-name" href="file/sys/netinet/ip_input.c.html">ip_input.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/netinet/ip_input.c.html#annotated">Annotated</a>
+        <span class="file-meta">1408 lines · 37.1 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/netinet/ip_output.c" data-annotated="1">
+        <a class="file-name" href="file/sys/netinet/ip_output.c.html">ip_output.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/netinet/ip_output.c.html#annotated">Annotated</a>
+        <span class="file-meta">1591 lines · 39.7 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/netinet/tcp_input.c" data-annotated="1">
+        <a class="file-name" href="file/sys/netinet/tcp_input.c.html">tcp_input.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/netinet/tcp_input.c.html#annotated">Annotated</a>
+        <span class="file-meta">4181 lines · 119.4 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/netinet/tcp_output.c" data-annotated="1">
+        <a class="file-name" href="file/sys/netinet/tcp_output.c.html">tcp_output.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/netinet/tcp_output.c.html#annotated">Annotated</a>
+        <span class="file-meta">2176 lines · 61.6 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/netinet/tcp_timer.c" data-annotated="1">
+        <a class="file-name" href="file/sys/netinet/tcp_timer.c.html">tcp_timer.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/netinet/tcp_timer.c.html#annotated">Annotated</a>
+        <span class="file-meta">973 lines · 27.8 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/netinet/tcp_usrreq.c" data-annotated="1">
+        <a class="file-name" href="file/sys/netinet/tcp_usrreq.c.html">tcp_usrreq.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/netinet/tcp_usrreq.c.html#annotated">Annotated</a>
+        <span class="file-meta">3026 lines · 72.6 KiB</span>
+      </li>
+      <li class="file-row" data-path="sys/netinet/udp_usrreq.c" data-annotated="1">
+        <a class="file-name" href="file/sys/netinet/udp_usrreq.c.html">udp_usrreq.c</a>
+        <span class="badge port">Upstream FreeBSD</span> <a class="badge annotated" href="file/sys/netinet/udp_usrreq.c.html#annotated">Annotated</a>
+        <span class="file-meta">1820 lines · 46.2 KiB</span>
       </li>
     </ul>
   </details>

@@ -66,11 +66,11 @@
   </div>
   <div class="file-stats">
     <span class="badge port">Upstream FreeBSD</span>
-    
+     <span class="badge annotated">Annotated</span>
     <span class="pill">C</span>
     <span class="pill">1,202 lines</span>
     <span class="pill">31.3 KiB</span>
-    
+     <span class="pill">Qwen4-35B-A3B</span>
      <span class="pill">page 4/4</span>
   </div>
 </header>
@@ -78,21 +78,66 @@
 <div class="boot-callout">
   <div class="eyebrow">Mirrored upstream FreeBSD 15.2 · unmodified</div>
   <strong>Imported FreeBSD kernel source</strong>
-  <p>Copied unmodified from FreeBSD 15.2 into this repository at <code>sys/net/radix.c</code> for local browsing. No upstream Qwen4-35B-A3B annotation sidecar exists for this file, so it is shown as plain source.</p>
+  <p>Copied unmodified from FreeBSD 15.2 into this repository at <code>sys/net/radix.c</code> for local browsing. The side-by-side annotations are the existing upstream Qwen4 sidecar mirrored at <code>annotations/sys/net/radix.c.annotated.Qwen4-35B-A3B</code>.</p>
   <div style="margin-top:10px"><a class="link" href="https://akhenakh.github.io/freebsd-commented/file/sys/net/radix.c.html" target="_blank" rel="noopener">Open this file on freebsd-commented ↗</a></div>
 </div>
 
 
-
-<div class="code-panel code-panel-single" id="view-source" data-view="source">
-<nav class="pager" aria-label="Pagination">
+<div class="tabs" role="tablist" aria-label="File views">
+  <button class="tab active" type="button" data-tab="annotated" role="tab" aria-selected="true">Side by side</button>
+  <button class="tab" type="button" data-tab="source" role="tab" aria-selected="false">Source</button>
+  <button class="tab" type="button" data-tab="commented" role="tab" aria-selected="false">Commented code</button>
+</div>
+<div class="code-panel" id="view-annotated" data-view="annotated" role="tabpanel">
+  <div class="annotation-note">
+    <span><strong>AI-assisted annotations</strong> — generated with the local <code>Qwen4-35B-A3B</code> model through the <code>freebsd-src-comment</code> annotator, aligned to the original source by line diff. Switch tabs for plain source or the full commented copy.</span>
+    <a class="btn btn-small" href="#source">Plain source view</a>
+  </div>
+  <nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 1,201–1,202 of 1,202</div>
+  <div class="pager-links"><a class="pager-btn" href="radix.c.p3.html?view=annotated" rel="prev">← Prev</a><a class="pager-num" href="radix.c.html?view=annotated">1</a><a class="pager-num" href="radix.c.p2.html?view=annotated">2</a><a class="pager-num" href="radix.c.p3.html?view=annotated">3</a><span class="pager-num current" aria-current="page">4</span></div>
+</nav>
+  <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
+      <div class="diff-row" id="S1201">
+        <a class="diff-ln" href="#S1201" aria-label="Link to line 1201" title="Link to line 1201">1201</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="mi">1</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+      <div class="diff-row" id="S1202">
+        <a class="diff-ln" href="#S1202" aria-label="Link to line 1202" title="Link to line 1202">1202</a>
+        <div class="diff-code"><pre class="line-code"><code><span class="p">}</span></code></pre></div>
+        <div class="diff-ann"></div>
+      </div>
+  </div>
+  <nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 1,201–1,202 of 1,202</div>
+  <div class="pager-links"><a class="pager-btn" href="radix.c.p3.html?view=annotated" rel="prev">← Prev</a><a class="pager-num" href="radix.c.html?view=annotated">1</a><a class="pager-num" href="radix.c.p2.html?view=annotated">2</a><a class="pager-num" href="radix.c.p3.html?view=annotated">3</a><span class="pager-num current" aria-current="page">4</span></div>
+</nav>
+</div>
+<div class="code-panel" id="view-source" data-view="source" role="tabpanel" hidden>
+  <nav class="pager" aria-label="Pagination">
   <div class="pager-info">Lines 1,201–1,202 of 1,202</div>
   <div class="pager-links"><a class="pager-btn" href="radix.c.p3.html?view=source" rel="prev">← Prev</a><a class="pager-num" href="radix.c.html?view=source">1</a><a class="pager-num" href="radix.c.p2.html?view=source">2</a><a class="pager-num" href="radix.c.p3.html?view=source">3</a><span class="pager-num current" aria-current="page">4</span></div>
 </nav>
-<pre class="chroma code-block"><code><span class="sl" id="L1201"><a class="line-link" href="#L1201" aria-label="Link to line 1201" title="Link to line 1201">1201</a><span class="w">	</span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="mi">1</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L1202"><a class="line-link" href="#L1202" aria-label="Link to line 1202" title="Link to line 1202">1202</a><span class="p">}</span></span></code></pre>
-<nav class="pager" aria-label="Pagination">
+  <pre class="chroma code-block"><code><span class="sl" id="L1201"><a class="line-link" href="#L1201" aria-label="Link to line 1201" title="Link to line 1201">1201</a><span class="w">	</span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="mi">1</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L1202"><a class="line-link" href="#L1202" aria-label="Link to line 1202" title="Link to line 1202">1202</a><span class="p">}</span></span></code></pre>
+  <nav class="pager" aria-label="Pagination">
   <div class="pager-info">Lines 1,201–1,202 of 1,202</div>
   <div class="pager-links"><a class="pager-btn" href="radix.c.p3.html?view=source" rel="prev">← Prev</a><a class="pager-num" href="radix.c.html?view=source">1</a><a class="pager-num" href="radix.c.p2.html?view=source">2</a><a class="pager-num" href="radix.c.p3.html?view=source">3</a><span class="pager-num current" aria-current="page">4</span></div>
+</nav>
+</div>
+<div class="code-panel" id="view-commented" data-view="commented" role="tabpanel" hidden>
+  <div class="annotation-note">
+    <span><strong>Commented code</strong> — the full annotated copy with comments inserted. Original code is preserved.</span>
+    <button class="btn btn-small js-show-source" type="button">Plain source view</button>
+  </div>
+  <nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 1,201–1,202 of 1,202</div>
+  <div class="pager-links"><a class="pager-btn" href="radix.c.p3.html?view=commented" rel="prev">← Prev</a><a class="pager-num" href="radix.c.html?view=commented">1</a><a class="pager-num" href="radix.c.p2.html?view=commented">2</a><a class="pager-num" href="radix.c.p3.html?view=commented">3</a><span class="pager-num current" aria-current="page">4</span></div>
+</nav>
+  <pre class="chroma code-block"><code><span class="sl" id="A1822"><a class="line-link" href="#A1822" aria-label="Link to line 1822" title="Link to line 1822">1822</a><span class="w">	</span><span class="k">return</span><span class="w"> </span><span class="p">(</span><span class="mi">1</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="A1823"><a class="line-link" href="#A1823" aria-label="Link to line 1823" title="Link to line 1823">1823</a><span class="p">}</span></span></code></pre>
+  <nav class="pager" aria-label="Pagination">
+  <div class="pager-info">Lines 1,201–1,202 of 1,202</div>
+  <div class="pager-links"><a class="pager-btn" href="radix.c.p3.html?view=commented" rel="prev">← Prev</a><a class="pager-num" href="radix.c.html?view=commented">1</a><a class="pager-num" href="radix.c.p2.html?view=commented">2</a><a class="pager-num" href="radix.c.p3.html?view=commented">3</a><span class="pager-num current" aria-current="page">4</span></div>
 </nav>
 </div>
 <p class="muted page-note">Unmodified upstream FreeBSD 15.2 source mirrored in this repository · full upstream tree at <a href="https://akhenakh.github.io/freebsd-commented/" target="_blank" rel="noopener">freebsd-commented ↗</a>.</p>
