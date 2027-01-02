@@ -96,12 +96,12 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat: kernel allocation is via mbedtls platform. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat: kernel allocation is via mbedtls platform. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_STDLIB_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_STDLIB_H_</span></code></pre></div>
         <div class="diff-ann"><p>Compatibility shim header for the RP2350 build that bridges the standard library<br>
 allocation entry points used by mbedTLS. The leading comment records the key design<br>
 decision: on this target kernel memory allocation is routed through the mbedTLS<br>
@@ -113,44 +113,44 @@ avoids redeclaring the prototypes below.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define _RP2350_STDLIB_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define _RP2350_STDLIB_H_</span></code></pre></div>
         <div class="diff-ann"><p>Guard macro _RP2350_STDLIB_H_. Defined once on first inclusion so subsequent includes<br>
 of this header are skipped.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifdef _POSIX_C_SOURCE</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifdef _POSIX_C_SOURCE</span></code></pre></div>
         <div class="diff-ann"><p>Feature-test macro cleanup. _POSIX_C_SOURCE is undefined here, before <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/types.h.html" target="_blank" rel="noopener">sys/types.h</a> is<br>
 pulled in, so that the system headers do not expose POSIX-only declarations that would<br>
 conflict with the minimal set of types and prototypes this shim provides.</p></div>
       </div>
       <div class="diff-row" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">undef _POSIX_C_SOURCE</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">undef _POSIX_C_SOURCE</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/types.h&gt;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/types.h&gt;</span></code></pre></div>
         <div class="diff-ann"><p>Brings in the basic system types, most importantly size_t, which is the argument type<br>
 of rp_mbedtls_calloc() below. The include index notes this resolves to a<br>
 generated/config header in this tree rather than a literal <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/types.h.html" target="_blank" rel="noopener">sys/types.h</a> source file.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef NULL</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef NULL</span></code></pre></div>
         <div class="diff-ann"><p>Fallback definition of NULL. If the surrounding environment has not already provided<br>
 NULL, it is defined here as ((void *)0) so that callers and the mbedTLS platform code<br>
 can use NULL in pointer contexts without depending on a particular system header.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define NULL ((void *)0)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define NULL ((void *)0)</span></code></pre></div>
         <div class="diff-ann"><p>Defines NULL as the null pointer constant ((void *)0) only if it is not already<br>
 defined. The cast form is used rather than plain 0 so that NULL keeps pointer type in<br>
 assignments and comparisons, which matters for the<br>
@@ -162,12 +162,12 @@ a fallback rather than an authority.</p></div>
       </div>
       <div class="diff-row" id="S10">
         <a class="diff-ln" href="#S10" aria-label="Link to line 10" title="Link to line 10">10</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S11">
         <a class="diff-ln" href="#S11" aria-label="Link to line 11" title="Link to line 11">11</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="kt">void</span><span class="w"> </span><span class="o">*</span><span class="nf">rp_mbedtls_calloc</span><span class="p">(</span><span class="kt">size_t</span><span class="p">,</span><span class="w"> </span><span class="kt">size_t</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="kt">void</span><span class="w"> </span><span class="o">*</span><span class="nf"><a class="ref sym-ref" href="../../../../file/freebsd/sys/arm/rp2350/sshd.c.html#fn-255" data-pop="function rp_mbedtls_calloc&#10;freebsd/sys/arm/rp2350/sshd.c:255&#10;void * rp_mbedtls_calloc(size_t nmemb, size_t size)">rp_mbedtls_calloc</a></span><span class="p">(</span><span class="kt">size_t</span><span class="p">,</span><span class="w"> </span><span class="kt">size_t</span><span class="p">)</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Prototype for the calloc-style allocator used by the mbedTLS platform layer. It takes<br>
 a count and an element size (both size_t) and returns a pointer to zeroed storage, or<br>
 NULL on failure. This is the hook the platform allocation code calls instead of the<br>
@@ -175,14 +175,14 @@ host libc calloc().</p></div>
       </div>
       <div class="diff-row has-annotation" id="S12">
         <a class="diff-ln" href="#S12" aria-label="Link to line 12" title="Link to line 12">12</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="kt">void</span><span class="w"> </span><span class="nf">rp_mbedtls_free</span><span class="p">(</span><span class="kt">void</span><span class="w"> </span><span class="o">*</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../../../file/freebsd/sys/arm/rp2350/sshd.c.html#fn-265" data-pop="function rp_mbedtls_free&#10;freebsd/sys/arm/rp2350/sshd.c:265&#10;void rp_mbedtls_free(void *ptr)">rp_mbedtls_free</a></span><span class="p">(</span><span class="kt">void</span><span class="w"> </span><span class="o">*</span><span class="p">)</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Prototype for the matching deallocator. It takes a pointer previously returned by<br>
 rp_mbedtls_calloc() and releases it. Pairing this with the allocator above keeps the<br>
 mbedTLS platform allocation and free paths consistent on this target.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S13">
         <a class="diff-ln" href="#S13" aria-label="Link to line 13" title="Link to line 13">13</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"><p>End of the include guard, closing the #ifndef started above so that later re-inclusion<br>
 of this header is a no-op.</p></div>
       </div>
@@ -191,7 +191,7 @@ of this header is a no-op.</p></div>
 </div>
 <div class="code-panel" id="view-source" data-view="source" role="tabpanel" hidden>
   
-  <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/* FreeBSD/RP2350 mbedTLS compat: kernel allocation is via mbedtls platform. */</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cp">#</span><span class="cp">ifndef _RP2350_STDLIB_H_</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cp">#</span><span class="cp">define _RP2350_STDLIB_H_</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cp">#</span><span class="cp">ifdef _POSIX_C_SOURCE</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="cp">#</span><span class="cp">undef _POSIX_C_SOURCE</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/types.h&gt;</span></span><span class="sl" id="L8"><a class="line-link" href="#L8" aria-label="Link to line 8" title="Link to line 8">8</a><span class="cp">#</span><span class="cp">ifndef NULL</span></span><span class="sl" id="L9"><a class="line-link" href="#L9" aria-label="Link to line 9" title="Link to line 9">9</a><span class="cp">#</span><span class="cp">define NULL ((void *)0)</span></span><span class="sl" id="L10"><a class="line-link" href="#L10" aria-label="Link to line 10" title="Link to line 10">10</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L11"><a class="line-link" href="#L11" aria-label="Link to line 11" title="Link to line 11">11</a><span class="kt">void</span><span class="w"> </span><span class="o">*</span><span class="nf">rp_mbedtls_calloc</span><span class="p">(</span><span class="kt">size_t</span><span class="p">,</span><span class="w"> </span><span class="kt">size_t</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L12"><a class="line-link" href="#L12" aria-label="Link to line 12" title="Link to line 12">12</a><span class="kt">void</span><span class="w"> </span><span class="nf">rp_mbedtls_free</span><span class="p">(</span><span class="kt">void</span><span class="w"> </span><span class="o">*</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L13"><a class="line-link" href="#L13" aria-label="Link to line 13" title="Link to line 13">13</a><span class="cp">#</span><span class="cp">endif</span></span></code></pre>
+  <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/* FreeBSD/RP2350 mbedTLS compat: kernel allocation is via mbedtls platform. */</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cp">#</span><span class="cp">ifndef _RP2350_STDLIB_H_</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cp">#</span><span class="cp">define _RP2350_STDLIB_H_</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cp">#</span><span class="cp">ifdef _POSIX_C_SOURCE</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="cp">#</span><span class="cp">undef _POSIX_C_SOURCE</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/types.h&gt;</span></span><span class="sl" id="L8"><a class="line-link" href="#L8" aria-label="Link to line 8" title="Link to line 8">8</a><span class="cp">#</span><span class="cp">ifndef NULL</span></span><span class="sl" id="L9"><a class="line-link" href="#L9" aria-label="Link to line 9" title="Link to line 9">9</a><span class="cp">#</span><span class="cp">define NULL ((void *)0)</span></span><span class="sl" id="L10"><a class="line-link" href="#L10" aria-label="Link to line 10" title="Link to line 10">10</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L11"><a class="line-link" href="#L11" aria-label="Link to line 11" title="Link to line 11">11</a><span class="kt">void</span><span class="w"> </span><span class="o">*</span><span class="nf"><a class="ref sym-ref" href="../../../../file/freebsd/sys/arm/rp2350/sshd.c.html#fn-255" data-pop="function rp_mbedtls_calloc&#10;freebsd/sys/arm/rp2350/sshd.c:255&#10;void * rp_mbedtls_calloc(size_t nmemb, size_t size)">rp_mbedtls_calloc</a></span><span class="p">(</span><span class="kt">size_t</span><span class="p">,</span><span class="w"> </span><span class="kt">size_t</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L12"><a class="line-link" href="#L12" aria-label="Link to line 12" title="Link to line 12">12</a><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../../../file/freebsd/sys/arm/rp2350/sshd.c.html#fn-265" data-pop="function rp_mbedtls_free&#10;freebsd/sys/arm/rp2350/sshd.c:265&#10;void rp_mbedtls_free(void *ptr)">rp_mbedtls_free</a></span><span class="p">(</span><span class="kt">void</span><span class="w"> </span><span class="o">*</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L13"><a class="line-link" href="#L13" aria-label="Link to line 13" title="Link to line 13">13</a><span class="cp">#</span><span class="cp">endif</span></span></code></pre>
   
 </div>
 <div class="code-panel" id="view-commented" data-view="commented" role="tabpanel" hidden>

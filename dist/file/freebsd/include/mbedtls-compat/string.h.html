@@ -96,12 +96,12 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat: hide POSIX mode so kernel BSD types are visible. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat: hide POSIX mode so kernel BSD types are visible. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_MBEDTLS_STRING_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_MBEDTLS_STRING_H_</span></code></pre></div>
         <div class="diff-ann"><p>Compatibility shim header for building the mbedTLS sources inside the FreeBSD/RP2350<br>
 tree. Its job is to be pulled in ahead of the mbedTLS headers so that the kernel&#x27;s own<br>
 BSD type and string-function declarations are the ones visible: it clears the POSIX<br>
@@ -117,14 +117,14 @@ redefinition warnings or re-undefine effects.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define _RP2350_MBEDTLS_STRING_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define _RP2350_MBEDTLS_STRING_H_</span></code></pre></div>
         <div class="diff-ann"><p>Guard macro _RP2350_MBEDTLS_STRING_H_, named after the header itself so it cannot<br>
 collide with the upstream mbedTLS string.h guard or with any system header guard in<br>
 the build.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifdef _POSIX_C_SOURCE</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifdef _POSIX_C_SOURCE</span></code></pre></div>
         <div class="diff-ann"><p>Feature-test macro handling. _POSIX_C_SOURCE is defined by the build environment (or<br>
 by mbedTLS&#x27; own configuration headers) to request a POSIX-conforming declaration set;<br>
 in the kernel build that is wrong, because the kernel exposes BSD types and libkern<br>
@@ -135,19 +135,19 @@ defined in the first place.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">undef _POSIX_C_SOURCE</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">undef _POSIX_C_SOURCE</span></code></pre></div>
         <div class="diff-ann"><p>Undefining _POSIX_C_SOURCE here is the actual point of the header: it must happen<br>
 before <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/types.h.html" target="_blank" rel="noopener">sys/types.h</a> is parsed, since feature-test macros are consumed at include time<br>
 and cannot be changed retroactively for an already-processed header.</p></div>
       </div>
       <div class="diff-row" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/types.h&gt;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/types.h&gt;</span></code></pre></div>
         <div class="diff-ann"><p>Supplies the kernel&#x27;s fundamental type definitions - size_t, ssize_t and friends -<br>
 which every mbedTLS prototype in the following code depends on. Including it after the<br>
 _POSIX_C_SOURCE undefine is what makes the BSD-visible type set the one that gets<br>
@@ -155,7 +155,7 @@ declared.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/libkern.h&gt;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/libkern.h&gt;</span></code></pre></div>
         <div class="diff-ann"><p>Supplies the kernel string and memory routine prototypes (bcopy, bzero, bcmp, strcmp,<br>
 strncmp, strlen, strlcpy, memcpy, memmove, memchr, memcmp and related declarations)<br>
 that mbedTLS sources call. This is the kernel implementation side of the shim: the<br>
@@ -164,7 +164,7 @@ code compiled here binds to the kernel&#x27;s own routines.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"><p>Closes the include guard; everything above is only processed on the first inclusion.</p></div>
       </div>
   </div>

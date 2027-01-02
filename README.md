@@ -179,7 +179,11 @@ mirrors of the 39 imported FreeBSD 15.2 kernel sources:
   upstream `Qwen4-35B-A3B` sidecars where available. Files longer than 400
   lines are paginated (`<file>.pN.html`) with the same global
   `#L`/`#S`/`#A` line anchors and the active tab preserved through
-  `?view=annotated|source|commented`. References to the mirrored files open
+  `?view=annotated|source|commented`. C/header source pages have clickable
+  function, type, typedef, macro, field and variable symbols with hover/focus
+  signature popovers (built by the local `scripts/code_symbols.py` analyzer),
+  same-variable binding highlighting on hover/focus, `#fn-<line>` definition
+  anchors, and symbol entries in quick search. References to the mirrored files open
   locally at the exact line; other unmodified FreeBSD references link to
   [akhenakh.github.io/freebsd-commented](https://akhenakh.github.io/freebsd-commented/).
 - **Boot Guide** (`boot.html`) — a curated reading path through how Pico2BSD
@@ -327,7 +331,8 @@ boards/waveshare_rp2350b_plus_w.{h,yaml}  RP2350B 16 MB board header + simulator
 dist/                      GitHub Pages site: source viewer + boot.html/boot-sequence.html at root,
                            demo/ WASM rp2350sim UI, firmware/pico2bsd.elf
 .github/workflows/pages.yml  rebuilds viewer + wasm UI and deploys dist/ to GitHub Pages
-scripts/                   build_site.py + site/ (viewer generator/assets/boot guide + trace);
+scripts/                   build_site.py + code_symbols.py + site/ (viewer generator,
+                           C symbol/binding analyzer, assets, boot guide + trace);
                            annotate_pico2bsd.sh + annotator-content/ (AI annotations);
                            fetch_freebsd.sh; build_wasm_dist.sh/patch; UF2 helper;
                            provision_keys.py; final SSH/flash tests

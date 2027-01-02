@@ -96,12 +96,12 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_TIME_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_TIME_H_</span></code></pre></div>
         <div class="diff-ann"><p>Compatibility shim that exposes just enough of the C time interface for mbedTLS to<br>
 build against the RP2350 (Pico SDK) target. Rather than pulling in the full system<br>
 time.h, it declares only the one entry point the library actually references, time(),<br>
@@ -116,12 +116,12 @@ harmless and avoids redeclaring time() with a conflicting declaration.</p></div>
       </div>
       <div class="diff-row" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define _RP2350_TIME_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define _RP2350_TIME_H_</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifdef _POSIX_C_SOURCE</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifdef _POSIX_C_SOURCE</span></code></pre></div>
         <div class="diff-ann"><p>Feature-test macro cleanup. _POSIX_C_SOURCE is a feature-test macro that changes which<br>
 declarations system headers expose; if the surrounding build has already defined it,<br>
 the declarations pulled in below could be gated or given different visibility than<br>
@@ -131,17 +131,17 @@ unconditionally, independent of how the RP2350 toolchain was configured.</p></di
       </div>
       <div class="diff-row" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">undef _POSIX_C_SOURCE</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">undef _POSIX_C_SOURCE</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/types.h&gt;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/types.h&gt;</span></code></pre></div>
         <div class="diff-ann"><p>Supplies the basic system types used by the prototype below, in particular time_t (the<br>
 arithmetic/calendar time type returned by time()). This is the only real dependency of<br>
 the shim; nothing else from the system headers is needed, which is the point of<br>
@@ -149,7 +149,7 @@ keeping the header this small.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="k">struct</span><span class="w"> </span><span class="nc">tm</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="k">struct</span><span class="w"> </span><span class="nc">tm</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Incomplete-type forward declaration of struct tm. It lets mbedTLS code that only forms<br>
 pointers to, or passes around, a struct tm compile without requiring the full<br>
 structure definition (year, month, mday, ... and any layout assumptions) to be visible<br>
@@ -159,7 +159,7 @@ the code needs it.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="kt">time_t</span><span class="w"> </span><span class="nf">time</span><span class="p">(</span><span class="kt">time_t</span><span class="w"> </span><span class="o">*</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="kt">time_t</span><span class="w"> </span><span class="nf">time</span><span class="p">(</span><span class="kt">time_t</span><span class="w"> </span><span class="o">*</span><span class="p">)</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Prototype for the standard library time(): it returns the current calendar time as a<br>
 time_t counted in seconds since the Epoch, and, when its argument is non-NULL, also<br>
 stores that value through the pointer. Declaring it here rather than including the<br>
@@ -169,7 +169,7 @@ since the definition lives in the target&#x27;s C library and not in this tree.<
       </div>
       <div class="diff-row has-annotation" id="S10">
         <a class="diff-ln" href="#S10" aria-label="Link to line 10" title="Link to line 10">10</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"><p>Closes the include guard opened above.</p></div>
       </div>
   </div>

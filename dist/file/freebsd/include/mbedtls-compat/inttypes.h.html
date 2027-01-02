@@ -96,12 +96,12 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_INTTYPES_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_INTTYPES_H_</span></code></pre></div>
         <div class="diff-ann"><p>Compatibility shim that supplies the C99 printf format-specifier macros mbedTLS<br>
 expects to find in &lt;inttypes.h&gt;. The mbedtls-compat directory is placed on the include<br>
 path for the RP2350/Pico SDK build so that mbedTLS sources which build format strings<br>
@@ -117,12 +117,12 @@ otherwise a compiler that sees both definitions reports a conflicting redefiniti
       </div>
       <div class="diff-row" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define _RP2350_INTTYPES_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define _RP2350_INTTYPES_H_</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;stdint.h&gt;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;stdint.h&gt;</span></code></pre></div>
         <div class="diff-ann"><p>Pulls in the fixed-width integer typedefs (int8_t, int16_t, int32_t, int64_t and the<br>
 uint*_t counterparts) that the format specifiers below have to agree with. This<br>
 resolves to the RP2350 toolchain/sysroot header rather than a file in this source<br>
@@ -131,7 +131,7 @@ which is exactly the assumption the specifiers here encode.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRId8 &quot;d&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRId8 &quot;d&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Signed decimal specifiers. int8_t and int16_t are promoted to int when passed through<br>
 a variadic call such as mbedtls_snprintf(), so the plain &quot;d&quot; conversion is the correct<br>
 one for all three widths. These are string literals so they can be concatenated<br>
@@ -140,7 +140,7 @@ directly into a format string, for example mbedtls_snprintf(buf, len, &quot;rc: 
       </div>
       <div class="diff-row has-annotation" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRId16 &quot;d&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRId16 &quot;d&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Signed decimal conversion for int16_t. Like the 8-bit case, an int16_t is promoted to<br>
 int before the call, so no length modifier is needed and d is the correct conversion;<br>
 supplying ld or hhd here would be wrong for this target and would desynchronise the<br>
@@ -148,74 +148,74 @@ argument list.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRId32 &quot;d&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRId32 &quot;d&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Signed decimal conversion for int32_t. int32_t is int on this 32-bit ARM target, so d<br>
 matches exactly. Note that the standard header uses a different spelling on LP64<br>
 hosts, which makes this literal target-specific rather than portable.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRId64 &quot;lld&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRId64 &quot;lld&quot;</span></code></pre></div>
         <div class="diff-ann"><p>int64_t is long long on this target, so the 64-bit decimal form needs the ll length<br>
 modifier. Dropping it would be a format/type mismatch that -Wformat flags and that<br>
 produces wrong output on platforms where the width differs.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRIu8 &quot;u&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRIu8 &quot;u&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Unsigned decimal conversion for uint8_t. The value is promoted to int (or unsigned<br>
 int) at the call site, so the bare u conversion is correct and no length modifier is<br>
 needed.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S10">
         <a class="diff-ln" href="#S10" aria-label="Link to line 10" title="Link to line 10">10</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRIu16 &quot;u&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRIu16 &quot;u&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Unsigned decimal conversion for uint16_t. The promoted argument type is int/unsigned<br>
 int, so u with no length modifier is the exact match for this target.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S11">
         <a class="diff-ln" href="#S11" aria-label="Link to line 11" title="Link to line 11">11</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRIu32 &quot;u&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRIu32 &quot;u&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Unsigned decimal conversion for uint32_t. uint32_t is unsigned int on this target, so<br>
 u matches without a length modifier; this is the spelling that differs from the LP64<br>
 host headers.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S12">
         <a class="diff-ln" href="#S12" aria-label="Link to line 12" title="Link to line 12">12</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRIu64 &quot;llu&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRIu64 &quot;llu&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Unsigned 64-bit form; same long long assumption as PRId64 above, with the &quot;u&quot;<br>
 conversion instead of &quot;d&quot;.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S13">
         <a class="diff-ln" href="#S13" aria-label="Link to line 13" title="Link to line 13">13</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRIx8 &quot;x&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRIx8 &quot;x&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Lowercase hexadecimal conversion for int8_t/uint8_t. The promoted argument is an int,<br>
 so x needs no length modifier; the macro emits bare hex digits, so callers that want a<br>
 0x prefix must add the # flag to the conversion themselves.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S14">
         <a class="diff-ln" href="#S14" aria-label="Link to line 14" title="Link to line 14">14</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRIx16 &quot;x&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRIx16 &quot;x&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Lowercase hexadecimal conversion for int16_t/uint16_t. Promotion to int makes the<br>
 plain x conversion correct; no h or hh length modifier is used here.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S15">
         <a class="diff-ln" href="#S15" aria-label="Link to line 15" title="Link to line 15">15</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRIx32 &quot;x&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRIx32 &quot;x&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Lowercase hexadecimal conversion for int32_t/uint32_t. The type is int/unsigned int on<br>
 this target, so x is the exact conversion and is the form used for register dumps and<br>
 hex diagnostics.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S16">
         <a class="diff-ln" href="#S16" aria-label="Link to line 16" title="Link to line 16">16</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PRIx64 &quot;llx&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PRIx64 &quot;llx&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Hexadecimal 64-bit form, again with the ll length modifier. Note that no leading 0x is<br>
 included: the conversion is bare, matching the libc PRIx64 spelling, so callers add<br>
 their own prefix if they want one.</p></div>
       </div>
       <div class="diff-row" id="S17">
         <a class="diff-ln" href="#S17" aria-label="Link to line 17" title="Link to line 17">17</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
   </div>

@@ -96,12 +96,12 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Use FreeBSD&#x27;s &lt;sys/stdint.h&gt; for kernel compilation under clang. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* Use FreeBSD&#x27;s &lt;sys/stdint.h&gt; for kernel compilation under clang. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef _PICO2BSD_STDINT_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef _PICO2BSD_STDINT_H_</span></code></pre></div>
         <div class="diff-ann"><p>Compatibility shim header: it exists so that code written against the standard C<br>
 library spelling &lt;stdint.h&gt; still compiles when the translation unit is built as part<br>
 of a FreeBSD kernel, bootloader or base-system build under clang. Instead of<br>
@@ -122,14 +122,14 @@ translation unit, and makes repeated inclusion of this shim harmless.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define _PICO2BSD_STDINT_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define _PICO2BSD_STDINT_H_</span></code></pre></div>
         <div class="diff-ann"><p>Marks the guard as seen before any content is emitted, so a second #include of this<br>
 shim expands to nothing. Nothing here needs to be idempotent beyond that, because the<br>
 only payload is the single #include below, which is itself guarded by &lt;<a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/stdint.h.html" target="_blank" rel="noopener">sys/stdint.h</a>&gt;.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/stdint.h&gt;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/stdint.h&gt;</span></code></pre></div>
         <div class="diff-ann"><p>The entire payload of the shim: pull in &lt;<a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/stdint.h.html" target="_blank" rel="noopener">sys/stdint.h</a>&gt;, which defines the fixed-width<br>
 integer types and their limits (int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t,<br>
 int64_t, uint64_t, the INTn_MIN/INTn_MAX macros, plus ptrdiff_t, intptr_t and<br>
@@ -140,7 +140,7 @@ consistent between this port&#x27;s sources and the surrounding FreeBSD code.</p
       </div>
       <div class="diff-row has-annotation" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"><p>Closes the _PICO2BSD_STDINT_H_ guard opened above; there is no trailing content, so<br>
 nothing else is emitted on a repeat inclusion.</p></div>
       </div>

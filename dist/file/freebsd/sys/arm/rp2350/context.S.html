@@ -101,42 +101,42 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/*-</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/*-</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> *</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> *</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * Cooperative Cortex-M33 context switch for the FreeBSD ULE scheduler.</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * Cooperative Cortex-M33 context switch for the FreeBSD ULE scheduler.</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> *   void rp2350_switch(uint32_t **oldsp, uint32_t *newsp);</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> *   void rp2350_switch(uint32_t **oldsp, uint32_t *newsp);</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> *   void rp2350_throw(uint32_t *newsp) __dead2;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> *   void rp2350_throw(uint32_t *newsp) __dead2;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.syntax</span><span class="w"> </span><span class="no">unified</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.syntax</span><span class="w"> </span><span class="no">unified</span></code></pre></div>
         <div class="diff-ann"><p>Assembly half of the RP2350 (Cortex-M33) machine-dependent layer. It provides the<br>
 cooperative context switch used by the ULE scheduler (rp2350_switch, rp2350_throw),<br>
 the two fork-resume trampolines that release a forked child from Handler mode<br>
@@ -153,31 +153,31 @@ this file.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb</span></code></pre></div>
         <div class="diff-ann"><p>.thumb assembles every following instruction in Thumb state. Cortex-M cores<br>
 execute only Thumb instructions, so there is no ARM-state code anywhere in this<br>
 port.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S10">
         <a class="diff-ln" href="#S10" aria-label="Link to line 10" title="Link to line 10">10</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.text</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.text</span></code></pre></div>
         <div class="diff-ann"><p>.text places the switch and throw routines in the executable code section.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S11">
         <a class="diff-ln" href="#S11" aria-label="Link to line 11" title="Link to line 11">11</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.align</span><span class="w"> </span><span class="mi">2</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.align</span><span class="w"> </span><span class="mi">2</span></code></pre></div>
         <div class="diff-ann"><p>.align 2 aligns the next symbol to a 4-byte boundary, as required for Thumb<br>
 function entry and for the vector/EXC_RETURN machinery that branches into these<br>
 routines.</p></div>
       </div>
       <div class="diff-row" id="S12">
         <a class="diff-ln" href="#S12" aria-label="Link to line 12" title="Link to line 12">12</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S13">
         <a class="diff-ln" href="#S13" aria-label="Link to line 13" title="Link to line 13">13</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">rp2350_switch</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">rp2350_switch</span></code></pre></div>
         <div class="diff-ann"><p>void rp2350_switch(uint32_t **oldsp, uint32_t *newsp) - cooperative context<br>
 switch. r0 is the address of a pointer that receives the outgoing thread&#x27;s stack<br>
 pointer, r1 is the incoming thread&#x27;s saved stack pointer. The routine saves the<br>
@@ -189,17 +189,17 @@ points at a frame laid out exactly as the push below produces.</p></div>
       </div>
       <div class="diff-row" id="S14">
         <a class="diff-ln" href="#S14" aria-label="Link to line 14" title="Link to line 14">14</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">rp2350_switch</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">rp2350_switch</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S15">
         <a class="diff-ln" href="#S15" aria-label="Link to line 15" title="Link to line 15">15</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">rp2350_switch:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">rp2350_switch:</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S16">
         <a class="diff-ln" href="#S16" aria-label="Link to line 16" title="Link to line 16">16</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>push {r4-r11, lr} saves the nine callee-saved registers and the link register - 36<br>
 bytes - onto whichever stack SP currently selects (MSP in Handler mode, PSP in<br>
 Thread mode when CONTROL.SPSEL is set). The saved lr slot is what the matching pop<br>
@@ -208,38 +208,38 @@ the SP value stored next.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S17">
         <a class="diff-ln" href="#S17" aria-label="Link to line 17" title="Link to line 17">17</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r0</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r0</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"><p>str sp, [r0] writes the post-push stack pointer through oldsp; the caller keeps<br>
 this as the thread&#x27;s saved SP and passes it back as newsp when the thread is<br>
 resumed.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S18">
         <a class="diff-ln" href="#S18" aria-label="Link to line 18" title="Link to line 18">18</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="no">r1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="no">r1</span></code></pre></div>
         <div class="diff-ann"><p>mov sp, r1 adopts the incoming thread&#x27;s frame. There is no validation: newsp must<br>
 already point at a 36-byte {r4-r11, lr} frame with the low bits clear, otherwise<br>
 the pop restores garbage and branches to a bad address.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S19">
         <a class="diff-ln" href="#S19" aria-label="Link to line 19" title="Link to line 19">19</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">pc</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">pc</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>pop {r4-r11, pc} restores the new thread&#x27;s callee-saved registers and loads PC<br>
 from the saved lr slot, which holds the return address recorded when that thread<br>
 last switched away. From this instruction the outgoing thread no longer executes.</p></div>
       </div>
       <div class="diff-row" id="S20">
         <a class="diff-ln" href="#S20" aria-label="Link to line 20" title="Link to line 20">20</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">rp2350_switch</span><span class="p">,</span><span class="w"> </span><span class="no">.-rp2350_switch</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">rp2350_switch</span><span class="p">,</span><span class="w"> </span><span class="no">.-rp2350_switch</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S21">
         <a class="diff-ln" href="#S21" aria-label="Link to line 21" title="Link to line 21">21</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S22">
         <a class="diff-ln" href="#S22" aria-label="Link to line 22" title="Link to line 22">22</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">rp2350_throw</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">rp2350_throw</span></code></pre></div>
         <div class="diff-ann"><p>void rp2350_throw(uint32_t *newsp) __dead2 - the same frame adoption as<br>
 rp2350_switch but without pushing or storing the old stack pointer, so the current<br>
 thread&#x27;s context is deliberately abandoned. It is used on paths that never return<br>
@@ -249,64 +249,64 @@ expected to be resumed later.</p></div>
       </div>
       <div class="diff-row" id="S23">
         <a class="diff-ln" href="#S23" aria-label="Link to line 23" title="Link to line 23">23</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">rp2350_throw</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">rp2350_throw</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S24">
         <a class="diff-ln" href="#S24" aria-label="Link to line 24" title="Link to line 24">24</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">rp2350_throw:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">rp2350_throw:</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S25">
         <a class="diff-ln" href="#S25" aria-label="Link to line 25" title="Link to line 25">25</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
         <div class="diff-ann"><p>mov sp, r0 - unlike rp2350_switch there is no push and no store through r0, so<br>
 nothing is left behind for a later resume of this thread.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S26">
         <a class="diff-ln" href="#S26" aria-label="Link to line 26" title="Link to line 26">26</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">pc</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">pc</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>pop {r4-r11, pc} - identical to the switch path: the frame at newsp supplies both<br>
 the registers and the branch target.</p></div>
       </div>
       <div class="diff-row" id="S27">
         <a class="diff-ln" href="#S27" aria-label="Link to line 27" title="Link to line 27">27</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">rp2350_throw</span><span class="p">,</span><span class="w"> </span><span class="no">.-rp2350_throw</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">rp2350_throw</span><span class="p">,</span><span class="w"> </span><span class="no">.-rp2350_throw</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S28">
         <a class="diff-ln" href="#S28" aria-label="Link to line 28" title="Link to line 28">28</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S29">
         <a class="diff-ln" href="#S29" aria-label="Link to line 29" title="Link to line 29">29</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Resume a forked user thread from its saved SVC register frame by building</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* Resume a forked user thread from its saved SVC register frame by building</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S30">
         <a class="diff-ln" href="#S30" aria-label="Link to line 30" title="Link to line 30">30</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * a Thread-mode exception frame and performing an EXC_RETURN.  This is</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * a Thread-mode exception frame and performing an EXC_RETURN.  This is</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S31">
         <a class="diff-ln" href="#S31" aria-label="Link to line 31" title="Link to line 31">31</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * required because fork is invoked from the SVC handler (Handler mode);</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * required because fork is invoked from the SVC handler (Handler mode);</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S32">
         <a class="diff-ln" href="#S32" aria-label="Link to line 32" title="Link to line 32">32</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * jumping straight to userland would leave the CPU with IPSR=SVC active.</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * jumping straight to userland would leave the CPU with IPSR=SVC active.</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S33">
         <a class="diff-ln" href="#S33" aria-label="Link to line 33" title="Link to line 33">33</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * r4 points to struct rp_fork_resume (see vfs.c). */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * r4 points to struct rp_fork_resume (see vfs.c). */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S34">
         <a class="diff-ln" href="#S34" aria-label="Link to line 34" title="Link to line 34">34</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">rp2350_fork_resume</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">rp2350_fork_resume</span></code></pre></div>
         <div class="diff-ann"><p>rp2350_fork_resume releases a forked child that was created from the SVCall handler.<br>
 Because fork runs in Handler mode with IPSR indicating an active SVCall, branching<br>
 straight to userland would leave the exception active; the child must instead be<br>
@@ -319,53 +319,53 @@ interrupts and returns with EXC_RETURN 0xFFFFFFF9 (Thread mode, MSP).</p></div>
       </div>
       <div class="diff-row" id="S35">
         <a class="diff-ln" href="#S35" aria-label="Link to line 35" title="Link to line 35">35</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">rp2350_fork_resume</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">rp2350_fork_resume</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S36">
         <a class="diff-ln" href="#S36" aria-label="Link to line 36" title="Link to line 36">36</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S37">
         <a class="diff-ln" href="#S37" aria-label="Link to line 37" title="Link to line 37">37</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">rp2350_fork_resume:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">rp2350_fork_resume:</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S38">
         <a class="diff-ln" href="#S38" aria-label="Link to line 38" title="Link to line 38">38</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="no">r4</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="no">r4</span></code></pre></div>
         <div class="diff-ann"><p>mov r12, r4 copies the resume record pointer into r12 (the intra-procedure scratch<br>
 register), because r4 itself is reloaded from the record at the end of the<br>
 sequence.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S39">
         <a class="diff-ln" href="#S39" aria-label="Link to line 39" title="Link to line 39">39</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span><span class="w">		</span><span class="cm">/* translated user SP */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span><span class="w">		</span><span class="cm">/* translated user SP */</span></code></pre></div>
         <div class="diff-ann"><p>ldr r0, [r12, #0] loads the translated user stack pointer recorded for the child.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S40">
         <a class="diff-ln" href="#S40" aria-label="Link to line 40" title="Link to line 40">40</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bic</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#7</span><span class="w">		</span><span class="cm">/* align frame base to 8 bytes */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bic</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#7</span><span class="w">		</span><span class="cm">/* align frame base to 8 bytes */</span></code></pre></div>
         <div class="diff-ann"><p>bic r0, r0, #7 clears the low three bits so the frame base is 8-byte aligned, as<br>
 both the AAPCS and the exception frame layout require.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S41">
         <a class="diff-ln" href="#S41" aria-label="Link to line 41" title="Link to line 41">41</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">subs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#32</span><span class="w">		</span><span class="cm">/* fake hardware frame below user SP */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">subs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#32</span><span class="w">		</span><span class="cm">/* fake hardware frame below user SP */</span></code></pre></div>
         <div class="diff-ann"><p>subs r0, r0, #32 reserves the eight-word hardware exception frame immediately<br>
 below the child&#x27;s user stack pointer; the user SP itself is left unchanged.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S42">
         <a class="diff-ln" href="#S42" aria-label="Link to line 42" title="Link to line 42">42</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
         <div class="diff-ann"><p>mov sp, r0 makes that reserved area the current stack. The frame is built on the<br>
 kernel (MSP) stack because the EXC_RETURN used at the end selects MSP as the<br>
 source stack.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S43">
         <a class="diff-ln" href="#S43" aria-label="Link to line 43" title="Link to line 43">43</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#32</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved xPSR */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#32</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved xPSR */</span></code></pre></div>
         <div class="diff-ann"><p>The eight load/store pairs that follow fill the frame in the order the hardware<br>
 expects on exception entry: xPSR at offset 28, PC at 24, LR at 20, r12 at 16, r3<br>
 at 12, r2 at 8, r1 at 4 and r0 at 0. Each value is taken from the matching slot of<br>
@@ -373,131 +373,131 @@ the resume record, which mirrors this ordering.</p></div>
       </div>
       <div class="diff-row" id="S44">
         <a class="diff-ln" href="#S44" aria-label="Link to line 44" title="Link to line 44">44</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#28</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#28</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S45">
         <a class="diff-ln" href="#S45" aria-label="Link to line 45" title="Link to line 45">45</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#28</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved PC after SVC */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#28</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved PC after SVC */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S46">
         <a class="diff-ln" href="#S46" aria-label="Link to line 46" title="Link to line 46">46</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#24</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#24</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S47">
         <a class="diff-ln" href="#S47" aria-label="Link to line 47" title="Link to line 47">47</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#24</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved user LR */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#24</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved user LR */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S48">
         <a class="diff-ln" href="#S48" aria-label="Link to line 48" title="Link to line 48">48</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#20</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#20</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S49">
         <a class="diff-ln" href="#S49" aria-label="Link to line 49" title="Link to line 49">49</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#20</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved r12 */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#20</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved r12 */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S50">
         <a class="diff-ln" href="#S50" aria-label="Link to line 50" title="Link to line 50">50</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#16</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#16</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S51">
         <a class="diff-ln" href="#S51" aria-label="Link to line 51" title="Link to line 51">51</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#16</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved r3 */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#16</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved r3 */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S52">
         <a class="diff-ln" href="#S52" aria-label="Link to line 52" title="Link to line 52">52</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#12</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#12</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S53">
         <a class="diff-ln" href="#S53" aria-label="Link to line 53" title="Link to line 53">53</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#12</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved r2 */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#12</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved r2 */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S54">
         <a class="diff-ln" href="#S54" aria-label="Link to line 54" title="Link to line 54">54</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#8</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#8</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S55">
         <a class="diff-ln" href="#S55" aria-label="Link to line 55" title="Link to line 55">55</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#8</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved r1 */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#8</span><span class="p">]</span><span class="w">		</span><span class="cm">/* saved r1 */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S56">
         <a class="diff-ln" href="#S56" aria-label="Link to line 56" title="Link to line 56">56</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S57">
         <a class="diff-ln" href="#S57" aria-label="Link to line 57" title="Link to line 57">57</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="w">			</span><span class="cm">/* fork returns 0 in the child */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="w">			</span><span class="cm">/* fork returns 0 in the child */</span></code></pre></div>
         <div class="diff-ann"><p>movs r3, #0 forces r0 to zero in the child&#x27;s frame: fork() returns 0 in the child,<br>
 and the exception return loads r0 from this slot the first time the child runs.</p></div>
       </div>
       <div class="diff-row" id="S58">
         <a class="diff-ln" href="#S58" aria-label="Link to line 58" title="Link to line 58">58</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S59">
         <a class="diff-ln" href="#S59" aria-label="Link to line 59" title="Link to line 59">59</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#40</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#40</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"><p>The callee-saved registers r5-r11 are restored from offsets 40..64 and r4 from<br>
 offset 36. r4 is loaded last because r12 still holds the record pointer; after<br>
 these loads the child&#x27;s full register file is in place.</p></div>
       </div>
       <div class="diff-row" id="S60">
         <a class="diff-ln" href="#S60" aria-label="Link to line 60" title="Link to line 60">60</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#44</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#44</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S61">
         <a class="diff-ln" href="#S61" aria-label="Link to line 61" title="Link to line 61">61</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#48</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#48</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S62">
         <a class="diff-ln" href="#S62" aria-label="Link to line 62" title="Link to line 62">62</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r8</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#52</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r8</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#52</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S63">
         <a class="diff-ln" href="#S63" aria-label="Link to line 63" title="Link to line 63">63</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r9</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#56</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r9</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#56</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S64">
         <a class="diff-ln" href="#S64" aria-label="Link to line 64" title="Link to line 64">64</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r10</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#60</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r10</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#60</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S65">
         <a class="diff-ln" href="#S65" aria-label="Link to line 65" title="Link to line 65">65</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r11</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#64</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r11</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#64</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S66">
         <a class="diff-ln" href="#S66" aria-label="Link to line 66" title="Link to line 66">66</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#36</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#36</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S67">
         <a class="diff-ln" href="#S67" aria-label="Link to line 67" title="Link to line 67">67</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cpsie</span><span class="w">	</span><span class="no">i</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cpsie</span><span class="w">	</span><span class="no">i</span></code></pre></div>
         <div class="diff-ann"><p>cpsie i clears CPSR.I so interrupts are enabled before the child runs; without it<br>
 the resumed thread would execute with IRQs masked.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S68">
         <a class="diff-ln" href="#S68" aria-label="Link to line 68" title="Link to line 68">68</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">lr</span><span class="p">,</span><span class="w"> </span><span class="err">=</span><span class="mi">0xfffffff9</span><span class="w">		</span><span class="cm">/* EXC_RETURN: Thread mode, MSP */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">lr</span><span class="p">,</span><span class="w"> </span><span class="err">=</span><span class="mi">0xfffffff9</span><span class="w">		</span><span class="cm">/* EXC_RETURN: Thread mode, MSP */</span></code></pre></div>
         <div class="diff-ann"><p>ldr lr, =0xfffffff9 loads the EXC_RETURN magic value: bit 2 clear selects the MSP,<br>
 bit 3 clear selects Thread mode, and the remaining bits request an integer-only<br>
 register restore with no lazy floating-point state. The assembler places the<br>
@@ -505,7 +505,7 @@ constant in a literal pool.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S69">
         <a class="diff-ln" href="#S69" aria-label="Link to line 69" title="Link to line 69">69</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">lr</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">lr</span></code></pre></div>
         <div class="diff-ann"><p>bx lr with an EXC_RETURN value is not an ordinary branch: the core recognises the<br>
 magic value and performs an exception return, popping the eight-word frame from<br>
 the selected stack into the register file, restoring xPSR and clearing IPSR so the<br>
@@ -513,33 +513,33 @@ child runs in Thread mode with SVCall no longer active.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S70">
         <a class="diff-ln" href="#S70" aria-label="Link to line 70" title="Link to line 70">70</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.ltorg</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.ltorg</span></code></pre></div>
         <div class="diff-ann"><p>.ltorg flushes the pending literal pool into the current section so the<br>
 =0xfffffff9 constant is emitted within reach of the ldr above.</p></div>
       </div>
       <div class="diff-row" id="S71">
         <a class="diff-ln" href="#S71" aria-label="Link to line 71" title="Link to line 71">71</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">rp2350_fork_resume</span><span class="p">,</span><span class="w"> </span><span class="no">.-rp2350_fork_resume</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">rp2350_fork_resume</span><span class="p">,</span><span class="w"> </span><span class="no">.-rp2350_fork_resume</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S72">
         <a class="diff-ln" href="#S72" aria-label="Link to line 72" title="Link to line 72">72</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S73">
         <a class="diff-ln" href="#S73" aria-label="Link to line 73" title="Link to line 73">73</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Resume a forked unprivileged user thread on its PSP stack.  The handler</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* Resume a forked unprivileged user thread on its PSP stack.  The handler</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S74">
         <a class="diff-ln" href="#S74" aria-label="Link to line 74" title="Link to line 74">74</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * builds a PSP exception frame and returns via EXC_RETURN 0xfffffffd. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * builds a PSP exception frame and returns via EXC_RETURN 0xfffffffd. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S75">
         <a class="diff-ln" href="#S75" aria-label="Link to line 75" title="Link to line 75">75</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">rp2350_fork_resume_psp</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">rp2350_fork_resume_psp</span></code></pre></div>
         <div class="diff-ann"><p>rp2350_fork_resume_psp is the unprivileged counterpart of rp2350_fork_resume: the<br>
 child thread runs on its process stack pointer, so the frame is written into the PSP<br>
 stack and the return uses EXC_RETURN 0xfffffffd, whose bit 2 selects PSP instead of<br>
@@ -549,43 +549,43 @@ EXC_RETURN value differ.</p></div>
       </div>
       <div class="diff-row" id="S76">
         <a class="diff-ln" href="#S76" aria-label="Link to line 76" title="Link to line 76">76</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">rp2350_fork_resume_psp</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">rp2350_fork_resume_psp</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S77">
         <a class="diff-ln" href="#S77" aria-label="Link to line 77" title="Link to line 77">77</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S78">
         <a class="diff-ln" href="#S78" aria-label="Link to line 78" title="Link to line 78">78</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">rp2350_fork_resume_psp:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">rp2350_fork_resume_psp:</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S79">
         <a class="diff-ln" href="#S79" aria-label="Link to line 79" title="Link to line 79">79</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="no">r4</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="no">r4</span></code></pre></div>
         <div class="diff-ann"><p>mov r12, r4 - same reason as in the MSP variant: r4 is overwritten from the record<br>
 itself at the end of the sequence.</p></div>
       </div>
       <div class="diff-row" id="S80">
         <a class="diff-ln" href="#S80" aria-label="Link to line 80" title="Link to line 80">80</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span><span class="w">		</span><span class="cm">/* translated user SP */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span><span class="w">		</span><span class="cm">/* translated user SP */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S81">
         <a class="diff-ln" href="#S81" aria-label="Link to line 81" title="Link to line 81">81</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bic</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#7</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bic</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#7</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S82">
         <a class="diff-ln" href="#S82" aria-label="Link to line 82" title="Link to line 82">82</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">subs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#32</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">subs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#32</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S83">
         <a class="diff-ln" href="#S83" aria-label="Link to line 83" title="Link to line 83">83</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">msr</span><span class="w">	</span><span class="no">psp</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">msr</span><span class="w">	</span><span class="no">psp</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
         <div class="diff-ann"><p>msr psp, r0 installs the frame base as the process stack pointer. The stores that<br>
 follow write directly into that PSP stack through the r2 alias, so the frame is<br>
 materialised in the child&#x27;s own stack before the exception return loads SP from<br>
@@ -593,181 +593,181 @@ PSP.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S84">
         <a class="diff-ln" href="#S84" aria-label="Link to line 84" title="Link to line 84">84</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
         <div class="diff-ann"><p>mov r2, r0 keeps the frame base in r2 for the store sequence; r2 is used only as<br>
 an address base and is never clobbered by the ldr r3 / str r3 pairs.</p></div>
       </div>
       <div class="diff-row" id="S85">
         <a class="diff-ln" href="#S85" aria-label="Link to line 85" title="Link to line 85">85</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#32</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#32</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S86">
         <a class="diff-ln" href="#S86" aria-label="Link to line 86" title="Link to line 86">86</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#28</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#28</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S87">
         <a class="diff-ln" href="#S87" aria-label="Link to line 87" title="Link to line 87">87</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#28</span><span class="p">]</span><span class="w">		</span><span class="cm">/* PC */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#28</span><span class="p">]</span><span class="w">		</span><span class="cm">/* PC */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S88">
         <a class="diff-ln" href="#S88" aria-label="Link to line 88" title="Link to line 88">88</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#24</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#24</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S89">
         <a class="diff-ln" href="#S89" aria-label="Link to line 89" title="Link to line 89">89</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#24</span><span class="p">]</span><span class="w">		</span><span class="cm">/* user LR */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#24</span><span class="p">]</span><span class="w">		</span><span class="cm">/* user LR */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S90">
         <a class="diff-ln" href="#S90" aria-label="Link to line 90" title="Link to line 90">90</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#20</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#20</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S91">
         <a class="diff-ln" href="#S91" aria-label="Link to line 91" title="Link to line 91">91</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#20</span><span class="p">]</span><span class="w">		</span><span class="cm">/* r12 */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#20</span><span class="p">]</span><span class="w">		</span><span class="cm">/* r12 */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S92">
         <a class="diff-ln" href="#S92" aria-label="Link to line 92" title="Link to line 92">92</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#16</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#16</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S93">
         <a class="diff-ln" href="#S93" aria-label="Link to line 93" title="Link to line 93">93</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#16</span><span class="p">]</span><span class="w">		</span><span class="cm">/* r3 */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#16</span><span class="p">]</span><span class="w">		</span><span class="cm">/* r3 */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S94">
         <a class="diff-ln" href="#S94" aria-label="Link to line 94" title="Link to line 94">94</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#12</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#12</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S95">
         <a class="diff-ln" href="#S95" aria-label="Link to line 95" title="Link to line 95">95</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#12</span><span class="p">]</span><span class="w">		</span><span class="cm">/* r2 */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#12</span><span class="p">]</span><span class="w">		</span><span class="cm">/* r2 */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S96">
         <a class="diff-ln" href="#S96" aria-label="Link to line 96" title="Link to line 96">96</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#8</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#8</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S97">
         <a class="diff-ln" href="#S97" aria-label="Link to line 97" title="Link to line 97">97</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#8</span><span class="p">]</span><span class="w">		</span><span class="cm">/* r1 */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#8</span><span class="p">]</span><span class="w">		</span><span class="cm">/* r1 */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S98">
         <a class="diff-ln" href="#S98" aria-label="Link to line 98" title="Link to line 98">98</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S99">
         <a class="diff-ln" href="#S99" aria-label="Link to line 99" title="Link to line 99">99</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="w">			</span><span class="cm">/* fork returns 0 in child */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="w">			</span><span class="cm">/* fork returns 0 in child */</span></code></pre></div>
         <div class="diff-ann"><p>movs r3, #0 followed by str r3, [r2, #0] again forces the child&#x27;s r0 to zero so<br>
 that fork() appears to return 0 in the child.</p></div>
       </div>
       <div class="diff-row" id="S100">
         <a class="diff-ln" href="#S100" aria-label="Link to line 100" title="Link to line 100">100</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">str</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S101">
         <a class="diff-ln" href="#S101" aria-label="Link to line 101" title="Link to line 101">101</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#40</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#40</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S102">
         <a class="diff-ln" href="#S102" aria-label="Link to line 102" title="Link to line 102">102</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#44</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#44</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S103">
         <a class="diff-ln" href="#S103" aria-label="Link to line 103" title="Link to line 103">103</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#48</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#48</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S104">
         <a class="diff-ln" href="#S104" aria-label="Link to line 104" title="Link to line 104">104</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r8</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#52</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r8</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#52</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S105">
         <a class="diff-ln" href="#S105" aria-label="Link to line 105" title="Link to line 105">105</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r9</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#56</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r9</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#56</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S106">
         <a class="diff-ln" href="#S106" aria-label="Link to line 106" title="Link to line 106">106</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r10</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#60</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r10</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#60</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S107">
         <a class="diff-ln" href="#S107" aria-label="Link to line 107" title="Link to line 107">107</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r11</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#64</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r11</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#64</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S108">
         <a class="diff-ln" href="#S108" aria-label="Link to line 108" title="Link to line 108">108</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#36</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r12</span><span class="p">,</span><span class="w"> </span><span class="mi">#36</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S109">
         <a class="diff-ln" href="#S109" aria-label="Link to line 109" title="Link to line 109">109</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cpsie</span><span class="w">	</span><span class="no">i</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cpsie</span><span class="w">	</span><span class="no">i</span></code></pre></div>
         <div class="diff-ann"><p>cpsie i enables interrupts before the exception return, matching the MSP variant.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S110">
         <a class="diff-ln" href="#S110" aria-label="Link to line 110" title="Link to line 110">110</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">lr</span><span class="p">,</span><span class="w"> </span><span class="err">=</span><span class="mi">0xfffffffd</span><span class="w">		</span><span class="cm">/* EXC_RETURN: Thread mode, PSP */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">lr</span><span class="p">,</span><span class="w"> </span><span class="err">=</span><span class="mi">0xfffffffd</span><span class="w">		</span><span class="cm">/* EXC_RETURN: Thread mode, PSP */</span></code></pre></div>
         <div class="diff-ann"><p>EXC_RETURN 0xfffffffd: bit 2 set selects the PSP, bit 3 clear selects Thread mode,<br>
 integer-only restore. The core takes SP from PSP rather than from the current MSP.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S111">
         <a class="diff-ln" href="#S111" aria-label="Link to line 111" title="Link to line 111">111</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">lr</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">lr</span></code></pre></div>
         <div class="diff-ann"><p>bx lr triggers the exception return; the hardware loads r0-r3, r12, lr, pc and<br>
 xPSR from the PSP frame built above and resumes the child in Thread mode.</p></div>
       </div>
       <div class="diff-row" id="S112">
         <a class="diff-ln" href="#S112" aria-label="Link to line 112" title="Link to line 112">112</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.ltorg</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.ltorg</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S113">
         <a class="diff-ln" href="#S113" aria-label="Link to line 113" title="Link to line 113">113</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">rp2350_fork_resume_psp</span><span class="p">,</span><span class="w"> </span><span class="no">.-rp2350_fork_resume_psp</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">rp2350_fork_resume_psp</span><span class="p">,</span><span class="w"> </span><span class="no">.-rp2350_fork_resume_psp</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S114">
         <a class="diff-ln" href="#S114" aria-label="Link to line 114" title="Link to line 114">114</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S115">
         <a class="diff-ln" href="#S115" aria-label="Link to line 115" title="Link to line 115">115</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Enter unprivileged userland on a dedicated PSP stack.  r0=entry, r1=top.</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* Enter unprivileged userland on a dedicated PSP stack.  r0=entry, r1=top.</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S116">
         <a class="diff-ln" href="#S116" aria-label="Link to line 116" title="Link to line 116">116</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * This tiny trampoline lives in a dedicated 32-byte MPU region so the</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * This tiny trampoline lives in a dedicated 32-byte MPU region so the</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S117">
         <a class="diff-ln" href="#S117" aria-label="Link to line 117" title="Link to line 117">117</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * instruction fetch after dropping privilege is still mapped. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * instruction fetch after dropping privilege is still mapped. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S118">
         <a class="diff-ln" href="#S118" aria-label="Link to line 118" title="Link to line 118">118</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.section</span><span class="w"> </span><span class="no">.mpu_tramp</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;ax&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.section</span><span class="w"> </span><span class="no">.mpu_tramp</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;ax&quot;</span></code></pre></div>
         <div class="diff-ann"><p>rp_user_enter is the first entry into unprivileged userland: r0 holds the user entry<br>
 point and r1 the top of the user stack. The sequence installs PSP, enables interrupts,<br>
 switches CONTROL to nPRIV|SPSEL and branches to the entry point. Because the CONTROL<br>
@@ -780,109 +780,109 @@ kernel text which unprivileged code may not access.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S119">
         <a class="diff-ln" href="#S119" aria-label="Link to line 119" title="Link to line 119">119</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.balign</span><span class="w"> </span><span class="mi">32</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.balign</span><span class="w"> </span><span class="mi">32</span></code></pre></div>
         <div class="diff-ann"><p>.balign 32 aligns the trampoline to the 32-byte MPU region granularity so a single<br>
 region can describe it exactly.</p></div>
       </div>
       <div class="diff-row" id="S120">
         <a class="diff-ln" href="#S120" aria-label="Link to line 120" title="Link to line 120">120</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">rp_user_enter</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">rp_user_enter</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S121">
         <a class="diff-ln" href="#S121" aria-label="Link to line 121" title="Link to line 121">121</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">rp_user_enter</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">rp_user_enter</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S122">
         <a class="diff-ln" href="#S122" aria-label="Link to line 122" title="Link to line 122">122</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S123">
         <a class="diff-ln" href="#S123" aria-label="Link to line 123" title="Link to line 123">123</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">rp_user_enter:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">rp_user_enter:</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S124">
         <a class="diff-ln" href="#S124" aria-label="Link to line 124" title="Link to line 124">124</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">msr</span><span class="w">	</span><span class="no">psp</span><span class="p">,</span><span class="w"> </span><span class="no">r1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">msr</span><span class="w">	</span><span class="no">psp</span><span class="p">,</span><span class="w"> </span><span class="no">r1</span></code></pre></div>
         <div class="diff-ann"><p>msr psp, r1 installs the top of the user stack as the process stack pointer;<br>
 userland then runs with SPSEL selecting PSP.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S125">
         <a class="diff-ln" href="#S125" aria-label="Link to line 125" title="Link to line 125">125</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">isb</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">isb</span></code></pre></div>
         <div class="diff-ann"><p>isb forces an instruction synchronization barrier so the PSP write is complete and<br>
 observed before the privilege change below.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S126">
         <a class="diff-ln" href="#S126" aria-label="Link to line 126" title="Link to line 126">126</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cpsie</span><span class="w">	</span><span class="no">i</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cpsie</span><span class="w">	</span><span class="no">i</span></code></pre></div>
         <div class="diff-ann"><p>cpsie i enables interrupts; userland runs with IRQs enabled and relies on the<br>
 SysTick and USBCTRL vectors in this file.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S127">
         <a class="diff-ln" href="#S127" aria-label="Link to line 127" title="Link to line 127">127</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#3</span><span class="w">			</span><span class="cm">/* CONTROL.nPRIV | SPSEL */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#3</span><span class="w">			</span><span class="cm">/* CONTROL.nPRIV | SPSEL */</span></code></pre></div>
         <div class="diff-ann"><p>movs r2, #3 builds the CONTROL value: bit 0 (nPRIV) drops to unprivileged level<br>
 and bit 1 (SPSEL) selects the PSP as the active stack pointer for Thread mode.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S128">
         <a class="diff-ln" href="#S128" aria-label="Link to line 128" title="Link to line 128">128</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">msr</span><span class="w">	</span><span class="no">control</span><span class="p">,</span><span class="w"> </span><span class="no">r2</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">msr</span><span class="w">	</span><span class="no">control</span><span class="p">,</span><span class="w"> </span><span class="no">r2</span></code></pre></div>
         <div class="diff-ann"><p>msr control, r2 performs the privilege drop. From the next executed instruction<br>
 the core is unprivileged, so everything after this point must live in memory the<br>
 MPU still permits.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S129">
         <a class="diff-ln" href="#S129" aria-label="Link to line 129" title="Link to line 129">129</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">isb</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">isb</span></code></pre></div>
         <div class="diff-ann"><p>isb after the CONTROL write is required: it ensures subsequent instructions<br>
 execute with the new privilege level and stack selection instead of stale pipeline<br>
 state.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S130">
         <a class="diff-ln" href="#S130" aria-label="Link to line 130" title="Link to line 130">130</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">r0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">r0</span></code></pre></div>
         <div class="diff-ann"><p>bx r0 transfers control to the user entry point, unprivileged and on PSP. There is<br>
 no return path through here - userland comes back only through SVC_Handler.</p></div>
       </div>
       <div class="diff-row" id="S131">
         <a class="diff-ln" href="#S131" aria-label="Link to line 131" title="Link to line 131">131</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">rp_user_enter</span><span class="p">,</span><span class="w"> </span><span class="no">.-rp_user_enter</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">rp_user_enter</span><span class="p">,</span><span class="w"> </span><span class="no">.-rp_user_enter</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S132">
         <a class="diff-ln" href="#S132" aria-label="Link to line 132" title="Link to line 132">132</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.space</span><span class="w">	</span><span class="mi">32</span><span class="w"> </span><span class="p">-</span><span class="w"> </span><span class="p">(.</span><span class="w"> </span><span class="p">-</span><span class="w"> </span><span class="no">rp_user_enter</span><span class="p">)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.space</span><span class="w">	</span><span class="mi">32</span><span class="w"> </span><span class="p">-</span><span class="w"> </span><span class="p">(.</span><span class="w"> </span><span class="p">-</span><span class="w"> </span><span class="no">rp_user_enter</span><span class="p">)</span></code></pre></div>
         <div class="diff-ann"><p>.space 32 - (. - rp_user_enter) pads the trampoline out to exactly 32 bytes so it<br>
 occupies one whole MPU region and does not spill into following memory that may<br>
 not be mapped for unprivileged access.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S133">
         <a class="diff-ln" href="#S133" aria-label="Link to line 133" title="Link to line 133">133</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.text</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.text</span></code></pre></div>
         <div class="diff-ann"><p>.text returns to the normal code section for the exception vectors below.</p></div>
       </div>
       <div class="diff-row" id="S134">
         <a class="diff-ln" href="#S134" aria-label="Link to line 134" title="Link to line 134">134</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S135">
         <a class="diff-ln" href="#S135" aria-label="Link to line 135" title="Link to line 135">135</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Cortex-M33 SVCall: save r4-r11, pass a pointer to the saved register</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* Cortex-M33 SVCall: save r4-r11, pass a pointer to the saved register</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S136">
         <a class="diff-ln" href="#S136" aria-label="Link to line 136" title="Link to line 136">136</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * frame to the C syscall dispatcher, then exception-return. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * frame to the C syscall dispatcher, then exception-return. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S137">
         <a class="diff-ln" href="#S137" aria-label="Link to line 137" title="Link to line 137">137</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">SVC_Handler</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">SVC_Handler</span></code></pre></div>
         <div class="diff-ann"><p>SVC_Handler is the SVCall vector (exception 11). On entry the hardware has already<br>
 stacked r0-r3, r12, lr, pc and xPSR on the thread&#x27;s stack and set IPSR to 11. The<br>
 handler adds the callee-saved r4-r11 and lr on the kernel stack and hands both frame<br>
@@ -892,34 +892,34 @@ EXC_RETURN value still held in lr to return to Thread mode.</p></div>
       </div>
       <div class="diff-row" id="S138">
         <a class="diff-ln" href="#S138" aria-label="Link to line 138" title="Link to line 138">138</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">SVC_Handler</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">SVC_Handler</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S139">
         <a class="diff-ln" href="#S139" aria-label="Link to line 139" title="Link to line 139">139</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S140">
         <a class="diff-ln" href="#S140" aria-label="Link to line 140" title="Link to line 140">140</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">SVC_Handler:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">SVC_Handler:</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S141">
         <a class="diff-ln" href="#S141" aria-label="Link to line 141" title="Link to line 141">141</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span><span class="w">		</span><span class="cm">/* kernel stack (MSP) */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span><span class="w">		</span><span class="cm">/* kernel stack (MSP) */</span></code></pre></div>
         <div class="diff-ann"><p>push {r4-r11, lr} builds the kernel-side frame on MSP (36 bytes). The pointer to<br>
 it is what the C dispatcher receives in r0, so it can inspect or adjust the<br>
 registers saved on the syscall path.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S142">
         <a class="diff-ln" href="#S142" aria-label="Link to line 142" title="Link to line 142">142</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">sp</span><span class="w">			</span><span class="cm">/* saved r4-r11, lr */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">sp</span><span class="w">			</span><span class="cm">/* saved r4-r11, lr */</span></code></pre></div>
         <div class="diff-ann"><p>mov r0, sp passes the kernel frame as the first argument to the dispatcher.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S143">
         <a class="diff-ln" href="#S143" aria-label="Link to line 143" title="Link to line 143">143</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mrs</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">psp</span><span class="w">			</span><span class="cm">/* user hardware frame */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mrs</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">psp</span><span class="w">			</span><span class="cm">/* user hardware frame */</span></code></pre></div>
         <div class="diff-ann"><p>mrs r1, psp reads the process stack pointer, which is where the hardware stacked<br>
 the user frame. This assumes SVCall is only ever taken from unprivileged Thread<br>
 mode, the invariant of this port&#x27;s syscall path. The second argument lets the<br>
@@ -927,46 +927,46 @@ dispatcher read and update the user context&#x27;s r0-r3, r12, lr and xPSR.</p><
       </div>
       <div class="diff-row has-annotation" id="S144">
         <a class="diff-ln" href="#S144" aria-label="Link to line 144" title="Link to line 144">144</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">rp_svc_dispatch</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">rp_svc_dispatch</span></code></pre></div>
         <div class="diff-ann"><p>bl rp_svc_dispatch calls the C syscall dispatcher. It must preserve r4-r11 and<br>
 leave lr holding the EXC_RETURN value so the pop/bx sequence below can perform the<br>
 exception return.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S145">
         <a class="diff-ln" href="#S145" aria-label="Link to line 145" title="Link to line 145">145</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>pop {r4-r11, lr} restores the kernel frame and reloads the EXC_RETURN value into<br>
 lr.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S146">
         <a class="diff-ln" href="#S146" aria-label="Link to line 146" title="Link to line 146">146</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cpsie</span><span class="w">	</span><span class="no">i</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cpsie</span><span class="w">	</span><span class="no">i</span></code></pre></div>
         <div class="diff-ann"><p>cpsie i re-enables interrupts before returning to userland.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S147">
         <a class="diff-ln" href="#S147" aria-label="Link to line 147" title="Link to line 147">147</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">lr</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">lr</span></code></pre></div>
         <div class="diff-ann"><p>bx lr with the EXC_RETURN value performs the exception return, restoring the user<br>
 frame from PSP and clearing IPSR.</p></div>
       </div>
       <div class="diff-row" id="S148">
         <a class="diff-ln" href="#S148" aria-label="Link to line 148" title="Link to line 148">148</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">SVC_Handler</span><span class="p">,</span><span class="w"> </span><span class="no">.-SVC_Handler</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">SVC_Handler</span><span class="p">,</span><span class="w"> </span><span class="no">.-SVC_Handler</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S149">
         <a class="diff-ln" href="#S149" aria-label="Link to line 149" title="Link to line 149">149</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S150">
         <a class="diff-ln" href="#S150" aria-label="Link to line 150" title="Link to line 150">150</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Cortex-M33 SysTick hardware tick and PendSV reschedule hook. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* Cortex-M33 SysTick hardware tick and PendSV reschedule hook. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S151">
         <a class="diff-ln" href="#S151" aria-label="Link to line 151" title="Link to line 151">151</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">systick_handler</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">systick_handler</span></code></pre></div>
         <div class="diff-ann"><p>systick_handler is the SysTick exception vector, the source of the periodic hardware<br>
 tick that drives timekeeping and, through the scheduler, preemption. Only lr is saved<br>
 because the C handler rp2350_systick_isr follows the AAPCS and preserves r4-r11<br>
@@ -975,48 +975,48 @@ the exception return.</p></div>
       </div>
       <div class="diff-row" id="S152">
         <a class="diff-ln" href="#S152" aria-label="Link to line 152" title="Link to line 152">152</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">systick_handler</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">systick_handler</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S153">
         <a class="diff-ln" href="#S153" aria-label="Link to line 153" title="Link to line 153">153</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S154">
         <a class="diff-ln" href="#S154" aria-label="Link to line 154" title="Link to line 154">154</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">systick_handler:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">systick_handler:</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S155">
         <a class="diff-ln" href="#S155" aria-label="Link to line 155" title="Link to line 155">155</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">lr</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">lr</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>push {lr} keeps the EXC_RETURN value across the C call; nothing else needs saving.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S156">
         <a class="diff-ln" href="#S156" aria-label="Link to line 156" title="Link to line 156">156</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">rp2350_systick_isr</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">rp2350_systick_isr</span></code></pre></div>
         <div class="diff-ann"><p>bl rp2350_systick_isr performs the tick work in C.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S157">
         <a class="diff-ln" href="#S157" aria-label="Link to line 157" title="Link to line 157">157</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">pc</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">pc</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>pop {pc} loads PC from the saved EXC_RETURN, which is the exception return back to<br>
 whatever was interrupted.</p></div>
       </div>
       <div class="diff-row" id="S158">
         <a class="diff-ln" href="#S158" aria-label="Link to line 158" title="Link to line 158">158</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">systick_handler</span><span class="p">,</span><span class="w"> </span><span class="no">.-systick_handler</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">systick_handler</span><span class="p">,</span><span class="w"> </span><span class="no">.-systick_handler</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S159">
         <a class="diff-ln" href="#S159" aria-label="Link to line 159" title="Link to line 159">159</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S160">
         <a class="diff-ln" href="#S160" aria-label="Link to line 160" title="Link to line 160">160</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">pendsv_handler</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">pendsv_handler</span></code></pre></div>
         <div class="diff-ann"><p>pendsv_handler is the PendSV vector, the standard place to perform a preemptive<br>
 context switch on Cortex-M: PendSV is pended by the scheduler and runs at the<br>
 lowest interrupt priority, so the switch happens only after all other interrupt<br>
@@ -1026,85 +1026,85 @@ outgoing thread and arranges the incoming one.</p></div>
       </div>
       <div class="diff-row" id="S161">
         <a class="diff-ln" href="#S161" aria-label="Link to line 161" title="Link to line 161">161</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">pendsv_handler</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">pendsv_handler</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S162">
         <a class="diff-ln" href="#S162" aria-label="Link to line 162" title="Link to line 162">162</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S163">
         <a class="diff-ln" href="#S163" aria-label="Link to line 163" title="Link to line 163">163</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">pendsv_handler:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">pendsv_handler:</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S164">
         <a class="diff-ln" href="#S164" aria-label="Link to line 164" title="Link to line 164">164</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>push {r4-r11, lr} saves the callee-saved registers and the EXC_RETURN value on the<br>
 current kernel stack (36 bytes).</p></div>
       </div>
       <div class="diff-row has-annotation" id="S165">
         <a class="diff-ln" href="#S165" aria-label="Link to line 165" title="Link to line 165">165</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">sp</span><span class="w">			</span><span class="cm">/* saved r4-r11, EXC_RETURN */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">sp</span><span class="w">			</span><span class="cm">/* saved r4-r11, EXC_RETURN */</span></code></pre></div>
         <div class="diff-ann"><p>mov r0, sp - first argument: pointer to the saved r4-r11 and to the EXC_RETURN<br>
 value.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S166">
         <a class="diff-ln" href="#S166" aria-label="Link to line 166" title="Link to line 166">166</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mrs</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">psp</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mrs</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">psp</span></code></pre></div>
         <div class="diff-ann"><p>mrs r1, psp - second argument: the interrupted thread&#x27;s process stack, i.e. the<br>
 user hardware frame, so the C code can save or adjust it.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S167">
         <a class="diff-ln" href="#S167" aria-label="Link to line 167" title="Link to line 167">167</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">rp2350_pendsv_preempt</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">rp2350_pendsv_preempt</span></code></pre></div>
         <div class="diff-ann"><p>bl rp2350_pendsv_preempt saves the current thread context and selects the next<br>
 one. If it switches SP onto another thread&#x27;s kernel stack, the pop below resumes<br>
 that thread&#x27;s registers rather than this one&#x27;s.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S168">
         <a class="diff-ln" href="#S168" aria-label="Link to line 168" title="Link to line 168">168</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r11</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>pop {r4-r11, lr} restores from whatever stack SP points at when the call returns,<br>
 and reloads the EXC_RETURN value.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S169">
         <a class="diff-ln" href="#S169" aria-label="Link to line 169" title="Link to line 169">169</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cpsie</span><span class="w">	</span><span class="no">i</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cpsie</span><span class="w">	</span><span class="no">i</span></code></pre></div>
         <div class="diff-ann"><p>cpsie i re-enables interrupts, then bx lr performs the exception return using the<br>
 EXC_RETURN value; the hardware restores the frame of whichever thread is now<br>
 current.</p></div>
       </div>
       <div class="diff-row" id="S170">
         <a class="diff-ln" href="#S170" aria-label="Link to line 170" title="Link to line 170">170</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">lr</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">lr</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S171">
         <a class="diff-ln" href="#S171" aria-label="Link to line 171" title="Link to line 171">171</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">pendsv_handler</span><span class="p">,</span><span class="w"> </span><span class="no">.-pendsv_handler</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">pendsv_handler</span><span class="p">,</span><span class="w"> </span><span class="no">.-pendsv_handler</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S172">
         <a class="diff-ln" href="#S172" aria-label="Link to line 172" title="Link to line 172">172</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S173">
         <a class="diff-ln" href="#S173" aria-label="Link to line 173" title="Link to line 173">173</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* RP2350 USBCTRL_IRQ (NVIC IRQ 14): service setup/buffer events promptly so</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* RP2350 USBCTRL_IRQ (NVIC IRQ 14): service setup/buffer events promptly so</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S174">
         <a class="diff-ln" href="#S174" aria-label="Link to line 174" title="Link to line 174">174</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * the host sees a responsive device even while a kernel thread busy-waits. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * the host sees a responsive device even while a kernel thread busy-waits. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S175">
         <a class="diff-ln" href="#S175" aria-label="Link to line 175" title="Link to line 175">175</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">usbctrl_irq_handler</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">usbctrl_irq_handler</span></code></pre></div>
         <div class="diff-ann"><p>usbctrl_irq_handler is the NVIC IRQ 14 (USBCTRL_IRQ) vector for the RP2350 USB<br>
 controller. It exists so setup and buffer events are serviced by interrupt rather than<br>
 polled, keeping the USB CDC ACM console used by this port responsive even while a<br>
@@ -1113,41 +1113,41 @@ rp_usb_cdc_irq.</p></div>
       </div>
       <div class="diff-row" id="S176">
         <a class="diff-ln" href="#S176" aria-label="Link to line 176" title="Link to line 176">176</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">usbctrl_irq_handler</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">usbctrl_irq_handler</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S177">
         <a class="diff-ln" href="#S177" aria-label="Link to line 177" title="Link to line 177">177</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S178">
         <a class="diff-ln" href="#S178" aria-label="Link to line 178" title="Link to line 178">178</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">usbctrl_irq_handler:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">usbctrl_irq_handler:</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S179">
         <a class="diff-ln" href="#S179" aria-label="Link to line 179" title="Link to line 179">179</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>push {r4, lr} saves the link register (holding the EXC_RETURN value) and r4;<br>
 pushing two registers also keeps SP 8-byte aligned as the AAPCS requires at a call<br>
 boundary.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S180">
         <a class="diff-ln" href="#S180" aria-label="Link to line 180" title="Link to line 180">180</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">rp_usb_cdc_irq</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">rp_usb_cdc_irq</span></code></pre></div>
         <div class="diff-ann"><p>bl rp_usb_cdc_irq services the controller in C: handling setup and buffer events<br>
 for the USB CDC ACM console.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S181">
         <a class="diff-ln" href="#S181" aria-label="Link to line 181" title="Link to line 181">181</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="no">pc</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="no">pc</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>pop {r4, pc} restores r4 and loads PC from the saved EXC_RETURN, returning from<br>
 the interrupt.</p></div>
       </div>
       <div class="diff-row" id="S182">
         <a class="diff-ln" href="#S182" aria-label="Link to line 182" title="Link to line 182">182</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">usbctrl_irq_handler</span><span class="p">,</span><span class="w"> </span><span class="no">.-usbctrl_irq_handler</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">usbctrl_irq_handler</span><span class="p">,</span><span class="w"> </span><span class="no">.-usbctrl_irq_handler</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
   </div>

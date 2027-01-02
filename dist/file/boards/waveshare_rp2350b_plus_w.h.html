@@ -96,32 +96,32 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/*</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/*</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * Pico SDK board header for the Waveshare RP2350B-Plus-W.</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * Pico SDK board header for the Waveshare RP2350B-Plus-W.</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * RP2350B (QFN80, 48 GPIO), 16 MB flash, CYW43439 on GP36-GP39.</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * RP2350B (QFN80, 48 GPIO), 16 MB flash, CYW43439 on GP36-GP39.</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef _BOARDS_WAVESHARE_RP2350B_PLUS_W_H</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef _BOARDS_WAVESHARE_RP2350B_PLUS_W_H</span></code></pre></div>
         <div class="diff-ann"><p>Board definition header for the Waveshare RP2350B-Plus-W, written in the Pico SDK<br>
 board-header form: it is pulled in when the build selects this board and it supplies<br>
 both CMake variables (through the pico_board_cmake_set helpers) and preprocessor<br>
@@ -139,17 +139,17 @@ warnings.</p></div>
       </div>
       <div class="diff-row" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define _BOARDS_WAVESHARE_RP2350B_PLUS_W_H</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define _BOARDS_WAVESHARE_RP2350B_PLUS_W_H</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="n">pico_board_cmake_set</span><span class="p">(</span><span class="n">PICO_PLATFORM</span><span class="p">,</span><span class="w"> </span><span class="n">rp2350</span><span class="p">)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="n">pico_board_cmake_set</span><span class="p">(</span><span class="n">PICO_PLATFORM</span><span class="p">,</span><span class="w"> </span><span class="n">rp2350</span><span class="p">)</span></code></pre></div>
         <div class="diff-ann"><p>Forces the CMake platform variable to rp2350. PICO_PLATFORM selects the SDK&#x27;s<br>
 per-platform source tree, startup files, linker scripts and peripheral drivers, so it<br>
 is a physical property of the chip rather than a user choice; the forcing form is used<br>
@@ -158,7 +158,7 @@ wrong platform.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S10">
         <a class="diff-ln" href="#S10" aria-label="Link to line 10" title="Link to line 10">10</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="n">pico_board_cmake_set</span><span class="p">(</span><span class="n">PICO_CYW43_SUPPORTED</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="n">pico_board_cmake_set</span><span class="p">(</span><span class="n">PICO_CYW43_SUPPORTED</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span></code></pre></div>
         <div class="diff-ann"><p>PICO_CYW43_SUPPORTED=1 tells the SDK build that this board carries an on-board<br>
 Cypress/Infineon CYW43 radio and that the CYW43 driver plus its SDIO transport should<br>
 be compiled in. Without it the Wi-Fi support code is excluded even though the CYW43_*<br>
@@ -166,29 +166,29 @@ pin macros below are present, so this flag and the wiring block must agree.</p><
       </div>
       <div class="diff-row" id="S11">
         <a class="diff-ln" href="#S11" aria-label="Link to line 11" title="Link to line 11">11</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S12">
         <a class="diff-ln" href="#S12" aria-label="Link to line 12" title="Link to line 12">12</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define WAVESHARE_RP2350B_PLUS_W</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define WAVESHARE_RP2350B_PLUS_W</span></code></pre></div>
         <div class="diff-ann"><p>Board identity macro. Board-specific code (radio power sequencing, LEDs, board init)<br>
 tests this with #ifdef to select behaviour for this board without depending on the<br>
 PICO_BOARD string, which is a build-time name rather than a compile-time constant.</p></div>
       </div>
       <div class="diff-row" id="S13">
         <a class="diff-ln" href="#S13" aria-label="Link to line 13" title="Link to line 13">13</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S14">
         <a class="diff-ln" href="#S14" aria-label="Link to line 14" title="Link to line 14">14</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* --- RP2350 variant --- */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* --- RP2350 variant --- */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S15">
         <a class="diff-ln" href="#S15" aria-label="Link to line 15" title="Link to line 15">15</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO_RP2350A 0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO_RP2350A 0</span></code></pre></div>
         <div class="diff-ann"><p>PICO_RP2350A is forced to 0 to record that this board is populated with an RP2350B.<br>
 SDK code that needs to know which RP2350 variant it was built for (the two differ in<br>
 package and available GPIO) reads this macro and takes the RP2350B path; because the<br>
@@ -196,17 +196,17 @@ RP2350A name is never defined here, no both-defined state is possible.</p></div>
       </div>
       <div class="diff-row" id="S16">
         <a class="diff-ln" href="#S16" aria-label="Link to line 16" title="Link to line 16">16</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S17">
         <a class="diff-ln" href="#S17" aria-label="Link to line 17" title="Link to line 17">17</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* --- UART --- */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* --- UART --- */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S18">
         <a class="diff-ln" href="#S18" aria-label="Link to line 18" title="Link to line 18">18</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART</span></code></pre></div>
         <div class="diff-ann"><p>Console UART defaults. UART0 is used, with its transmit pin on GP0 and receive pin on<br>
 GP1, which are the board&#x27;s serial header pins. Each macro is individually guarded so a<br>
 build can move the console to UART1 or to different GPIOs by defining the macros<br>
@@ -216,7 +216,7 @@ select.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S19">
         <a class="diff-ln" href="#S19" aria-label="Link to line 19" title="Link to line 19">19</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART 0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART 0</span></code></pre></div>
         <div class="diff-ann"><p>PICO_DEFAULT_UART selects which of the RP2350&#x27;s two UART peripherals the SDK treats as<br>
 this board&#x27;s console. Setting it to 0 makes every default-UART consumer - the<br>
 hardware_uart instance used by stdio_uart, the bootrom console handoff and any code<br>
@@ -228,17 +228,17 @@ selector, not a pad number.</p></div>
       </div>
       <div class="diff-row" id="S20">
         <a class="diff-ln" href="#S20" aria-label="Link to line 20" title="Link to line 20">20</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S21">
         <a class="diff-ln" href="#S21" aria-label="Link to line 21" title="Link to line 21">21</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART_TX_PIN</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART_TX_PIN</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S22">
         <a class="diff-ln" href="#S22" aria-label="Link to line 22" title="Link to line 22">22</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART_TX_PIN 0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART_TX_PIN 0</span></code></pre></div>
         <div class="diff-ann"><p>GP0 is the pad that UART0&#x27;s transmit function is muxed to on RP2350, and it is the pad<br>
 the board&#x27;s USB-UART bridge receives console output on. The macro holds a bare GPIO<br>
 number rather than a pin mask; the SDK&#x27;s UART setup code (uart_init() and the tx/rx<br>
@@ -248,17 +248,17 @@ build-time override.</p></div>
       </div>
       <div class="diff-row" id="S23">
         <a class="diff-ln" href="#S23" aria-label="Link to line 23" title="Link to line 23">23</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S24">
         <a class="diff-ln" href="#S24" aria-label="Link to line 24" title="Link to line 24">24</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART_RX_PIN</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART_RX_PIN</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S25">
         <a class="diff-ln" href="#S25" aria-label="Link to line 25" title="Link to line 25">25</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART_RX_PIN 1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART_RX_PIN 1</span></code></pre></div>
         <div class="diff-ann"><p>GP1 is the pad muxed to UART0&#x27;s receive function, completing the console pair with<br>
 PICO_DEFAULT_UART_TX_PIN on GP0. Like the TX pin it is a plain GPIO number handed to<br>
 the SDK&#x27;s UART pin-muxing code; the #ifndef guard lets a board variant or build flag<br>
@@ -267,22 +267,22 @@ hardware) without touching this header.</p></div>
       </div>
       <div class="diff-row" id="S26">
         <a class="diff-ln" href="#S26" aria-label="Link to line 26" title="Link to line 26">26</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S27">
         <a class="diff-ln" href="#S27" aria-label="Link to line 27" title="Link to line 27">27</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S28">
         <a class="diff-ln" href="#S28" aria-label="Link to line 28" title="Link to line 28">28</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* --- Flash --- */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* --- Flash --- */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S29">
         <a class="diff-ln" href="#S29" aria-label="Link to line 29" title="Link to line 29">29</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO_BOOT_STAGE2_CHOOSE_W25Q080 1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO_BOOT_STAGE2_CHOOSE_W25Q080 1</span></code></pre></div>
         <div class="diff-ann"><p>Selects the second-stage bootloader variant whose flash initialisation routine is<br>
 linked in. Boot stage 2 runs from SRAM straight after the bootrom and must issue the<br>
 flash-specific unlock and XIP-entry sequence before the image can execute in place, so<br>
@@ -291,7 +291,7 @@ this board chooses the Winbond W25Q family sequence.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S30">
         <a class="diff-ln" href="#S30" aria-label="Link to line 30" title="Link to line 30">30</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef PICO_FLASH_SPI_CLKDIV</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef PICO_FLASH_SPI_CLKDIV</span></code></pre></div>
         <div class="diff-ann"><p>PICO_FLASH_SPI_CLKDIV is a divider applied to the system clock to derive the clock<br>
 driven on the serial flash interface during early execute-in-place access. The default<br>
 of 2 is conservative, tolerating long traces and unverified flash timing; it is a<br>
@@ -300,7 +300,7 @@ raise it for a faster boot.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S31">
         <a class="diff-ln" href="#S31" aria-label="Link to line 31" title="Link to line 31">31</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO_FLASH_SPI_CLKDIV 2</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO_FLASH_SPI_CLKDIV 2</span></code></pre></div>
         <div class="diff-ann"><p>Divisor applied to the system clock to derive the SSI/QSPI clock used for<br>
 execute-in-place access to the on-board flash. The SDK&#x27;s flash code programs the SSI<br>
 clock divider from this value, so it has to stay within the frequency the<br>
@@ -311,12 +311,12 @@ be used when a board runs the CPU faster than the default assumes.</p></div>
       </div>
       <div class="diff-row" id="S32">
         <a class="diff-ln" href="#S32" aria-label="Link to line 32" title="Link to line 32">32</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S33">
         <a class="diff-ln" href="#S33" aria-label="Link to line 33" title="Link to line 33">33</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="n">pico_board_cmake_set_default</span><span class="p">(</span><span class="n">PICO_FLASH_SIZE_BYTES</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="mi">16</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">1024</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">1024</span><span class="p">)</span><span class="p">)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="n">pico_board_cmake_set_default</span><span class="p">(</span><span class="n"><a class="ref sym-ref" href="../../file/boards/waveshare_rp2350b_plus_w.h.html#L35" data-pop="macro PICO_FLASH_SIZE_BYTES&#10;boards/waveshare_rp2350b_plus_w.h:35&#10;#define PICO_FLASH_SIZE_BYTES (16 * 1024 * 1024)">PICO_FLASH_SIZE_BYTES</a></span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="mi">16</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">1024</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">1024</span><span class="p">)</span><span class="p">)</span></code></pre></div>
         <div class="diff-ann"><p>Two forms of the same fact. The CMake call publishes PICO_FLASH_SIZE_BYTES to the<br>
 build system, where it sizes the flash regions in the linker script and the offsets<br>
 used by the SDK&#x27;s flash mapping code; the #ifndef block below supplies the identical<br>
@@ -326,12 +326,12 @@ device.</p></div>
       </div>
       <div class="diff-row" id="S34">
         <a class="diff-ln" href="#S34" aria-label="Link to line 34" title="Link to line 34">34</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef PICO_FLASH_SIZE_BYTES</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef PICO_FLASH_SIZE_BYTES</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S35">
         <a class="diff-ln" href="#S35" aria-label="Link to line 35" title="Link to line 35">35</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO_FLASH_SIZE_BYTES (16 * 1024 * 1024)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO_FLASH_SIZE_BYTES (16 * 1024 * 1024)</span></code></pre></div>
         <div class="diff-ann"><p>Total size of the on-board SPI flash in bytes, 16 MiB on this board. The SDK uses it<br>
 to bound flash read/write/erase operations, to lay out the flash regions produced by<br>
 the linker memory map, and as the geometry hint for boot stage 2, so it must match the<br>
@@ -342,22 +342,22 @@ when the header is included outside a CMake-driven build.</p></div>
       </div>
       <div class="diff-row" id="S36">
         <a class="diff-ln" href="#S36" aria-label="Link to line 36" title="Link to line 36">36</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S37">
         <a class="diff-ln" href="#S37" aria-label="Link to line 37" title="Link to line 37">37</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S38">
         <a class="diff-ln" href="#S38" aria-label="Link to line 38" title="Link to line 38">38</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* --- CYW43439 wiring (GP36..GP39) --- */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* --- CYW43439 wiring (GP36..GP39) --- */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S39">
         <a class="diff-ln" href="#S39" aria-label="Link to line 39" title="Link to line 39">39</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef CYW43_PIN_WL_DYNAMIC</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef CYW43_PIN_WL_DYNAMIC</span></code></pre></div>
         <div class="diff-ann"><p>CYW43_PIN_WL_DYNAMIC=0 declares that the radio&#x27;s SDIO pins are fixed by this board<br>
 rather than assigned dynamically at run time. With dynamic pin handling disabled the<br>
 driver takes the CYW43_DEFAULT_PIN_WL_* constants below verbatim, which is the normal<br>
@@ -365,7 +365,7 @@ case for wiring that is etched into the board and cannot change.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S40">
         <a class="diff-ln" href="#S40" aria-label="Link to line 40" title="Link to line 40">40</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define CYW43_PIN_WL_DYNAMIC 0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define CYW43_PIN_WL_DYNAMIC 0</span></code></pre></div>
         <div class="diff-ann"><p>Switch in the cyw43 driver that chooses between compile-time and runtime assignment of<br>
 the Wi-Fi sideband GPIOs. With 0, the driver treats the CYW43_DEFAULT_PIN_WL_*<br>
 constants below as fixed wiring and configures those pads once during interface<br>
@@ -376,34 +376,34 @@ to dynamic assignment.</p></div>
       </div>
       <div class="diff-row" id="S41">
         <a class="diff-ln" href="#S41" aria-label="Link to line 41" title="Link to line 41">41</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S42">
         <a class="diff-ln" href="#S42" aria-label="Link to line 42" title="Link to line 42">42</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_REG_ON</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_REG_ON</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S43">
         <a class="diff-ln" href="#S43" aria-label="Link to line 43" title="Link to line 43">43</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_REG_ON 36u</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_REG_ON 36u</span></code></pre></div>
         <div class="diff-ann"><p>GP36 drives the radio&#x27;s WL_REG_ON input, the active-high enable that must be asserted<br>
 before the CYW43439 will respond on SDIO. The unsigned suffix keeps the pin number in<br>
 the integer type the SDK&#x27;s GPIO helpers expect.</p></div>
       </div>
       <div class="diff-row" id="S44">
         <a class="diff-ln" href="#S44" aria-label="Link to line 44" title="Link to line 44">44</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S45">
         <a class="diff-ln" href="#S45" aria-label="Link to line 45" title="Link to line 45">45</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_DATA_OUT</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_DATA_OUT</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S46">
         <a class="diff-ln" href="#S46" aria-label="Link to line 46" title="Link to line 46">46</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_DATA_OUT 37u</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_DATA_OUT 37u</span></code></pre></div>
         <div class="diff-ann"><p>GP37 carries three logical roles at once: SDIO data out, data in and host wake. The<br>
 SDIO bus uses a single bidirectional data line, so the same GPIO is reported for both<br>
 directions, and host wake is mapped to the same pin so no extra GPIO is reserved for<br>
@@ -412,17 +412,17 @@ with the radio.</p></div>
       </div>
       <div class="diff-row" id="S47">
         <a class="diff-ln" href="#S47" aria-label="Link to line 47" title="Link to line 47">47</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S48">
         <a class="diff-ln" href="#S48" aria-label="Link to line 48" title="Link to line 48">48</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_DATA_IN</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_DATA_IN</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S49">
         <a class="diff-ln" href="#S49" aria-label="Link to line 49" title="Link to line 49">49</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_DATA_IN 37u</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_DATA_IN 37u</span></code></pre></div>
         <div class="diff-ann"><p>GP37 is the SDIO data line in the direction toward the RP2350. On this board the same<br>
 physical pad carries the data-out direction and the host-wake signal as well, which is<br>
 why CYW43_DEFAULT_PIN_WL_DATA_OUT, this macro and CYW43_DEFAULT_PIN_WL_HOST_WAKE all<br>
@@ -431,17 +431,17 @@ interface to the CYW43439.</p></div>
       </div>
       <div class="diff-row" id="S50">
         <a class="diff-ln" href="#S50" aria-label="Link to line 50" title="Link to line 50">50</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S51">
         <a class="diff-ln" href="#S51" aria-label="Link to line 51" title="Link to line 51">51</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_HOST_WAKE</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_HOST_WAKE</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S52">
         <a class="diff-ln" href="#S52" aria-label="Link to line 52" title="Link to line 52">52</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_HOST_WAKE 37u</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_HOST_WAKE 37u</span></code></pre></div>
         <div class="diff-ann"><p>Out-of-band interrupt line asserted by the CYW43439 to signal the host, wired here to<br>
 GP37 and therefore shared with the SDIO data lines. The driver uses this pin number<br>
 when it configures the wake line as part of interface and power-management setup;<br>
@@ -450,50 +450,50 @@ consistently with the data-line configuration above.</p></div>
       </div>
       <div class="diff-row" id="S53">
         <a class="diff-ln" href="#S53" aria-label="Link to line 53" title="Link to line 53">53</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S54">
         <a class="diff-ln" href="#S54" aria-label="Link to line 54" title="Link to line 54">54</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_CLOCK</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_CLOCK</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S55">
         <a class="diff-ln" href="#S55" aria-label="Link to line 55" title="Link to line 55">55</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_CLOCK 39u</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_CLOCK 39u</span></code></pre></div>
         <div class="diff-ann"><p>GP39 is the SDIO clock driven by the RP2350 towards the CYW43439; it is the signal<br>
 whose signal quality and timing bound the SDIO clock rate the driver may select.</p></div>
       </div>
       <div class="diff-row" id="S56">
         <a class="diff-ln" href="#S56" aria-label="Link to line 56" title="Link to line 56">56</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S57">
         <a class="diff-ln" href="#S57" aria-label="Link to line 57" title="Link to line 57">57</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_CS</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_CS</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S58">
         <a class="diff-ln" href="#S58" aria-label="Link to line 58" title="Link to line 58">58</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_CS 38u</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_CS 38u</span></code></pre></div>
         <div class="diff-ann"><p>GP38 is the SDIO command/chip-select line. Together with the pins above this gives the<br>
 GP36-GP39 block noted in the header comment: enable on GP36, data and wake on GP37, CS<br>
 on GP38, clock on GP39.</p></div>
       </div>
       <div class="diff-row" id="S59">
         <a class="diff-ln" href="#S59" aria-label="Link to line 59" title="Link to line 59">59</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S60">
         <a class="diff-ln" href="#S60" aria-label="Link to line 60" title="Link to line 60">60</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef CYW43_WL_GPIO_COUNT</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef CYW43_WL_GPIO_COUNT</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S61">
         <a class="diff-ln" href="#S61" aria-label="Link to line 61" title="Link to line 61">61</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define CYW43_WL_GPIO_COUNT 3</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define CYW43_WL_GPIO_COUNT 3</span></code></pre></div>
         <div class="diff-ann"><p>CYW43_WL_GPIO_COUNT=3 states how many of the radio&#x27;s general purpose WL_GPIO lines the<br>
 driver exports (WL_GPIO0 through WL_GPIO2). The count bounds the driver&#x27;s GPIO<br>
 bookkeeping and is what board code iterates over when it wants to observe or drive<br>
@@ -501,34 +501,34 @@ radio pins.</p></div>
       </div>
       <div class="diff-row" id="S62">
         <a class="diff-ln" href="#S62" aria-label="Link to line 62" title="Link to line 62">62</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S63">
         <a class="diff-ln" href="#S63" aria-label="Link to line 63" title="Link to line 63">63</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef CYW43_WL_GPIO_LED_PIN</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef CYW43_WL_GPIO_LED_PIN</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S64">
         <a class="diff-ln" href="#S64" aria-label="Link to line 64" title="Link to line 64">64</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define CYW43_WL_GPIO_LED_PIN 0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define CYW43_WL_GPIO_LED_PIN 0</span></code></pre></div>
         <div class="diff-ann"><p>WL_GPIO0 is designated as the LED line, so board code wanting a radio-driven indicator<br>
 uses this index instead of hard-coding 0 and can be changed independently of the SDIO<br>
 wiring above.</p></div>
       </div>
       <div class="diff-row" id="S65">
         <a class="diff-ln" href="#S65" aria-label="Link to line 65" title="Link to line 65">65</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S66">
         <a class="diff-ln" href="#S66" aria-label="Link to line 66" title="Link to line 66">66</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S67">
         <a class="diff-ln" href="#S67" aria-label="Link to line 67" title="Link to line 67">67</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="n">pico_board_cmake_set_default</span><span class="p">(</span><span class="n">PICO_RP2350_A2_SUPPORTED</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="n">pico_board_cmake_set_default</span><span class="p">(</span><span class="n"><a class="ref sym-ref" href="../../file/boards/waveshare_rp2350b_plus_w.h.html#L69" data-pop="macro PICO_RP2350_A2_SUPPORTED&#10;boards/waveshare_rp2350b_plus_w.h:69&#10;#define PICO_RP2350_A2_SUPPORTED 1">PICO_RP2350_A2_SUPPORTED</a></span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span></code></pre></div>
         <div class="diff-ann"><p>Announces that this board may be populated with an RP2350 A2 stepping device, so SDK<br>
 code guarded on this macro is compiled in. As with the flash size above, the value is<br>
 published to CMake with the defaulting form and repeated as a preprocessor macro; the<br>
@@ -537,12 +537,12 @@ stepping.</p></div>
       </div>
       <div class="diff-row" id="S68">
         <a class="diff-ln" href="#S68" aria-label="Link to line 68" title="Link to line 68">68</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef PICO_RP2350_A2_SUPPORTED</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef PICO_RP2350_A2_SUPPORTED</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S69">
         <a class="diff-ln" href="#S69" aria-label="Link to line 69" title="Link to line 69">69</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO_RP2350_A2_SUPPORTED 1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO_RP2350_A2_SUPPORTED 1</span></code></pre></div>
         <div class="diff-ann"><p>Declares that this board is expected to run on RP2350 silicon revision A2 or later, so<br>
 the SDK compiles in the support that revision requires. As with the other board<br>
 settings it is published twice: pico_board_cmake_set_default() on line 67 exports the<br>
@@ -552,17 +552,17 @@ for earlier revisions only.</p></div>
       </div>
       <div class="diff-row" id="S70">
         <a class="diff-ln" href="#S70" aria-label="Link to line 70" title="Link to line 70">70</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S71">
         <a class="diff-ln" href="#S71" aria-label="Link to line 71" title="Link to line 71">71</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S72">
         <a class="diff-ln" href="#S72" aria-label="Link to line 72" title="Link to line 72">72</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif </span><span class="cm">/* _BOARDS_WAVESHARE_RP2350B_PLUS_W_H */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif </span><span class="cm">/* _BOARDS_WAVESHARE_RP2350B_PLUS_W_H */</span></code></pre></div>
         <div class="diff-ann"><p>End of the include guard opened at the top of this header.</p></div>
       </div>
   </div>
@@ -570,7 +570,7 @@ for earlier revisions only.</p></div>
 </div>
 <div class="code-panel" id="view-source" data-view="source" role="tabpanel" hidden>
   
-  <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/*</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cm"> * Pico SDK board header for the Waveshare RP2350B-Plus-W.</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cm"> * RP2350B (QFN80, 48 GPIO), 16 MB flash, CYW43439 on GP36-GP39.</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="cm"> */</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="cp">#</span><span class="cp">ifndef _BOARDS_WAVESHARE_RP2350B_PLUS_W_H</span></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cp">#</span><span class="cp">define _BOARDS_WAVESHARE_RP2350B_PLUS_W_H</span></span><span class="sl" id="L8"><a class="line-link" href="#L8" aria-label="Link to line 8" title="Link to line 8">8</a></span><span class="sl" id="L9"><a class="line-link" href="#L9" aria-label="Link to line 9" title="Link to line 9">9</a><span class="n">pico_board_cmake_set</span><span class="p">(</span><span class="n">PICO_PLATFORM</span><span class="p">,</span><span class="w"> </span><span class="n">rp2350</span><span class="p">)</span></span><span class="sl" id="L10"><a class="line-link" href="#L10" aria-label="Link to line 10" title="Link to line 10">10</a><span class="n">pico_board_cmake_set</span><span class="p">(</span><span class="n">PICO_CYW43_SUPPORTED</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span></span><span class="sl" id="L11"><a class="line-link" href="#L11" aria-label="Link to line 11" title="Link to line 11">11</a></span><span class="sl" id="L12"><a class="line-link" href="#L12" aria-label="Link to line 12" title="Link to line 12">12</a><span class="cp">#</span><span class="cp">define WAVESHARE_RP2350B_PLUS_W</span></span><span class="sl" id="L13"><a class="line-link" href="#L13" aria-label="Link to line 13" title="Link to line 13">13</a></span><span class="sl" id="L14"><a class="line-link" href="#L14" aria-label="Link to line 14" title="Link to line 14">14</a><span class="cm">/* --- RP2350 variant --- */</span></span><span class="sl" id="L15"><a class="line-link" href="#L15" aria-label="Link to line 15" title="Link to line 15">15</a><span class="cp">#</span><span class="cp">define PICO_RP2350A 0</span></span><span class="sl" id="L16"><a class="line-link" href="#L16" aria-label="Link to line 16" title="Link to line 16">16</a></span><span class="sl" id="L17"><a class="line-link" href="#L17" aria-label="Link to line 17" title="Link to line 17">17</a><span class="cm">/* --- UART --- */</span></span><span class="sl" id="L18"><a class="line-link" href="#L18" aria-label="Link to line 18" title="Link to line 18">18</a><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART</span></span><span class="sl" id="L19"><a class="line-link" href="#L19" aria-label="Link to line 19" title="Link to line 19">19</a><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART 0</span></span><span class="sl" id="L20"><a class="line-link" href="#L20" aria-label="Link to line 20" title="Link to line 20">20</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L21"><a class="line-link" href="#L21" aria-label="Link to line 21" title="Link to line 21">21</a><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART_TX_PIN</span></span><span class="sl" id="L22"><a class="line-link" href="#L22" aria-label="Link to line 22" title="Link to line 22">22</a><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART_TX_PIN 0</span></span><span class="sl" id="L23"><a class="line-link" href="#L23" aria-label="Link to line 23" title="Link to line 23">23</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L24"><a class="line-link" href="#L24" aria-label="Link to line 24" title="Link to line 24">24</a><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART_RX_PIN</span></span><span class="sl" id="L25"><a class="line-link" href="#L25" aria-label="Link to line 25" title="Link to line 25">25</a><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART_RX_PIN 1</span></span><span class="sl" id="L26"><a class="line-link" href="#L26" aria-label="Link to line 26" title="Link to line 26">26</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L27"><a class="line-link" href="#L27" aria-label="Link to line 27" title="Link to line 27">27</a></span><span class="sl" id="L28"><a class="line-link" href="#L28" aria-label="Link to line 28" title="Link to line 28">28</a><span class="cm">/* --- Flash --- */</span></span><span class="sl" id="L29"><a class="line-link" href="#L29" aria-label="Link to line 29" title="Link to line 29">29</a><span class="cp">#</span><span class="cp">define PICO_BOOT_STAGE2_CHOOSE_W25Q080 1</span></span><span class="sl" id="L30"><a class="line-link" href="#L30" aria-label="Link to line 30" title="Link to line 30">30</a><span class="cp">#</span><span class="cp">ifndef PICO_FLASH_SPI_CLKDIV</span></span><span class="sl" id="L31"><a class="line-link" href="#L31" aria-label="Link to line 31" title="Link to line 31">31</a><span class="cp">#</span><span class="cp">define PICO_FLASH_SPI_CLKDIV 2</span></span><span class="sl" id="L32"><a class="line-link" href="#L32" aria-label="Link to line 32" title="Link to line 32">32</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L33"><a class="line-link" href="#L33" aria-label="Link to line 33" title="Link to line 33">33</a><span class="n">pico_board_cmake_set_default</span><span class="p">(</span><span class="n">PICO_FLASH_SIZE_BYTES</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="mi">16</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">1024</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">1024</span><span class="p">)</span><span class="p">)</span></span><span class="sl" id="L34"><a class="line-link" href="#L34" aria-label="Link to line 34" title="Link to line 34">34</a><span class="cp">#</span><span class="cp">ifndef PICO_FLASH_SIZE_BYTES</span></span><span class="sl" id="L35"><a class="line-link" href="#L35" aria-label="Link to line 35" title="Link to line 35">35</a><span class="cp">#</span><span class="cp">define PICO_FLASH_SIZE_BYTES (16 * 1024 * 1024)</span></span><span class="sl" id="L36"><a class="line-link" href="#L36" aria-label="Link to line 36" title="Link to line 36">36</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L37"><a class="line-link" href="#L37" aria-label="Link to line 37" title="Link to line 37">37</a></span><span class="sl" id="L38"><a class="line-link" href="#L38" aria-label="Link to line 38" title="Link to line 38">38</a><span class="cm">/* --- CYW43439 wiring (GP36..GP39) --- */</span></span><span class="sl" id="L39"><a class="line-link" href="#L39" aria-label="Link to line 39" title="Link to line 39">39</a><span class="cp">#</span><span class="cp">ifndef CYW43_PIN_WL_DYNAMIC</span></span><span class="sl" id="L40"><a class="line-link" href="#L40" aria-label="Link to line 40" title="Link to line 40">40</a><span class="cp">#</span><span class="cp">define CYW43_PIN_WL_DYNAMIC 0</span></span><span class="sl" id="L41"><a class="line-link" href="#L41" aria-label="Link to line 41" title="Link to line 41">41</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L42"><a class="line-link" href="#L42" aria-label="Link to line 42" title="Link to line 42">42</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_REG_ON</span></span><span class="sl" id="L43"><a class="line-link" href="#L43" aria-label="Link to line 43" title="Link to line 43">43</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_REG_ON 36u</span></span><span class="sl" id="L44"><a class="line-link" href="#L44" aria-label="Link to line 44" title="Link to line 44">44</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L45"><a class="line-link" href="#L45" aria-label="Link to line 45" title="Link to line 45">45</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_DATA_OUT</span></span><span class="sl" id="L46"><a class="line-link" href="#L46" aria-label="Link to line 46" title="Link to line 46">46</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_DATA_OUT 37u</span></span><span class="sl" id="L47"><a class="line-link" href="#L47" aria-label="Link to line 47" title="Link to line 47">47</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L48"><a class="line-link" href="#L48" aria-label="Link to line 48" title="Link to line 48">48</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_DATA_IN</span></span><span class="sl" id="L49"><a class="line-link" href="#L49" aria-label="Link to line 49" title="Link to line 49">49</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_DATA_IN 37u</span></span><span class="sl" id="L50"><a class="line-link" href="#L50" aria-label="Link to line 50" title="Link to line 50">50</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L51"><a class="line-link" href="#L51" aria-label="Link to line 51" title="Link to line 51">51</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_HOST_WAKE</span></span><span class="sl" id="L52"><a class="line-link" href="#L52" aria-label="Link to line 52" title="Link to line 52">52</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_HOST_WAKE 37u</span></span><span class="sl" id="L53"><a class="line-link" href="#L53" aria-label="Link to line 53" title="Link to line 53">53</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L54"><a class="line-link" href="#L54" aria-label="Link to line 54" title="Link to line 54">54</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_CLOCK</span></span><span class="sl" id="L55"><a class="line-link" href="#L55" aria-label="Link to line 55" title="Link to line 55">55</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_CLOCK 39u</span></span><span class="sl" id="L56"><a class="line-link" href="#L56" aria-label="Link to line 56" title="Link to line 56">56</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L57"><a class="line-link" href="#L57" aria-label="Link to line 57" title="Link to line 57">57</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_CS</span></span><span class="sl" id="L58"><a class="line-link" href="#L58" aria-label="Link to line 58" title="Link to line 58">58</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_CS 38u</span></span><span class="sl" id="L59"><a class="line-link" href="#L59" aria-label="Link to line 59" title="Link to line 59">59</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L60"><a class="line-link" href="#L60" aria-label="Link to line 60" title="Link to line 60">60</a><span class="cp">#</span><span class="cp">ifndef CYW43_WL_GPIO_COUNT</span></span><span class="sl" id="L61"><a class="line-link" href="#L61" aria-label="Link to line 61" title="Link to line 61">61</a><span class="cp">#</span><span class="cp">define CYW43_WL_GPIO_COUNT 3</span></span><span class="sl" id="L62"><a class="line-link" href="#L62" aria-label="Link to line 62" title="Link to line 62">62</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L63"><a class="line-link" href="#L63" aria-label="Link to line 63" title="Link to line 63">63</a><span class="cp">#</span><span class="cp">ifndef CYW43_WL_GPIO_LED_PIN</span></span><span class="sl" id="L64"><a class="line-link" href="#L64" aria-label="Link to line 64" title="Link to line 64">64</a><span class="cp">#</span><span class="cp">define CYW43_WL_GPIO_LED_PIN 0</span></span><span class="sl" id="L65"><a class="line-link" href="#L65" aria-label="Link to line 65" title="Link to line 65">65</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L66"><a class="line-link" href="#L66" aria-label="Link to line 66" title="Link to line 66">66</a></span><span class="sl" id="L67"><a class="line-link" href="#L67" aria-label="Link to line 67" title="Link to line 67">67</a><span class="n">pico_board_cmake_set_default</span><span class="p">(</span><span class="n">PICO_RP2350_A2_SUPPORTED</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span></span><span class="sl" id="L68"><a class="line-link" href="#L68" aria-label="Link to line 68" title="Link to line 68">68</a><span class="cp">#</span><span class="cp">ifndef PICO_RP2350_A2_SUPPORTED</span></span><span class="sl" id="L69"><a class="line-link" href="#L69" aria-label="Link to line 69" title="Link to line 69">69</a><span class="cp">#</span><span class="cp">define PICO_RP2350_A2_SUPPORTED 1</span></span><span class="sl" id="L70"><a class="line-link" href="#L70" aria-label="Link to line 70" title="Link to line 70">70</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L71"><a class="line-link" href="#L71" aria-label="Link to line 71" title="Link to line 71">71</a></span><span class="sl" id="L72"><a class="line-link" href="#L72" aria-label="Link to line 72" title="Link to line 72">72</a><span class="cp">#</span><span class="cp">endif </span><span class="cm">/* _BOARDS_WAVESHARE_RP2350B_PLUS_W_H */</span></span></code></pre>
+  <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/*</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cm"> * Pico SDK board header for the Waveshare RP2350B-Plus-W.</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cm"> * RP2350B (QFN80, 48 GPIO), 16 MB flash, CYW43439 on GP36-GP39.</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="cm"> */</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="cp">#</span><span class="cp">ifndef _BOARDS_WAVESHARE_RP2350B_PLUS_W_H</span></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cp">#</span><span class="cp">define _BOARDS_WAVESHARE_RP2350B_PLUS_W_H</span></span><span class="sl" id="L8"><a class="line-link" href="#L8" aria-label="Link to line 8" title="Link to line 8">8</a></span><span class="sl" id="L9"><a class="line-link" href="#L9" aria-label="Link to line 9" title="Link to line 9">9</a><span class="n">pico_board_cmake_set</span><span class="p">(</span><span class="n">PICO_PLATFORM</span><span class="p">,</span><span class="w"> </span><span class="n">rp2350</span><span class="p">)</span></span><span class="sl" id="L10"><a class="line-link" href="#L10" aria-label="Link to line 10" title="Link to line 10">10</a><span class="n">pico_board_cmake_set</span><span class="p">(</span><span class="n">PICO_CYW43_SUPPORTED</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span></span><span class="sl" id="L11"><a class="line-link" href="#L11" aria-label="Link to line 11" title="Link to line 11">11</a></span><span class="sl" id="L12"><a class="line-link" href="#L12" aria-label="Link to line 12" title="Link to line 12">12</a><span class="cp">#</span><span class="cp">define WAVESHARE_RP2350B_PLUS_W</span></span><span class="sl" id="L13"><a class="line-link" href="#L13" aria-label="Link to line 13" title="Link to line 13">13</a></span><span class="sl" id="L14"><a class="line-link" href="#L14" aria-label="Link to line 14" title="Link to line 14">14</a><span class="cm">/* --- RP2350 variant --- */</span></span><span class="sl" id="L15"><a class="line-link" href="#L15" aria-label="Link to line 15" title="Link to line 15">15</a><span class="cp">#</span><span class="cp">define PICO_RP2350A 0</span></span><span class="sl" id="L16"><a class="line-link" href="#L16" aria-label="Link to line 16" title="Link to line 16">16</a></span><span class="sl" id="L17"><a class="line-link" href="#L17" aria-label="Link to line 17" title="Link to line 17">17</a><span class="cm">/* --- UART --- */</span></span><span class="sl" id="L18"><a class="line-link" href="#L18" aria-label="Link to line 18" title="Link to line 18">18</a><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART</span></span><span class="sl" id="L19"><a class="line-link" href="#L19" aria-label="Link to line 19" title="Link to line 19">19</a><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART 0</span></span><span class="sl" id="L20"><a class="line-link" href="#L20" aria-label="Link to line 20" title="Link to line 20">20</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L21"><a class="line-link" href="#L21" aria-label="Link to line 21" title="Link to line 21">21</a><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART_TX_PIN</span></span><span class="sl" id="L22"><a class="line-link" href="#L22" aria-label="Link to line 22" title="Link to line 22">22</a><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART_TX_PIN 0</span></span><span class="sl" id="L23"><a class="line-link" href="#L23" aria-label="Link to line 23" title="Link to line 23">23</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L24"><a class="line-link" href="#L24" aria-label="Link to line 24" title="Link to line 24">24</a><span class="cp">#</span><span class="cp">ifndef PICO_DEFAULT_UART_RX_PIN</span></span><span class="sl" id="L25"><a class="line-link" href="#L25" aria-label="Link to line 25" title="Link to line 25">25</a><span class="cp">#</span><span class="cp">define PICO_DEFAULT_UART_RX_PIN 1</span></span><span class="sl" id="L26"><a class="line-link" href="#L26" aria-label="Link to line 26" title="Link to line 26">26</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L27"><a class="line-link" href="#L27" aria-label="Link to line 27" title="Link to line 27">27</a></span><span class="sl" id="L28"><a class="line-link" href="#L28" aria-label="Link to line 28" title="Link to line 28">28</a><span class="cm">/* --- Flash --- */</span></span><span class="sl" id="L29"><a class="line-link" href="#L29" aria-label="Link to line 29" title="Link to line 29">29</a><span class="cp">#</span><span class="cp">define PICO_BOOT_STAGE2_CHOOSE_W25Q080 1</span></span><span class="sl" id="L30"><a class="line-link" href="#L30" aria-label="Link to line 30" title="Link to line 30">30</a><span class="cp">#</span><span class="cp">ifndef PICO_FLASH_SPI_CLKDIV</span></span><span class="sl" id="L31"><a class="line-link" href="#L31" aria-label="Link to line 31" title="Link to line 31">31</a><span class="cp">#</span><span class="cp">define PICO_FLASH_SPI_CLKDIV 2</span></span><span class="sl" id="L32"><a class="line-link" href="#L32" aria-label="Link to line 32" title="Link to line 32">32</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L33"><a class="line-link" href="#L33" aria-label="Link to line 33" title="Link to line 33">33</a><span class="n">pico_board_cmake_set_default</span><span class="p">(</span><span class="n"><a class="ref sym-ref" href="../../file/boards/waveshare_rp2350b_plus_w.h.html#L35" data-pop="macro PICO_FLASH_SIZE_BYTES&#10;boards/waveshare_rp2350b_plus_w.h:35&#10;#define PICO_FLASH_SIZE_BYTES (16 * 1024 * 1024)">PICO_FLASH_SIZE_BYTES</a></span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="mi">16</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">1024</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">1024</span><span class="p">)</span><span class="p">)</span></span><span class="sl" id="L34"><a class="line-link" href="#L34" aria-label="Link to line 34" title="Link to line 34">34</a><span class="cp">#</span><span class="cp">ifndef PICO_FLASH_SIZE_BYTES</span></span><span class="sl" id="L35"><a class="line-link" href="#L35" aria-label="Link to line 35" title="Link to line 35">35</a><span class="cp">#</span><span class="cp">define PICO_FLASH_SIZE_BYTES (16 * 1024 * 1024)</span></span><span class="sl" id="L36"><a class="line-link" href="#L36" aria-label="Link to line 36" title="Link to line 36">36</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L37"><a class="line-link" href="#L37" aria-label="Link to line 37" title="Link to line 37">37</a></span><span class="sl" id="L38"><a class="line-link" href="#L38" aria-label="Link to line 38" title="Link to line 38">38</a><span class="cm">/* --- CYW43439 wiring (GP36..GP39) --- */</span></span><span class="sl" id="L39"><a class="line-link" href="#L39" aria-label="Link to line 39" title="Link to line 39">39</a><span class="cp">#</span><span class="cp">ifndef CYW43_PIN_WL_DYNAMIC</span></span><span class="sl" id="L40"><a class="line-link" href="#L40" aria-label="Link to line 40" title="Link to line 40">40</a><span class="cp">#</span><span class="cp">define CYW43_PIN_WL_DYNAMIC 0</span></span><span class="sl" id="L41"><a class="line-link" href="#L41" aria-label="Link to line 41" title="Link to line 41">41</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L42"><a class="line-link" href="#L42" aria-label="Link to line 42" title="Link to line 42">42</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_REG_ON</span></span><span class="sl" id="L43"><a class="line-link" href="#L43" aria-label="Link to line 43" title="Link to line 43">43</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_REG_ON 36u</span></span><span class="sl" id="L44"><a class="line-link" href="#L44" aria-label="Link to line 44" title="Link to line 44">44</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L45"><a class="line-link" href="#L45" aria-label="Link to line 45" title="Link to line 45">45</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_DATA_OUT</span></span><span class="sl" id="L46"><a class="line-link" href="#L46" aria-label="Link to line 46" title="Link to line 46">46</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_DATA_OUT 37u</span></span><span class="sl" id="L47"><a class="line-link" href="#L47" aria-label="Link to line 47" title="Link to line 47">47</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L48"><a class="line-link" href="#L48" aria-label="Link to line 48" title="Link to line 48">48</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_DATA_IN</span></span><span class="sl" id="L49"><a class="line-link" href="#L49" aria-label="Link to line 49" title="Link to line 49">49</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_DATA_IN 37u</span></span><span class="sl" id="L50"><a class="line-link" href="#L50" aria-label="Link to line 50" title="Link to line 50">50</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L51"><a class="line-link" href="#L51" aria-label="Link to line 51" title="Link to line 51">51</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_HOST_WAKE</span></span><span class="sl" id="L52"><a class="line-link" href="#L52" aria-label="Link to line 52" title="Link to line 52">52</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_HOST_WAKE 37u</span></span><span class="sl" id="L53"><a class="line-link" href="#L53" aria-label="Link to line 53" title="Link to line 53">53</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L54"><a class="line-link" href="#L54" aria-label="Link to line 54" title="Link to line 54">54</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_CLOCK</span></span><span class="sl" id="L55"><a class="line-link" href="#L55" aria-label="Link to line 55" title="Link to line 55">55</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_CLOCK 39u</span></span><span class="sl" id="L56"><a class="line-link" href="#L56" aria-label="Link to line 56" title="Link to line 56">56</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L57"><a class="line-link" href="#L57" aria-label="Link to line 57" title="Link to line 57">57</a><span class="cp">#</span><span class="cp">ifndef CYW43_DEFAULT_PIN_WL_CS</span></span><span class="sl" id="L58"><a class="line-link" href="#L58" aria-label="Link to line 58" title="Link to line 58">58</a><span class="cp">#</span><span class="cp">define CYW43_DEFAULT_PIN_WL_CS 38u</span></span><span class="sl" id="L59"><a class="line-link" href="#L59" aria-label="Link to line 59" title="Link to line 59">59</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L60"><a class="line-link" href="#L60" aria-label="Link to line 60" title="Link to line 60">60</a><span class="cp">#</span><span class="cp">ifndef CYW43_WL_GPIO_COUNT</span></span><span class="sl" id="L61"><a class="line-link" href="#L61" aria-label="Link to line 61" title="Link to line 61">61</a><span class="cp">#</span><span class="cp">define CYW43_WL_GPIO_COUNT 3</span></span><span class="sl" id="L62"><a class="line-link" href="#L62" aria-label="Link to line 62" title="Link to line 62">62</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L63"><a class="line-link" href="#L63" aria-label="Link to line 63" title="Link to line 63">63</a><span class="cp">#</span><span class="cp">ifndef CYW43_WL_GPIO_LED_PIN</span></span><span class="sl" id="L64"><a class="line-link" href="#L64" aria-label="Link to line 64" title="Link to line 64">64</a><span class="cp">#</span><span class="cp">define CYW43_WL_GPIO_LED_PIN 0</span></span><span class="sl" id="L65"><a class="line-link" href="#L65" aria-label="Link to line 65" title="Link to line 65">65</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L66"><a class="line-link" href="#L66" aria-label="Link to line 66" title="Link to line 66">66</a></span><span class="sl" id="L67"><a class="line-link" href="#L67" aria-label="Link to line 67" title="Link to line 67">67</a><span class="n">pico_board_cmake_set_default</span><span class="p">(</span><span class="n"><a class="ref sym-ref" href="../../file/boards/waveshare_rp2350b_plus_w.h.html#L69" data-pop="macro PICO_RP2350_A2_SUPPORTED&#10;boards/waveshare_rp2350b_plus_w.h:69&#10;#define PICO_RP2350_A2_SUPPORTED 1">PICO_RP2350_A2_SUPPORTED</a></span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span></span><span class="sl" id="L68"><a class="line-link" href="#L68" aria-label="Link to line 68" title="Link to line 68">68</a><span class="cp">#</span><span class="cp">ifndef PICO_RP2350_A2_SUPPORTED</span></span><span class="sl" id="L69"><a class="line-link" href="#L69" aria-label="Link to line 69" title="Link to line 69">69</a><span class="cp">#</span><span class="cp">define PICO_RP2350_A2_SUPPORTED 1</span></span><span class="sl" id="L70"><a class="line-link" href="#L70" aria-label="Link to line 70" title="Link to line 70">70</a><span class="cp">#</span><span class="cp">endif</span></span><span class="sl" id="L71"><a class="line-link" href="#L71" aria-label="Link to line 71" title="Link to line 71">71</a></span><span class="sl" id="L72"><a class="line-link" href="#L72" aria-label="Link to line 72" title="Link to line 72">72</a><span class="cp">#</span><span class="cp">endif </span><span class="cm">/* _BOARDS_WAVESHARE_RP2350B_PLUS_W_H */</span></span></code></pre>
   
 </div>
 <div class="code-panel" id="view-commented" data-view="commented" role="tabpanel" hidden>

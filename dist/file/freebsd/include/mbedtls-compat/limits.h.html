@@ -96,12 +96,12 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_LIMITS_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_LIMITS_H_</span></code></pre></div>
         <div class="diff-ann"><p>Compatibility shim that lets mbedTLS and RP2350 SDK sources, which include &lt;limits.h&gt;<br>
 expecting the usual integer limit macros, resolve against the macros the FreeBSD build<br>
 provides instead of a compiler- or libc-supplied variant. The directory holding this<br>
@@ -117,14 +117,14 @@ avoids redefinition diagnostics for the macros forwarded below.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define _RP2350_LIMITS_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define _RP2350_LIMITS_H_</span></code></pre></div>
         <div class="diff-ann"><p>Guard macro definition. The _RP2350_ prefix keeps the symbol from colliding with the<br>
 _LIMITS_H_ guard used by the system limits header it includes, so the two guards<br>
 cannot suppress each other.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/limits.h&gt;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/limits.h&gt;</span></code></pre></div>
         <div class="diff-ann"><p>Forwards to the generated <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/limits.h.html" target="_blank" rel="noopener">sys/limits.h</a>, which is produced during the build rather than<br>
 checked into the source tree, and supplies the standard limit macros (CHAR_BIT,<br>
 MB_LEN_MAX, and the SHRT_MIN/SHRT_MAX, INT_MIN/INT_MAX, LONG_MIN/LONG_MAX and their<br>
@@ -135,7 +135,7 @@ tree&#x27;s view of them.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"><p>Closes the include guard.</p></div>
       </div>
   </div>

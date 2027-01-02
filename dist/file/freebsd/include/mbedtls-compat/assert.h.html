@@ -96,12 +96,12 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* FreeBSD/RP2350 mbedTLS compat. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_ASSERT_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_ASSERT_H_</span></code></pre></div>
         <div class="diff-ann"><p>Compatibility shim that stands in for the standard C assert.h when mbedTLS sources are<br>
 built for the FreeBSD/RP2350 target. The mbedtls-compat include directory is searched<br>
 for these third-party sources, so this header shadows the ordinary &lt;assert.h&gt; and<br>
@@ -116,13 +116,13 @@ is a no-op instead of a macro redefinition warning.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define _RP2350_ASSERT_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define _RP2350_ASSERT_H_</span></code></pre></div>
         <div class="diff-ann"><p>Defines the guard macro introduced above; everything between here and the matching<br>
 #endif is seen at most once per translation unit.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define assert(x) ((void)0)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define assert(x) ((void)0)</span></code></pre></div>
         <div class="diff-ann"><p>The entire payload of this header: assert(x) expands to ((void)0). Note what that<br>
 means in practice. The argument is not evaluated at all, so any side effects inside x<br>
 disappear and the expression is never type-checked, which is why callers must not<br>
@@ -135,7 +135,7 @@ explicitly through its own error codes.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"><p>Closes the include guard.</p></div>
       </div>
   </div>

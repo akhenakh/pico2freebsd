@@ -9,6 +9,7 @@ by scripts/build_wasm_dist.sh and are left untouched by this script.
 """
 from __future__ import annotations
 
+import bisect
 import difflib
 import html
 import json
@@ -18,6 +19,9 @@ import shutil
 import sys
 import urllib.parse
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from code_symbols import CodeIndex
 
 from pygments import lex
 from pygments.formatters.html import HtmlFormatter
@@ -79,6 +83,7 @@ FREEDBSD_TOP_SCRIPTS = [
 ]
 SCRIPT_FILES = [
     "scripts/build_site.py",
+    "scripts/code_symbols.py",
     "scripts/annotate_pico2bsd.sh",
     "scripts/build_uf2.sh",
     "scripts/build_wasm_dist.sh",
@@ -502,10 +507,23 @@ def token_class(ttype) -> str:
     return ""
 
 
-def highlight_line_fragments(source: str, path: str) -> list[str]:
+def highlight_line_fragments(
+    source: str, path: str, decorations: dict[int, object] | None = None
+) -> list[str]:
     """Return highlighted inner HTML for each source line."""
     lexer = lexer_for(path, source)
-    lines: list[list[tuple[str, str]]] = [[]]
+    lines: list[list[tuple[int, str, str]]] = [[]]
+    line_starts = [0]
+    for m in re.finditer("\n", source):
+        line_starts.append(m.end())
+    deco_by_line: dict[int, list[object]] = {}
+    if decorations:
+        for off, deco in decorations.items():
+            li = bisect.bisect_right(line_starts, off) - 1
+            deco_by_line.setdefault(li, []).append(deco)
+        for dl in deco_by_line.values():
+            dl.sort(key=lambda d: d.start)
+    offset = 0
     try:
         tokens = lex(source, lexer)
         for ttype, value in tokens:
@@ -514,35 +532,70 @@ def highlight_line_fragments(source: str, path: str) -> list[str]:
             for i, chunk in enumerate(chunks):
                 if i > 0:
                     lines.append([])
+                    offset += 1
                 if chunk:
-                    lines[-1].append((cls, chunk))
+                    lines[-1].append((offset, cls, chunk))
+                    offset += len(chunk)
     except Exception:
-        lines = [[("", line)] for line in source.splitlines()]
+        lines = []
+        for ln in source.splitlines(keepends=False):
+            start = line_starts[len(lines)]
+            lines.append([(start, "", ln)] if ln else [])
+        if not lines:
+            lines = [[]]
     expected = len(source.splitlines())
     while len(lines) > expected and lines and not lines[-1]:
         lines.pop()
     if len(lines) < expected:
         lines.extend([[] for _ in range(expected - len(lines))])
+
     out = []
-    for parts in lines:
+    for li, parts in enumerate(lines):
+        line_decos = deco_by_line.get(li, [])
         inner = ""
-        for cls, text in parts:
-            t = html.escape(text)
-            if cls:
-                inner += f'<span class="{cls}">{t}</span>'
+        for abs_start, cls, text in parts:
+            rel_decos = [
+                d for d in line_decos
+                if abs_start <= d.start and d.end <= abs_start + len(text)
+            ] if line_decos else []
+            if not rel_decos:
+                rendered = html.escape(text)
             else:
-                inner += t
+                buf = []
+                pos = 0
+                for d in rel_decos:
+                    rs = d.start - abs_start
+                    re_ = d.end - abs_start
+                    if rs < pos or re_ > len(text):
+                        continue
+                    buf.append(html.escape(text[pos:rs]))
+                    buf.append(d.render(text[rs:re_]))
+                    pos = re_
+                buf.append(html.escape(text[pos:]))
+                rendered = "".join(buf)
+            if cls:
+                inner += f'<span class="{cls}">{rendered}</span>'
+            else:
+                inner += rendered
         out.append(inner)
     return out
 
 
-def highlight_spans(inner_lines: list[str], start_line: int, prefix: str = "L") -> list[str]:
+def highlight_spans(
+    inner_lines: list[str],
+    start_line: int,
+    prefix: str = "L",
+    fn_lines: set[int] | None = None,
+) -> list[str]:
     out = []
     for offset, inner in enumerate(inner_lines):
         num = start_line + offset
+        anchor = ""
+        if prefix == "L" and fn_lines and num in fn_lines:
+            anchor = f'<span class="fn-anchor" id="fn-{num}"></span>'
         out.append(
             f'<span class="sl" id="{prefix}{num}"><a class="line-link" href="#{prefix}{num}" '
-            f'aria-label="Link to line {num}" title="Link to line {num}">{num}</a>{inner}</span>'
+            f'aria-label="Link to line {num}" title="Link to line {num}">{num}</a>{anchor}{inner}</span>'
         )
     return out
 
@@ -1130,6 +1183,7 @@ def render_help(home: dict) -> str:
         <li><strong>Quick search</strong> — press <kbd>/</kbd> or <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>K</kbd>, or click <em>Search files</em>, to jump to a local source file (port or mirrored upstream).</li>
         <li><strong>Fuzzy files</strong> — <a href="{root}files.html">Source Files</a> filters by full path, basename, tokens and subsequences; directory groups are collapsible.</li>
         <li><strong>Line anchors</strong> — click a gutter number to copy a <code>#L&lt;n&gt;</code> link; hold <kbd>Shift</kbd> and click another gutter number to select and share a line range.</li>
+        <li><strong>Clickable symbols &amp; variable highlight</strong> — function definitions and calls, structs/unions/enums, typedefs, macros, fields and variables link to their definition line, with hover/focus signature popovers. Hovering or focusing a local variable, parameter or field highlights every occurrence with the same binding in the file. Quick search also matches indexed function and type names and maps them to the right page and <code>#fn</code>/<code>#L</code> anchor.</li>
         <li><strong>Themes</strong> — the moon/sun button switches dark/light theme and stores the choice in <code>localStorage</code>.</li>
       </ul>
     </section>
@@ -1740,7 +1794,7 @@ def render_dir_pages(files: list[dict]) -> dict[str, str]:
     return out
 
 
-def render_file_pages(files: list[dict]) -> dict[str, str]:
+def render_file_pages(files: list[dict], code_index: CodeIndex) -> dict[str, str]:
     local_paths = tuple(f["path"] for f in files)
     file_lines = {f["path"]: f["lines"] for f in files}
     out: dict[str, str] = {}
@@ -1832,7 +1886,21 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
         ann_version = f.get("annotation_version", ANNOTATION_VERSION_PREF)
         ann_badge = ' <span class="badge annotated">Annotated</span>' if has_annotation else ""
         ann_pill = f' <span class="pill">{esc(ann_version)}</span>' if has_annotation else ""
-        source_inner = highlight_line_fragments(f["text"], p)
+        decorations: dict[int, object] = {}
+        fn_lines: set[int] = set()
+        if p.endswith((".c", ".h")):
+            def href_builder(tpath: str, tline: int, fn: bool = False) -> str:
+                page = file_page_for_line(file_lines.get(tpath, 1), tline) if tline else 1
+                rel = local_page_rel(tpath, page)
+                if fn:
+                    return root + rel + f"#fn-{tline}"
+                return root + rel + (f"#L{tline}" if tline else "")
+
+            decorations = code_index.decorations_for(
+                p, root, file_lines, local_paths, href_builder
+            )
+            fn_lines = code_index.function_lines(p)
+        source_inner = highlight_line_fragments(f["text"], p, decorations)
         total_lines = len(source_inner)
         annotated_inner = highlight_line_fragments(f["annotation_text"], p) if has_annotation else []
         comments = f.get("annotation_comments", {}) if has_annotation else {}
@@ -1847,7 +1915,9 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
                 start, end = 1, total_lines
             line_info = f"Lines {start:,}–{end:,} of {total_lines:,}"
             page_pill = f' <span class="pill">page {page}/{total_pages}</span>' if total_pages > 1 else ""
-            source_spans = "".join(highlight_spans(source_inner[start - 1 : end], start, "L"))
+            source_spans = "".join(
+                highlight_spans(source_inner[start - 1 : end], start, "L", fn_lines)
+            )
 
             if has_annotation:
                 rows = []
@@ -1860,7 +1930,7 @@ def render_file_pages(files: list[dict]) -> dict[str, str]:
                     rows.append(
                         f"""      <div class="{row_cls}" id="S{line_no}">
         <a class="diff-ln" href="#S{line_no}" aria-label="Link to line {line_no}" title="Link to line {line_no}">{line_no}</a>
-        <div class="diff-code"><pre class="line-code"><code>{inner}</code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code>{inner}</code></pre></div>
         <div class="diff-ann">{ann_html}</div>
       </div>"""
                     )
@@ -2150,14 +2220,15 @@ def main() -> int:
         )
     annotated_count = load_annotations(files)
     local_paths = {f["path"] for f in files}
+    code_index = CodeIndex({f["path"]: f["text"] for f in files})
 
-    # Search index: [path, annotated, lines, bytes].
+    # Search index: [path, annotated, lines, bytes] + [name, file, line, kind].
     search_index = {
         "files": [
             [f["path"], 1 if f.get("has_annotation") else 0, f["lines"], f["size"]]
             for f in files
         ],
-        "symbols": [],
+        "symbols": code_index.search_symbols([f["path"] for f in files]),
     }
     write_text(
         DIST / "data" / "search.js",
@@ -2185,7 +2256,7 @@ def main() -> int:
 
     for rel, html_text in render_dir_pages(files).items():
         write_text(DIST / rel, html_text)
-    for rel, html_text in render_file_pages(files).items():
+    for rel, html_text in render_file_pages(files, code_index).items():
         write_text(DIST / rel, html_text)
 
     boot_html, boot_stats = render_boot_page(boot, local_paths, local_file_lines)
@@ -2195,6 +2266,7 @@ def main() -> int:
     print(
         f"site: {len(files) - mirror_count} port + {mirror_count} mirrored upstream files, "
         f"{sum(f['lines'] for f in files)} lines, {annotated_count} annotated, "
+        f"{len(search_index['symbols'])} symbols, "
         f"{boot_stats['line_count']} boot lines, {boot_stats['ref_count']} refs"
     )
     return 0

@@ -96,47 +96,47 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/*-</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/*-</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> *</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> *</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * Shared-memory raw Ethernet bridge ABI between Pico SDK core 1 (CYW43439</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * Shared-memory raw Ethernet bridge ABI between Pico SDK core 1 (CYW43439</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * Wi-Fi driver) and the FreeBSD kernel on core 0.  The global rb_shared</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * Wi-Fi driver) and the FreeBSD kernel on core 0.  The global rb_shared</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * instance lives in core 1 SRAM; both sides address it by its link-time</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * instance lives in core 1 SRAM; both sides address it by its link-time</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * address extracted from the Pico ELF.</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * address extracted from the Pico ELF.</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef PICO2BSD_RAWBRIDGE_ABI_H</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef PICO2BSD_RAWBRIDGE_ABI_H</span></code></pre></div>
         <div class="diff-ann"><p>Contract header for the shared-memory raw Ethernet bridge between the two cores of the<br>
 Pico platform: core 1 runs the Pico SDK and the CYW43439 Wi-Fi driver, core 0 runs<br>
 FreeBSD and the network stack. It supplies exactly four things and nothing else: the<br>
@@ -154,7 +154,7 @@ layouts identical.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S10">
         <a class="diff-ln" href="#S10" aria-label="Link to line 10" title="Link to line 10">10</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO2BSD_RAWBRIDGE_ABI_H</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO2BSD_RAWBRIDGE_ABI_H</span></code></pre></div>
         <div class="diff-ann"><p>Guard macro PICO2BSD_RAWBRIDGE_ABI_H, defined to its own name so that any second<br>
 inclusion of this header expands to nothing. The file is pulled into two independently<br>
 compiled images -- the Pico SDK core 1 firmware that drives the CYW43439 radio and the<br>
@@ -167,12 +167,12 @@ byte-identical in both images.</p></div>
       </div>
       <div class="diff-row" id="S11">
         <a class="diff-ln" href="#S11" aria-label="Link to line 11" title="Link to line 11">11</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S12">
         <a class="diff-ln" href="#S12" aria-label="Link to line 12" title="Link to line 12">12</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;stdint.h&gt;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;stdint.h&gt;</span></code></pre></div>
         <div class="diff-ann"><p>The only dependency of this header: stdint.h supplies uint8_t, uint32_t and int32_t<br>
 with exactly defined widths. It is available both in the freestanding Pico SDK<br>
 toolchain and in the kernel, unlike <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/types.h.html" target="_blank" rel="noopener">sys/types.h</a> or any machine-specific header, and<br>
@@ -181,12 +181,12 @@ the fixed widths are what make the layout reproducible across two different comp
       </div>
       <div class="diff-row" id="S13">
         <a class="diff-ln" href="#S13" aria-label="Link to line 13" title="Link to line 13">13</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S14">
         <a class="diff-ln" href="#S14" aria-label="Link to line 14" title="Link to line 14">14</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define RB_FRAME_MAX	1536</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define RB_FRAME_MAX	1536</span></code></pre></div>
         <div class="diff-ann"><p>Payload capacity of one ring slot. 1536 bytes covers a 1500-byte Ethernet MTU plus<br>
 link-layer overhead, so a full frame never has to be split across slots; the FreeBSD<br>
 side must size its mbuf or cluster allocation for at least this many bytes when<br>
@@ -196,7 +196,7 @@ so a mismatch between the two builds shifts all subsequent slots in both rings.<
       </div>
       <div class="diff-row has-annotation" id="S15">
         <a class="diff-ln" href="#S15" aria-label="Link to line 15" title="Link to line 15">15</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define RB_RING_SLOTS	4</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define RB_RING_SLOTS	4</span></code></pre></div>
         <div class="diff-ann"><p>Slots per ring. Four keeps each ring near 6 KB (4 * (4 + 1536) plus the two index<br>
 words) and the pair near 12 KB of the core 1 SRAM budget, which is the scarcest<br>
 resource on this platform. Note that struct rb_ring carries no count field, so head ==<br>
@@ -206,7 +206,7 @@ by a full ring is visible rather than silent.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S16">
         <a class="diff-ln" href="#S16" aria-label="Link to line 16" title="Link to line 16">16</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define RB_MAGIC	0x50324252u	</span><span class="cm">/* &quot;P2BR&quot; */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define RB_MAGIC	0x50324252u	</span><span class="cm">/* &quot;P2BR&quot; */</span></code></pre></div>
         <div class="diff-ann"><p>Handshake sentinel for rb_shared.magic, spelling P2BR. Both cores are little-endian,<br>
 so the constant needs no byte swapping. Testing it before reading head or tail is what<br>
 separates a genuinely initialised bridge from zeroed or stale SRAM, where both indices<br>
@@ -215,12 +215,12 @@ producer never ran.</p></div>
       </div>
       <div class="diff-row" id="S17">
         <a class="diff-ln" href="#S17" aria-label="Link to line 17" title="Link to line 17">17</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S18">
         <a class="diff-ln" href="#S18" aria-label="Link to line 18" title="Link to line 18">18</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="k">struct</span><span class="w"> </span><span class="nc">rb_slot</span><span class="w"> </span><span class="p">{</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="k">struct</span><span class="w"> </span><span class="nc">rb_slot</span><span class="w"> </span><span class="p">{</span></code></pre></div>
         <div class="diff-ann"><p>One queue element. len is volatile because the producer writes it before publishing<br>
 the slot, while data is deliberately not volatile: the consumer must establish its own<br>
 ordering after observing a non-zero len before copying the bytes, since this header<br>
@@ -231,27 +231,27 @@ stride identical in the firmware and kernel images.</p></div>
       </div>
       <div class="diff-row" id="S19">
         <a class="diff-ln" href="#S19" aria-label="Link to line 19" title="Link to line 19">19</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">len</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:19:len" data-bind-kind="def">len</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S20">
         <a class="diff-ln" href="#S20" aria-label="Link to line 20" title="Link to line 20">20</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n">data</span><span class="p">[</span><span class="n">RB_FRAME_MAX</span><span class="p">]</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:20:data" data-bind-kind="def">data</span></span><span class="p">[</span><span class="n"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L14" data-pop="macro RB_FRAME_MAX&#10;src/rawbridge_abi.h:14&#10;#define RB_FRAME_MAX 1536">RB_FRAME_MAX</a></span><span class="p">]</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S21">
         <a class="diff-ln" href="#S21" aria-label="Link to line 21" title="Link to line 21">21</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="p">}</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="p">}</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S22">
         <a class="diff-ln" href="#S22" aria-label="Link to line 22" title="Link to line 22">22</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S23">
         <a class="diff-ln" href="#S23" aria-label="Link to line 23" title="Link to line 23">23</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="k">struct</span><span class="w"> </span><span class="nc">rb_ring</span><span class="w"> </span><span class="p">{</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="k">struct</span><span class="w"> </span><span class="nc">rb_ring</span><span class="w"> </span><span class="p">{</span></code></pre></div>
         <div class="diff-ann"><p>A single-producer/single-consumer ring. Direction is fixed at the rb_shared level:<br>
 rb_shared.tx is written by core 0 (FreeBSD) and drained by core 1 (the Wi-Fi driver),<br>
 and rb_shared.rx is the reverse, so each of head and tail has exactly one writer and<br>
@@ -262,35 +262,35 @@ load; the design accepts that cost in exchange for a small, predictable footprin
       </div>
       <div class="diff-row has-annotation" id="S24">
         <a class="diff-ln" href="#S24" aria-label="Link to line 24" title="Link to line 24">24</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">head</span><span class="p">;</span><span class="w">	</span><span class="cm">/* consumer index */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:24:head" data-bind-kind="def">head</span></span><span class="p">;</span><span class="w">	</span><span class="cm">/* consumer index */</span></code></pre></div>
         <div class="diff-ann"><p>Consumer index, advanced only by the reader of this ring. It is written as a plain<br>
 aligned 32-bit volatile word, which is a single store on both ARM cores, so the<br>
 peer observes either the old or the new value and never a torn one.</p></div>
       </div>
       <div class="diff-row" id="S25">
         <a class="diff-ln" href="#S25" aria-label="Link to line 25" title="Link to line 25">25</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">tail</span><span class="p">;</span><span class="w">	</span><span class="cm">/* producer index */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:25:tail" data-bind-kind="def">tail</span></span><span class="p">;</span><span class="w">	</span><span class="cm">/* producer index */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S26">
         <a class="diff-ln" href="#S26" aria-label="Link to line 26" title="Link to line 26">26</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc">rb_slot</span><span class="w"> </span><span class="n">slots</span><span class="p">[</span><span class="n">RB_RING_SLOTS</span><span class="p">]</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L18" data-pop="struct rb_slot&#10;src/rawbridge_abi.h:18&#10;struct rb_slot">rb_slot</a></span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:26:slots" data-bind-kind="def">slots</span></span><span class="p">[</span><span class="n"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L15" data-pop="macro RB_RING_SLOTS&#10;src/rawbridge_abi.h:15&#10;#define RB_RING_SLOTS 4">RB_RING_SLOTS</a></span><span class="p">]</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>The slot array. Index i selects slots[i] modulo RB_RING_SLOTS, which for a<br>
 power-of-two depth reduces to a mask rather than a division.</p></div>
       </div>
       <div class="diff-row" id="S27">
         <a class="diff-ln" href="#S27" aria-label="Link to line 27" title="Link to line 27">27</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="p">}</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="p">}</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S28">
         <a class="diff-ln" href="#S28" aria-label="Link to line 28" title="Link to line 28">28</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S29">
         <a class="diff-ln" href="#S29" aria-label="Link to line 29" title="Link to line 29">29</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="k">struct</span><span class="w"> </span><span class="nc">rb_shared</span><span class="w"> </span><span class="p">{</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="k">struct</span><span class="w"> </span><span class="nc">rb_shared</span><span class="w"> </span><span class="p">{</span></code></pre></div>
         <div class="diff-ann"><p>The whole shared region, grouped as: the magic/ready handshake, link and statistics<br>
 words, the Wi-Fi bring-up results, the flash parking request/acknowledge pair, the<br>
 interface identity (MAC and SSID), and finally the two rings. Every scalar is 32 bits<br>
@@ -302,28 +302,28 @@ image even if a field with different alignment is added later.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S30">
         <a class="diff-ln" href="#S30" aria-label="Link to line 30" title="Link to line 30">30</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">magic</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:30:magic" data-bind-kind="def">magic</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Written by the initialising side once the region is set up and checked by the peer<br>
 before any other field is trusted; a zero here means the peer has not run or the<br>
 SRAM was cleared.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S31">
         <a class="diff-ln" href="#S31" aria-label="Link to line 31" title="Link to line 31">31</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">ready</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:31:ready" data-bind-kind="def">ready</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Set after the rings and status fields have been cleared, so a peer that sees ready<br>
 also knows head and tail are valid. It is a separate word from magic because magic<br>
 can be a link-time constant while ready is a runtime state transition.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S32">
         <a class="diff-ln" href="#S32" aria-label="Link to line 32" title="Link to line 32">32</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">link_up</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:32:link_up" data-bind-kind="def">link_up</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Mirrored association state of the CYW43439 interface: core 1 raises or lowers it<br>
 when the Wi-Fi link comes up or goes down, and the FreeBSD side uses it to bring<br>
 its ifnet up or down and to decide whether to queue frames at all.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S33">
         <a class="diff-ln" href="#S33" aria-label="Link to line 33" title="Link to line 33">33</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">tx_dropped</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:33:tx_dropped" data-bind-kind="def">tx_dropped</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Per-direction drop counters incremented by the producer when it cannot publish a<br>
 frame. Each is written by one core only and read by the other, which is how frame<br>
 loss becomes visible to the FreeBSD side for statistics and debugging instead of<br>
@@ -331,24 +331,24 @@ being silent.</p></div>
       </div>
       <div class="diff-row" id="S34">
         <a class="diff-ln" href="#S34" aria-label="Link to line 34" title="Link to line 34">34</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">rx_dropped</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:34:rx_dropped" data-bind-kind="def">rx_dropped</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S35">
         <a class="diff-ln" href="#S35" aria-label="Link to line 35" title="Link to line 35">35</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">tx_frames</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:35:tx_frames" data-bind-kind="def">tx_frames</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Cumulative frames handed over in each direction. They are monotonic 32-bit<br>
 counters, so they wrap and must be interpreted as deltas rather than absolute<br>
 values.</p></div>
       </div>
       <div class="diff-row" id="S36">
         <a class="diff-ln" href="#S36" aria-label="Link to line 36" title="Link to line 36">36</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">rx_frames</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:36:rx_frames" data-bind-kind="def">rx_frames</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S37">
         <a class="diff-ln" href="#S37" aria-label="Link to line 37" title="Link to line 37">37</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n">wifi_init_rc</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:37:wifi_init_rc" data-bind-kind="def">wifi_init_rc</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Bring-up results from the core 1 Wi-Fi driver: the return codes of driver<br>
 initialisation and of the access point join, plus a coarse status word. They are<br>
 signed so that negative SDK error codes survive the trip across the shared region<br>
@@ -356,17 +356,17 @@ and can be reported on the FreeBSD side when association fails.</p></div>
       </div>
       <div class="diff-row" id="S38">
         <a class="diff-ln" href="#S38" aria-label="Link to line 38" title="Link to line 38">38</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n">wifi_join_rc</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:38:wifi_join_rc" data-bind-kind="def">wifi_join_rc</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S39">
         <a class="diff-ln" href="#S39" aria-label="Link to line 39" title="Link to line 39">39</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n">wifi_status</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:39:wifi_status" data-bind-kind="def">wifi_status</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S40">
         <a class="diff-ln" href="#S40" aria-label="Link to line 40" title="Link to line 40">40</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">flash_req</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:40:flash_req" data-bind-kind="def">flash_req</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>A two-word request/acknowledge handshake for operations that must not overlap<br>
 across the cores, such as pausing execution-in-place flash access while the other<br>
 core writes flash. Because no atomic read-modify-write is used, the protocol has<br>
@@ -375,36 +375,36 @@ operation and answers with flash_ack, and neither may run ahead of the other.</p
       </div>
       <div class="diff-row" id="S41">
         <a class="diff-ln" href="#S41" aria-label="Link to line 41" title="Link to line 41">41</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">flash_ack</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:41:flash_ack" data-bind-kind="def">flash_ack</span></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S42">
         <a class="diff-ln" href="#S42" aria-label="Link to line 42" title="Link to line 42">42</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n">mac</span><span class="p">[</span><span class="mi">6</span><span class="p">]</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:42:mac" data-bind-kind="def">mac</span></span><span class="p">[</span><span class="mi">6</span><span class="p">]</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Ethernet address of the wireless interface, published by core 1 so the FreeBSD<br>
 side can create its ifnet with the correct address instead of a locally generated<br>
 one. The following pad0 keeps the ssid field on a tidy boundary.</p></div>
       </div>
       <div class="diff-row" id="S43">
         <a class="diff-ln" href="#S43" aria-label="Link to line 43" title="Link to line 43">43</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n">pad0</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:43:pad0" data-bind-kind="def">pad0</span></span><span class="p">[</span><span class="mi">2</span><span class="p">]</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S44">
         <a class="diff-ln" href="#S44" aria-label="Link to line 44" title="Link to line 44">44</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="kt">char</span><span class="w"> </span><span class="n">ssid</span><span class="p">[</span><span class="mi">33</span><span class="p">]</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="kt">char</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:44:ssid" data-bind-kind="def">ssid</span></span><span class="p">[</span><span class="mi">33</span><span class="p">]</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>SSID text, 32 characters plus a NUL terminator, matching the maximum SSID length<br>
 in 802.11. It is fixed-size rather than a pointer because a pointer would be<br>
 meaningless in the other image&#x27;s address space.</p></div>
       </div>
       <div class="diff-row" id="S45">
         <a class="diff-ln" href="#S45" aria-label="Link to line 45" title="Link to line 45">45</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n">pad1</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:45:pad1" data-bind-kind="def">pad1</span></span><span class="p">[</span><span class="mi">3</span><span class="p">]</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S46">
         <a class="diff-ln" href="#S46" aria-label="Link to line 46" title="Link to line 46">46</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc">rb_ring</span><span class="w"> </span><span class="n">tx</span><span class="p">;</span><span class="w">	</span><span class="cm">/* core 0 -&gt; core 1 frames */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L23" data-pop="struct rb_ring&#10;src/rawbridge_abi.h:23&#10;struct rb_ring">rb_ring</a></span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:46:tx" data-bind-kind="def">tx</span></span><span class="p">;</span><span class="w">	</span><span class="cm">/* core 0 -&gt; core 1 frames */</span></code></pre></div>
         <div class="diff-ann"><p>The two rings, one per direction. tx carries frames from the FreeBSD network stack<br>
 on core 0 to the Wi-Fi driver on core 1; rx carries them the other way. Keeping<br>
 them as separate rb_ring instances rather than one bidirectional queue is what<br>
@@ -412,22 +412,22 @@ gives every index word exactly one writer.</p></div>
       </div>
       <div class="diff-row" id="S47">
         <a class="diff-ln" href="#S47" aria-label="Link to line 47" title="Link to line 47">47</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc">rb_ring</span><span class="w"> </span><span class="n">rx</span><span class="p">;</span><span class="w">	</span><span class="cm">/* core 1 -&gt; core 0 frames */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L23" data-pop="struct rb_ring&#10;src/rawbridge_abi.h:23&#10;struct rb_ring">rb_ring</a></span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:47:rx" data-bind-kind="def">rx</span></span><span class="p">;</span><span class="w">	</span><span class="cm">/* core 1 -&gt; core 0 frames */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S48">
         <a class="diff-ln" href="#S48" aria-label="Link to line 48" title="Link to line 48">48</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="p">}</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="p">}</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S49">
         <a class="diff-ln" href="#S49" aria-label="Link to line 49" title="Link to line 49">49</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S50">
         <a class="diff-ln" href="#S50" aria-label="Link to line 50" title="Link to line 50">50</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="k">extern</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">rb_shared</span><span class="w"> </span><span class="n">rb_shared</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="k">extern</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L29" data-pop="struct rb_shared&#10;src/rawbridge_abi.h:29&#10;struct rb_shared">rb_shared</a></span><span class="w"> </span><span class="n"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#L15" data-pop="variable rb_shared&#10;src/rawbridge.c:15&#10;struct rb_shared rb_shared">rb_shared</a></span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>The single instance of the shared region. Its definition lives in the core 1 image at<br>
 a link-time address in core 1 SRAM; the FreeBSD side does not allocate its own copy<br>
 but must resolve this symbol to that same physical address, which is why the address<br>
@@ -439,12 +439,12 @@ whole-region view must add its own qualifier.</p></div>
       </div>
       <div class="diff-row" id="S51">
         <a class="diff-ln" href="#S51" aria-label="Link to line 51" title="Link to line 51">51</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S52">
         <a class="diff-ln" href="#S52" aria-label="Link to line 52" title="Link to line 52">52</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
   </div>
@@ -452,7 +452,7 @@ whole-region view must add its own qualifier.</p></div>
 </div>
 <div class="code-panel" id="view-source" data-view="source" role="tabpanel" hidden>
   
-  <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/*-</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cm"> *</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cm"> * Shared-memory raw Ethernet bridge ABI between Pico SDK core 1 (CYW43439</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="cm"> * Wi-Fi driver) and the FreeBSD kernel on core 0.  The global rb_shared</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="cm"> * instance lives in core 1 SRAM; both sides address it by its link-time</span></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cm"> * address extracted from the Pico ELF.</span></span><span class="sl" id="L8"><a class="line-link" href="#L8" aria-label="Link to line 8" title="Link to line 8">8</a><span class="cm"> */</span></span><span class="sl" id="L9"><a class="line-link" href="#L9" aria-label="Link to line 9" title="Link to line 9">9</a><span class="cp">#</span><span class="cp">ifndef PICO2BSD_RAWBRIDGE_ABI_H</span></span><span class="sl" id="L10"><a class="line-link" href="#L10" aria-label="Link to line 10" title="Link to line 10">10</a><span class="cp">#</span><span class="cp">define PICO2BSD_RAWBRIDGE_ABI_H</span></span><span class="sl" id="L11"><a class="line-link" href="#L11" aria-label="Link to line 11" title="Link to line 11">11</a></span><span class="sl" id="L12"><a class="line-link" href="#L12" aria-label="Link to line 12" title="Link to line 12">12</a><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;stdint.h&gt;</span></span><span class="sl" id="L13"><a class="line-link" href="#L13" aria-label="Link to line 13" title="Link to line 13">13</a></span><span class="sl" id="L14"><a class="line-link" href="#L14" aria-label="Link to line 14" title="Link to line 14">14</a><span class="cp">#</span><span class="cp">define RB_FRAME_MAX	1536</span></span><span class="sl" id="L15"><a class="line-link" href="#L15" aria-label="Link to line 15" title="Link to line 15">15</a><span class="cp">#</span><span class="cp">define RB_RING_SLOTS	4</span></span><span class="sl" id="L16"><a class="line-link" href="#L16" aria-label="Link to line 16" title="Link to line 16">16</a><span class="cp">#</span><span class="cp">define RB_MAGIC	0x50324252u	</span><span class="cm">/* &quot;P2BR&quot; */</span></span><span class="sl" id="L17"><a class="line-link" href="#L17" aria-label="Link to line 17" title="Link to line 17">17</a></span><span class="sl" id="L18"><a class="line-link" href="#L18" aria-label="Link to line 18" title="Link to line 18">18</a><span class="k">struct</span><span class="w"> </span><span class="nc">rb_slot</span><span class="w"> </span><span class="p">{</span></span><span class="sl" id="L19"><a class="line-link" href="#L19" aria-label="Link to line 19" title="Link to line 19">19</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">len</span><span class="p">;</span></span><span class="sl" id="L20"><a class="line-link" href="#L20" aria-label="Link to line 20" title="Link to line 20">20</a><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n">data</span><span class="p">[</span><span class="n">RB_FRAME_MAX</span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L21"><a class="line-link" href="#L21" aria-label="Link to line 21" title="Link to line 21">21</a><span class="p">}</span><span class="p">;</span></span><span class="sl" id="L22"><a class="line-link" href="#L22" aria-label="Link to line 22" title="Link to line 22">22</a></span><span class="sl" id="L23"><a class="line-link" href="#L23" aria-label="Link to line 23" title="Link to line 23">23</a><span class="k">struct</span><span class="w"> </span><span class="nc">rb_ring</span><span class="w"> </span><span class="p">{</span></span><span class="sl" id="L24"><a class="line-link" href="#L24" aria-label="Link to line 24" title="Link to line 24">24</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">head</span><span class="p">;</span><span class="w">	</span><span class="cm">/* consumer index */</span></span><span class="sl" id="L25"><a class="line-link" href="#L25" aria-label="Link to line 25" title="Link to line 25">25</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">tail</span><span class="p">;</span><span class="w">	</span><span class="cm">/* producer index */</span></span><span class="sl" id="L26"><a class="line-link" href="#L26" aria-label="Link to line 26" title="Link to line 26">26</a><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc">rb_slot</span><span class="w"> </span><span class="n">slots</span><span class="p">[</span><span class="n">RB_RING_SLOTS</span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L27"><a class="line-link" href="#L27" aria-label="Link to line 27" title="Link to line 27">27</a><span class="p">}</span><span class="p">;</span></span><span class="sl" id="L28"><a class="line-link" href="#L28" aria-label="Link to line 28" title="Link to line 28">28</a></span><span class="sl" id="L29"><a class="line-link" href="#L29" aria-label="Link to line 29" title="Link to line 29">29</a><span class="k">struct</span><span class="w"> </span><span class="nc">rb_shared</span><span class="w"> </span><span class="p">{</span></span><span class="sl" id="L30"><a class="line-link" href="#L30" aria-label="Link to line 30" title="Link to line 30">30</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">magic</span><span class="p">;</span></span><span class="sl" id="L31"><a class="line-link" href="#L31" aria-label="Link to line 31" title="Link to line 31">31</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">ready</span><span class="p">;</span></span><span class="sl" id="L32"><a class="line-link" href="#L32" aria-label="Link to line 32" title="Link to line 32">32</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">link_up</span><span class="p">;</span></span><span class="sl" id="L33"><a class="line-link" href="#L33" aria-label="Link to line 33" title="Link to line 33">33</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">tx_dropped</span><span class="p">;</span></span><span class="sl" id="L34"><a class="line-link" href="#L34" aria-label="Link to line 34" title="Link to line 34">34</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">rx_dropped</span><span class="p">;</span></span><span class="sl" id="L35"><a class="line-link" href="#L35" aria-label="Link to line 35" title="Link to line 35">35</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">tx_frames</span><span class="p">;</span></span><span class="sl" id="L36"><a class="line-link" href="#L36" aria-label="Link to line 36" title="Link to line 36">36</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">rx_frames</span><span class="p">;</span></span><span class="sl" id="L37"><a class="line-link" href="#L37" aria-label="Link to line 37" title="Link to line 37">37</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n">wifi_init_rc</span><span class="p">;</span></span><span class="sl" id="L38"><a class="line-link" href="#L38" aria-label="Link to line 38" title="Link to line 38">38</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n">wifi_join_rc</span><span class="p">;</span></span><span class="sl" id="L39"><a class="line-link" href="#L39" aria-label="Link to line 39" title="Link to line 39">39</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n">wifi_status</span><span class="p">;</span></span><span class="sl" id="L40"><a class="line-link" href="#L40" aria-label="Link to line 40" title="Link to line 40">40</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">flash_req</span><span class="p">;</span></span><span class="sl" id="L41"><a class="line-link" href="#L41" aria-label="Link to line 41" title="Link to line 41">41</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">flash_ack</span><span class="p">;</span></span><span class="sl" id="L42"><a class="line-link" href="#L42" aria-label="Link to line 42" title="Link to line 42">42</a><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n">mac</span><span class="p">[</span><span class="mi">6</span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L43"><a class="line-link" href="#L43" aria-label="Link to line 43" title="Link to line 43">43</a><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n">pad0</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L44"><a class="line-link" href="#L44" aria-label="Link to line 44" title="Link to line 44">44</a><span class="w">	</span><span class="kt">char</span><span class="w"> </span><span class="n">ssid</span><span class="p">[</span><span class="mi">33</span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L45"><a class="line-link" href="#L45" aria-label="Link to line 45" title="Link to line 45">45</a><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n">pad1</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L46"><a class="line-link" href="#L46" aria-label="Link to line 46" title="Link to line 46">46</a><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc">rb_ring</span><span class="w"> </span><span class="n">tx</span><span class="p">;</span><span class="w">	</span><span class="cm">/* core 0 -&gt; core 1 frames */</span></span><span class="sl" id="L47"><a class="line-link" href="#L47" aria-label="Link to line 47" title="Link to line 47">47</a><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc">rb_ring</span><span class="w"> </span><span class="n">rx</span><span class="p">;</span><span class="w">	</span><span class="cm">/* core 1 -&gt; core 0 frames */</span></span><span class="sl" id="L48"><a class="line-link" href="#L48" aria-label="Link to line 48" title="Link to line 48">48</a><span class="p">}</span><span class="p">;</span></span><span class="sl" id="L49"><a class="line-link" href="#L49" aria-label="Link to line 49" title="Link to line 49">49</a></span><span class="sl" id="L50"><a class="line-link" href="#L50" aria-label="Link to line 50" title="Link to line 50">50</a><span class="k">extern</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">rb_shared</span><span class="w"> </span><span class="n">rb_shared</span><span class="p">;</span></span><span class="sl" id="L51"><a class="line-link" href="#L51" aria-label="Link to line 51" title="Link to line 51">51</a></span><span class="sl" id="L52"><a class="line-link" href="#L52" aria-label="Link to line 52" title="Link to line 52">52</a><span class="cp">#</span><span class="cp">endif</span></span></code></pre>
+  <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/*-</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cm"> *</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cm"> * Shared-memory raw Ethernet bridge ABI between Pico SDK core 1 (CYW43439</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="cm"> * Wi-Fi driver) and the FreeBSD kernel on core 0.  The global rb_shared</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="cm"> * instance lives in core 1 SRAM; both sides address it by its link-time</span></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cm"> * address extracted from the Pico ELF.</span></span><span class="sl" id="L8"><a class="line-link" href="#L8" aria-label="Link to line 8" title="Link to line 8">8</a><span class="cm"> */</span></span><span class="sl" id="L9"><a class="line-link" href="#L9" aria-label="Link to line 9" title="Link to line 9">9</a><span class="cp">#</span><span class="cp">ifndef PICO2BSD_RAWBRIDGE_ABI_H</span></span><span class="sl" id="L10"><a class="line-link" href="#L10" aria-label="Link to line 10" title="Link to line 10">10</a><span class="cp">#</span><span class="cp">define PICO2BSD_RAWBRIDGE_ABI_H</span></span><span class="sl" id="L11"><a class="line-link" href="#L11" aria-label="Link to line 11" title="Link to line 11">11</a></span><span class="sl" id="L12"><a class="line-link" href="#L12" aria-label="Link to line 12" title="Link to line 12">12</a><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;stdint.h&gt;</span></span><span class="sl" id="L13"><a class="line-link" href="#L13" aria-label="Link to line 13" title="Link to line 13">13</a></span><span class="sl" id="L14"><a class="line-link" href="#L14" aria-label="Link to line 14" title="Link to line 14">14</a><span class="cp">#</span><span class="cp">define RB_FRAME_MAX	1536</span></span><span class="sl" id="L15"><a class="line-link" href="#L15" aria-label="Link to line 15" title="Link to line 15">15</a><span class="cp">#</span><span class="cp">define RB_RING_SLOTS	4</span></span><span class="sl" id="L16"><a class="line-link" href="#L16" aria-label="Link to line 16" title="Link to line 16">16</a><span class="cp">#</span><span class="cp">define RB_MAGIC	0x50324252u	</span><span class="cm">/* &quot;P2BR&quot; */</span></span><span class="sl" id="L17"><a class="line-link" href="#L17" aria-label="Link to line 17" title="Link to line 17">17</a></span><span class="sl" id="L18"><a class="line-link" href="#L18" aria-label="Link to line 18" title="Link to line 18">18</a><span class="k">struct</span><span class="w"> </span><span class="nc">rb_slot</span><span class="w"> </span><span class="p">{</span></span><span class="sl" id="L19"><a class="line-link" href="#L19" aria-label="Link to line 19" title="Link to line 19">19</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:19:len" data-bind-kind="def">len</span></span><span class="p">;</span></span><span class="sl" id="L20"><a class="line-link" href="#L20" aria-label="Link to line 20" title="Link to line 20">20</a><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:20:data" data-bind-kind="def">data</span></span><span class="p">[</span><span class="n"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L14" data-pop="macro RB_FRAME_MAX&#10;src/rawbridge_abi.h:14&#10;#define RB_FRAME_MAX 1536">RB_FRAME_MAX</a></span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L21"><a class="line-link" href="#L21" aria-label="Link to line 21" title="Link to line 21">21</a><span class="p">}</span><span class="p">;</span></span><span class="sl" id="L22"><a class="line-link" href="#L22" aria-label="Link to line 22" title="Link to line 22">22</a></span><span class="sl" id="L23"><a class="line-link" href="#L23" aria-label="Link to line 23" title="Link to line 23">23</a><span class="k">struct</span><span class="w"> </span><span class="nc">rb_ring</span><span class="w"> </span><span class="p">{</span></span><span class="sl" id="L24"><a class="line-link" href="#L24" aria-label="Link to line 24" title="Link to line 24">24</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:24:head" data-bind-kind="def">head</span></span><span class="p">;</span><span class="w">	</span><span class="cm">/* consumer index */</span></span><span class="sl" id="L25"><a class="line-link" href="#L25" aria-label="Link to line 25" title="Link to line 25">25</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:25:tail" data-bind-kind="def">tail</span></span><span class="p">;</span><span class="w">	</span><span class="cm">/* producer index */</span></span><span class="sl" id="L26"><a class="line-link" href="#L26" aria-label="Link to line 26" title="Link to line 26">26</a><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L18" data-pop="struct rb_slot&#10;src/rawbridge_abi.h:18&#10;struct rb_slot">rb_slot</a></span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:26:slots" data-bind-kind="def">slots</span></span><span class="p">[</span><span class="n"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L15" data-pop="macro RB_RING_SLOTS&#10;src/rawbridge_abi.h:15&#10;#define RB_RING_SLOTS 4">RB_RING_SLOTS</a></span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L27"><a class="line-link" href="#L27" aria-label="Link to line 27" title="Link to line 27">27</a><span class="p">}</span><span class="p">;</span></span><span class="sl" id="L28"><a class="line-link" href="#L28" aria-label="Link to line 28" title="Link to line 28">28</a></span><span class="sl" id="L29"><a class="line-link" href="#L29" aria-label="Link to line 29" title="Link to line 29">29</a><span class="k">struct</span><span class="w"> </span><span class="nc">rb_shared</span><span class="w"> </span><span class="p">{</span></span><span class="sl" id="L30"><a class="line-link" href="#L30" aria-label="Link to line 30" title="Link to line 30">30</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:30:magic" data-bind-kind="def">magic</span></span><span class="p">;</span></span><span class="sl" id="L31"><a class="line-link" href="#L31" aria-label="Link to line 31" title="Link to line 31">31</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:31:ready" data-bind-kind="def">ready</span></span><span class="p">;</span></span><span class="sl" id="L32"><a class="line-link" href="#L32" aria-label="Link to line 32" title="Link to line 32">32</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:32:link_up" data-bind-kind="def">link_up</span></span><span class="p">;</span></span><span class="sl" id="L33"><a class="line-link" href="#L33" aria-label="Link to line 33" title="Link to line 33">33</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:33:tx_dropped" data-bind-kind="def">tx_dropped</span></span><span class="p">;</span></span><span class="sl" id="L34"><a class="line-link" href="#L34" aria-label="Link to line 34" title="Link to line 34">34</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:34:rx_dropped" data-bind-kind="def">rx_dropped</span></span><span class="p">;</span></span><span class="sl" id="L35"><a class="line-link" href="#L35" aria-label="Link to line 35" title="Link to line 35">35</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:35:tx_frames" data-bind-kind="def">tx_frames</span></span><span class="p">;</span></span><span class="sl" id="L36"><a class="line-link" href="#L36" aria-label="Link to line 36" title="Link to line 36">36</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:36:rx_frames" data-bind-kind="def">rx_frames</span></span><span class="p">;</span></span><span class="sl" id="L37"><a class="line-link" href="#L37" aria-label="Link to line 37" title="Link to line 37">37</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:37:wifi_init_rc" data-bind-kind="def">wifi_init_rc</span></span><span class="p">;</span></span><span class="sl" id="L38"><a class="line-link" href="#L38" aria-label="Link to line 38" title="Link to line 38">38</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:38:wifi_join_rc" data-bind-kind="def">wifi_join_rc</span></span><span class="p">;</span></span><span class="sl" id="L39"><a class="line-link" href="#L39" aria-label="Link to line 39" title="Link to line 39">39</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">int32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:39:wifi_status" data-bind-kind="def">wifi_status</span></span><span class="p">;</span></span><span class="sl" id="L40"><a class="line-link" href="#L40" aria-label="Link to line 40" title="Link to line 40">40</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:40:flash_req" data-bind-kind="def">flash_req</span></span><span class="p">;</span></span><span class="sl" id="L41"><a class="line-link" href="#L41" aria-label="Link to line 41" title="Link to line 41">41</a><span class="w">	</span><span class="k">volatile</span><span class="w"> </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:41:flash_ack" data-bind-kind="def">flash_ack</span></span><span class="p">;</span></span><span class="sl" id="L42"><a class="line-link" href="#L42" aria-label="Link to line 42" title="Link to line 42">42</a><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:42:mac" data-bind-kind="def">mac</span></span><span class="p">[</span><span class="mi">6</span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L43"><a class="line-link" href="#L43" aria-label="Link to line 43" title="Link to line 43">43</a><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:43:pad0" data-bind-kind="def">pad0</span></span><span class="p">[</span><span class="mi">2</span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L44"><a class="line-link" href="#L44" aria-label="Link to line 44" title="Link to line 44">44</a><span class="w">	</span><span class="kt">char</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:44:ssid" data-bind-kind="def">ssid</span></span><span class="p">[</span><span class="mi">33</span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L45"><a class="line-link" href="#L45" aria-label="Link to line 45" title="Link to line 45">45</a><span class="w">	</span><span class="kt">uint8_t</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:45:pad1" data-bind-kind="def">pad1</span></span><span class="p">[</span><span class="mi">3</span><span class="p">]</span><span class="p">;</span></span><span class="sl" id="L46"><a class="line-link" href="#L46" aria-label="Link to line 46" title="Link to line 46">46</a><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L23" data-pop="struct rb_ring&#10;src/rawbridge_abi.h:23&#10;struct rb_ring">rb_ring</a></span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:46:tx" data-bind-kind="def">tx</span></span><span class="p">;</span><span class="w">	</span><span class="cm">/* core 0 -&gt; core 1 frames */</span></span><span class="sl" id="L47"><a class="line-link" href="#L47" aria-label="Link to line 47" title="Link to line 47">47</a><span class="w">	</span><span class="k">struct</span><span class="w"> </span><span class="nc"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L23" data-pop="struct rb_ring&#10;src/rawbridge_abi.h:23&#10;struct rb_ring">rb_ring</a></span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="field:src/rawbridge_abi.h:47:rx" data-bind-kind="def">rx</span></span><span class="p">;</span><span class="w">	</span><span class="cm">/* core 1 -&gt; core 0 frames */</span></span><span class="sl" id="L48"><a class="line-link" href="#L48" aria-label="Link to line 48" title="Link to line 48">48</a><span class="p">}</span><span class="p">;</span></span><span class="sl" id="L49"><a class="line-link" href="#L49" aria-label="Link to line 49" title="Link to line 49">49</a></span><span class="sl" id="L50"><a class="line-link" href="#L50" aria-label="Link to line 50" title="Link to line 50">50</a><span class="k">extern</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc"><a class="ref sym-ref" href="../../file/src/rawbridge_abi.h.html#L29" data-pop="struct rb_shared&#10;src/rawbridge_abi.h:29&#10;struct rb_shared">rb_shared</a></span><span class="w"> </span><span class="n"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#L15" data-pop="variable rb_shared&#10;src/rawbridge.c:15&#10;struct rb_shared rb_shared">rb_shared</a></span><span class="p">;</span></span><span class="sl" id="L51"><a class="line-link" href="#L51" aria-label="Link to line 51" title="Link to line 51">51</a></span><span class="sl" id="L52"><a class="line-link" href="#L52" aria-label="Link to line 52" title="Link to line 52">52</a><span class="cp">#</span><span class="cp">endif</span></span></code></pre>
   
 </div>
 <div class="code-panel" id="view-commented" data-view="commented" role="tabpanel" hidden>

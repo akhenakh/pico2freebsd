@@ -96,22 +96,22 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/*-</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/*-</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef PICO2BSD_RAWBRIDGE_H</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef PICO2BSD_RAWBRIDGE_H</span></code></pre></div>
         <div class="diff-ann"><p>Public interface header for the raw bridge component of the picoBSD port. It exposes a<br>
 deliberately small lifecycle API - bring-up, configuration, readiness signalling,<br>
 Wi-Fi status reporting and a periodic poll hook - while leaving the shared<br>
@@ -124,7 +124,7 @@ the ABI header, and re-including the declarations would be a redefinition error.
       </div>
       <div class="diff-row has-annotation" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO2BSD_RAWBRIDGE_H</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO2BSD_RAWBRIDGE_H</span></code></pre></div>
         <div class="diff-ann"><p>Include guard for this header. The macro PICO2BSD_RAWBRIDGE_H is defined here and<br>
 tested on the preceding line, so the body of the header - the include of<br>
 <a class="ref file-ref" href="../../file/src/rawbridge_abi.h.html">src/rawbridge_abi.h</a> and the rawbridge_* prototypes - is seen only once per translation<br>
@@ -136,12 +136,12 @@ rawbridge_set_wifi_status() and rawbridge_poll().</p></div>
       </div>
       <div class="diff-row" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&quot;rawbridge_abi.h&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&quot;rawbridge_abi.h&quot;</span></code></pre></div>
         <div class="diff-ann"><p>Shared ABI definitions for the bridge. The include index shows <a class="ref file-ref" href="../../file/src/rawbridge_abi.h.html">src/rawbridge_abi.h</a><br>
 supplies RB_MAGIC (an identification word used to validate the shared region),<br>
 RB_FRAME_MAX (the largest frame the bridge can carry) and RB_RING_SLOTS (the depth of<br>
@@ -150,12 +150,12 @@ on, so producer and consumer must be built against the same values.</p></div>
       </div>
       <div class="diff-row" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="kt">void</span><span class="w"> </span><span class="nf">rawbridge_init</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#fn-41" data-pop="function rawbridge_init&#10;src/rawbridge.c:41&#10;void rawbridge_init(void)">rawbridge_init</a></span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Bring-up entry point for the bridge. It takes no arguments and returns nothing, so any<br>
 allocation or hardware setup it performs is handled internally and the caller is<br>
 expected to invoke it exactly once, before the configuration setters and before<br>
@@ -163,7 +163,7 @@ rawbridge_poll() starts being driven.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S10">
         <a class="diff-ln" href="#S10" aria-label="Link to line 10" title="Link to line 10">10</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="kt">void</span><span class="w"> </span><span class="nf">rawbridge_set_ssid</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="n">ssid</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#fn-50" data-pop="function rawbridge_set_ssid&#10;src/rawbridge.c:50&#10;void rawbridge_set_ssid(const char *ssid)">rawbridge_set_ssid</a></span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="n">ssid</span><span class="p">)</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Publishes the service set identifier the bridge should associate with. The parameter<br>
 follows the plain NUL-terminated C string convention used throughout the port; the<br>
 value is configuration state consumed later by the Wi-Fi bring-up whose result is<br>
@@ -171,14 +171,14 @@ reported through rawbridge_set_wifi_status().</p></div>
       </div>
       <div class="diff-row has-annotation" id="S11">
         <a class="diff-ln" href="#S11" aria-label="Link to line 11" title="Link to line 11">11</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="kt">void</span><span class="w"> </span><span class="nf">rawbridge_set_ready</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#fn-73" data-pop="function rawbridge_set_ready&#10;src/rawbridge.c:73&#10;void rawbridge_set_ready(void)">rawbridge_set_ready</a></span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Marks the bridge as ready. Being argument-less and void, it is a pure state<br>
 transition: it flips the readiness condition that other components observe before<br>
 relying on the frame path described by the ABI constants in src/rawbridge_abi.h.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S12">
         <a class="diff-ln" href="#S12" aria-label="Link to line 12" title="Link to line 12">12</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="kt">void</span><span class="w"> </span><span class="nf">rawbridge_set_wifi_status</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">init_rc</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">join_rc</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#fn-63" data-pop="function rawbridge_set_wifi_status&#10;src/rawbridge.c:63&#10;void rawbridge_set_wifi_status(int init_rc, int join_rc)">rawbridge_set_wifi_status</a></span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">init_rc</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">join_rc</span><span class="p">)</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>Reports the outcome of the two-stage wireless bring-up. init_rc is the return code of<br>
 the radio/driver initialisation step and join_rc the return code of the association<br>
 attempt; keeping the two codes separate lets a status display distinguish &#x27;the<br>
@@ -188,7 +188,7 @@ representation the ABI exposes.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S13">
         <a class="diff-ln" href="#S13" aria-label="Link to line 13" title="Link to line 13">13</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="kt">void</span><span class="w"> </span><span class="nf">rawbridge_poll</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#fn-156" data-pop="function rawbridge_poll&#10;src/rawbridge.c:156&#10;void rawbridge_poll(void)">rawbridge_poll</a></span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"><p>One iteration of the bridge&#x27;s polling loop: the hook that advances the state machine,<br>
 moves frames through the ring and refreshes the reported status. The void return means<br>
 progress is observed through the state published by the other entry points, so the<br>
@@ -197,12 +197,12 @@ a thread.</p></div>
       </div>
       <div class="diff-row" id="S14">
         <a class="diff-ln" href="#S14" aria-label="Link to line 14" title="Link to line 14">14</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S15">
         <a class="diff-ln" href="#S15" aria-label="Link to line 15" title="Link to line 15">15</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"><p>End of the include guard.</p></div>
       </div>
   </div>
@@ -210,7 +210,7 @@ a thread.</p></div>
 </div>
 <div class="code-panel" id="view-source" data-view="source" role="tabpanel" hidden>
   
-  <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/*-</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cm"> */</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cp">#</span><span class="cp">ifndef PICO2BSD_RAWBRIDGE_H</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="cp">#</span><span class="cp">define PICO2BSD_RAWBRIDGE_H</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&quot;rawbridge_abi.h&quot;</span></span><span class="sl" id="L8"><a class="line-link" href="#L8" aria-label="Link to line 8" title="Link to line 8">8</a></span><span class="sl" id="L9"><a class="line-link" href="#L9" aria-label="Link to line 9" title="Link to line 9">9</a><span class="kt">void</span><span class="w"> </span><span class="nf">rawbridge_init</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L10"><a class="line-link" href="#L10" aria-label="Link to line 10" title="Link to line 10">10</a><span class="kt">void</span><span class="w"> </span><span class="nf">rawbridge_set_ssid</span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="n">ssid</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L11"><a class="line-link" href="#L11" aria-label="Link to line 11" title="Link to line 11">11</a><span class="kt">void</span><span class="w"> </span><span class="nf">rawbridge_set_ready</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L12"><a class="line-link" href="#L12" aria-label="Link to line 12" title="Link to line 12">12</a><span class="kt">void</span><span class="w"> </span><span class="nf">rawbridge_set_wifi_status</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">init_rc</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">join_rc</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L13"><a class="line-link" href="#L13" aria-label="Link to line 13" title="Link to line 13">13</a><span class="kt">void</span><span class="w"> </span><span class="nf">rawbridge_poll</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L14"><a class="line-link" href="#L14" aria-label="Link to line 14" title="Link to line 14">14</a></span><span class="sl" id="L15"><a class="line-link" href="#L15" aria-label="Link to line 15" title="Link to line 15">15</a><span class="cp">#</span><span class="cp">endif</span></span></code></pre>
+  <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/*-</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cm"> */</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cp">#</span><span class="cp">ifndef PICO2BSD_RAWBRIDGE_H</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="cp">#</span><span class="cp">define PICO2BSD_RAWBRIDGE_H</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&quot;rawbridge_abi.h&quot;</span></span><span class="sl" id="L8"><a class="line-link" href="#L8" aria-label="Link to line 8" title="Link to line 8">8</a></span><span class="sl" id="L9"><a class="line-link" href="#L9" aria-label="Link to line 9" title="Link to line 9">9</a><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#fn-41" data-pop="function rawbridge_init&#10;src/rawbridge.c:41&#10;void rawbridge_init(void)">rawbridge_init</a></span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L10"><a class="line-link" href="#L10" aria-label="Link to line 10" title="Link to line 10">10</a><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#fn-50" data-pop="function rawbridge_set_ssid&#10;src/rawbridge.c:50&#10;void rawbridge_set_ssid(const char *ssid)">rawbridge_set_ssid</a></span><span class="p">(</span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">*</span><span class="n">ssid</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L11"><a class="line-link" href="#L11" aria-label="Link to line 11" title="Link to line 11">11</a><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#fn-73" data-pop="function rawbridge_set_ready&#10;src/rawbridge.c:73&#10;void rawbridge_set_ready(void)">rawbridge_set_ready</a></span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L12"><a class="line-link" href="#L12" aria-label="Link to line 12" title="Link to line 12">12</a><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#fn-63" data-pop="function rawbridge_set_wifi_status&#10;src/rawbridge.c:63&#10;void rawbridge_set_wifi_status(int init_rc, int join_rc)">rawbridge_set_wifi_status</a></span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">init_rc</span><span class="p">,</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">join_rc</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L13"><a class="line-link" href="#L13" aria-label="Link to line 13" title="Link to line 13">13</a><span class="kt">void</span><span class="w"> </span><span class="nf"><a class="ref sym-ref" href="../../file/src/rawbridge.c.html#fn-156" data-pop="function rawbridge_poll&#10;src/rawbridge.c:156&#10;void rawbridge_poll(void)">rawbridge_poll</a></span><span class="p">(</span><span class="kt">void</span><span class="p">)</span><span class="p">;</span></span><span class="sl" id="L14"><a class="line-link" href="#L14" aria-label="Link to line 14" title="Link to line 14">14</a></span><span class="sl" id="L15"><a class="line-link" href="#L15" aria-label="Link to line 15" title="Link to line 15">15</a><span class="cp">#</span><span class="cp">endif</span></span></code></pre>
   
 </div>
 <div class="code-panel" id="view-commented" data-view="commented" role="tabpanel" hidden>

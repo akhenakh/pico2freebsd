@@ -100,32 +100,32 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/*-</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/*-</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * SPDX-License-Identifier: BSD-2-Clause</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> *</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> *</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * RP2350 no-MMU VM parameters: SRAM is identity mapped.</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * RP2350 no-MMU VM parameters: SRAM is identity mapped.</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef _MACHINE_VMPARAM_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef _MACHINE_VMPARAM_H_</span></code></pre></div>
         <div class="diff-ann"><p>Machine-dependent VM parameters for the RP2350 no-MMU build. The port runs with the<br>
 MMU disabled, so there is a single flat physical address space shared by the kernel<br>
 and by user code: SRAM is identity mapped, every kernel virtual address is<br>
@@ -140,17 +140,17 @@ every translation unit that reaches it.</p></div>
       </div>
       <div class="diff-row" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define _MACHINE_VMPARAM_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define _MACHINE_VMPARAM_H_</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	MAXTSIZ		(16UL*1024*1024)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	MAXTSIZ		(16UL*1024*1024)</span></code></pre></div>
         <div class="diff-ann"><p>Segment size limits for user processes. MAXTSIZ, DFLDSIZ and MAXDSIZ bound the text<br>
 and data segments accepted by the ELF image activator and feed the kern.maxdsiz style<br>
 tunables and default rlimits; DFLSSIZ and MAXSSIZ do the same for the stack, and<br>
@@ -161,7 +161,7 @@ reported to userland.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S10">
         <a class="diff-ln" href="#S10" aria-label="Link to line 10" title="Link to line 10">10</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	DFLDSIZ		(16UL*1024*1024)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	DFLDSIZ		(16UL*1024*1024)</span></code></pre></div>
         <div class="diff-ann"><p>DFLDSIZ is the default data segment size handed to a new process when the executable<br>
 does not request otherwise. It is deliberately equal to MAXDSIZ here: with a flat<br>
 identity-mapped space there is no benefit in starting small and growing, so exec sets<br>
@@ -170,7 +170,7 @@ the initial data size straight to the maximum and the growth path in<br>
       </div>
       <div class="diff-row has-annotation" id="S11">
         <a class="diff-ln" href="#S11" aria-label="Link to line 11" title="Link to line 11">11</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	MAXDSIZ		(16UL*1024*1024)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	MAXDSIZ		(16UL*1024*1024)</span></code></pre></div>
         <div class="diff-ann"><p>MAXDSIZ is the hard ceiling on the data segment, enforced by the rlimit checks in<br>
 <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_exec.c.html" target="_blank" rel="noopener">sys/kern/kern_exec.c</a> and by sbrk()/brk handling in <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/kern_mman.c.html" target="_blank" rel="noopener">sys/kern/kern_mman.c</a>. Sixteen<br>
 megabytes is far larger than the RP2350 SRAM, which is intentional: the real limit is<br>
@@ -179,7 +179,7 @@ a runaway request from being accepted at exec time.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S12">
         <a class="diff-ln" href="#S12" aria-label="Link to line 12" title="Link to line 12">12</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	DFLSSIZ		(256UL*1024)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	DFLSSIZ		(256UL*1024)</span></code></pre></div>
         <div class="diff-ann"><p>DFLSSIZ is the initial stack size placed in the new vmspace by the ELF image<br>
 activators in <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/imgact_elf.c.html" target="_blank" rel="noopener">sys/kern/imgact_elf.c</a>. It is also the value used when RLIMIT_STACK is<br>
 unlimited or absent, so a program that never touches most of its stack still has this<br>
@@ -187,7 +187,7 @@ much address space reserved in the flat map.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S13">
         <a class="diff-ln" href="#S13" aria-label="Link to line 13" title="Link to line 13">13</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	MAXSSIZ		(1UL*1024*1024)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	MAXSSIZ		(1UL*1024*1024)</span></code></pre></div>
         <div class="diff-ann"><p>MAXSSIZ caps the stack, and is what RLIMIT_STACK is clamped to when a process raises<br>
 its own limit via setrlimit(2). Growth beyond DFLSSIZ happens fault by fault through<br>
 the stack-growth path in <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/uvm/uvm_glue.c.html" target="_blank" rel="noopener">sys/uvm/uvm_glue.c</a>, so MAXSSIZ is the point at which the<br>
@@ -195,7 +195,7 @@ kernel stops extending the stack and the process takes SIGSEGV.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S14">
         <a class="diff-ln" href="#S14" aria-label="Link to line 14" title="Link to line 14">14</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	SGROWSIZ	(64UL*1024)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	SGROWSIZ	(64UL*1024)</span></code></pre></div>
         <div class="diff-ann"><p>SGROWSIZ is the increment, in bytes, by which the stack is extended each time it<br>
 grows. A larger value means fewer growth faults but more wasted address space per<br>
 fault; 64 KiB is a compromise that keeps the number of stack-growth traps low without<br>
@@ -203,17 +203,17 @@ over-committing a small SRAM system.</p></div>
       </div>
       <div class="diff-row" id="S15">
         <a class="diff-ln" href="#S15" aria-label="Link to line 15" title="Link to line 15">15</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S16">
         <a class="diff-ln" href="#S16" aria-label="Link to line 16" title="Link to line 16">16</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Identity-mapped physical/virtual space. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* Identity-mapped physical/virtual space. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S17">
         <a class="diff-ln" href="#S17" aria-label="Link to line 17" title="Link to line 17">17</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	KERNBASE		0x00000000</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	KERNBASE		0x00000000</span></code></pre></div>
         <div class="diff-ann"><p>KERNBASE is the offset between a kernel virtual address and its physical address on<br>
 ports that relocate the kernel. It is zero here because the kernel executes directly<br>
 out of SRAM at its physical address, so generic code that recovers a physical address<br>
@@ -221,14 +221,14 @@ by subtracting KERNBASE gets the address unchanged.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S18">
         <a class="diff-ln" href="#S18" aria-label="Link to line 18" title="Link to line 18">18</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	KERNVIRTADDR		0x20000000</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	KERNVIRTADDR		0x20000000</span></code></pre></div>
         <div class="diff-ann"><p>KERNVIRTADDR is the address the kernel image is linked and loaded at, namely the<br>
 RP2350 SRAM window. Because the map is the identity map this is also the physical load<br>
 address used by the boot path.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S19">
         <a class="diff-ln" href="#S19" aria-label="Link to line 19" title="Link to line 19">19</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_MIN_ADDRESS		0x00001000</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_MIN_ADDRESS		0x00001000</span></code></pre></div>
         <div class="diff-ann"><p>Lowest address the VM system will hand out. Starting at 0x1000 keeps the first page<br>
 out of circulation; on a no-MMU port that is a software convention enforced by the<br>
 port&#x27;s own setup rather than a hardware trap, so nothing here prevents code from<br>
@@ -236,21 +236,21 @@ forming a pointer into it.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S20">
         <a class="diff-ln" href="#S20" aria-label="Link to line 20" title="Link to line 20">20</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_MAXUSER_ADDRESS	0x10000000</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_MAXUSER_ADDRESS	0x10000000</span></code></pre></div>
         <div class="diff-ann"><p>Top of the user address space, 256 MiB. It keeps user allocations far below the SRAM<br>
 window at 0x20000000 where the kernel is running, so in this flat address space a user<br>
 pointer cannot alias the kernel image.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S21">
         <a class="diff-ln" href="#S21" aria-label="Link to line 21" title="Link to line 21">21</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_MAX_ADDRESS		VM_MAXUSER_ADDRESS</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_MAX_ADDRESS		VM_MAXUSER_ADDRESS</span></code></pre></div>
         <div class="diff-ann"><p>VM_MAX_ADDRESS is the upper bound used by the generic map code in <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_map.c.html" target="_blank" rel="noopener">sys/vm/vm_map.c</a> for<br>
 any vm_map. With no MMU the kernel and user ranges are simply disjoint ranges of one<br>
 physical space, so the maximum address is the user maximum.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S22">
         <a class="diff-ln" href="#S22" aria-label="Link to line 22" title="Link to line 22">22</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	SHAREDPAGE		(VM_MAXUSER_ADDRESS - PAGE_SIZE)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	SHAREDPAGE		(VM_MAXUSER_ADDRESS - PAGE_SIZE)</span></code></pre></div>
         <div class="diff-ann"><p>SHAREDPAGE names the single page at the top of the user range that is conventionally<br>
 shared between kernel and userland. USRSTACK is aliased to it on the next line<br>
 because, without an MMU, there is no per-process stack mapping to position; generic<br>
@@ -259,7 +259,7 @@ user range.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S23">
         <a class="diff-ln" href="#S23" aria-label="Link to line 23" title="Link to line 23">23</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	USRSTACK		SHAREDPAGE</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	USRSTACK		SHAREDPAGE</span></code></pre></div>
         <div class="diff-ann"><p>USRSTACK is the initial user stack pointer for a new process, set to SHAREDPAGE so the<br>
 stack starts at the top of the user range and grows downward. The ELF image activators<br>
 in <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/imgact_elf.c.html" target="_blank" rel="noopener">sys/kern/imgact_elf.c</a> copy this into the new process&#x27;s initial stack pointer, and<br>
@@ -268,7 +268,7 @@ minus the shared page.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S24">
         <a class="diff-ln" href="#S24" aria-label="Link to line 24" title="Link to line 24">24</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_MIN_KERNEL_ADDRESS	0x20000000</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_MIN_KERNEL_ADDRESS	0x20000000</span></code></pre></div>
         <div class="diff-ann"><p>The kernel address window. Generic code that needs kernel bounds, such as the kernel<br>
 vm_map and the range checks in <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_map.c.html" target="_blank" rel="noopener">sys/vm/vm_map.c</a>, uses these; here the window is the<br>
 first 512 KiB of SRAM starting at the RP2350 SRAM base, which bounds how much memory<br>
@@ -276,7 +276,7 @@ the kernel image and its static allocations may occupy.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S25">
         <a class="diff-ln" href="#S25" aria-label="Link to line 25" title="Link to line 25">25</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_MAX_KERNEL_ADDRESS	0x20080000</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_MAX_KERNEL_ADDRESS	0x20080000</span></code></pre></div>
         <div class="diff-ann"><p>VM_MAX_KERNEL_ADDRESS is the exclusive top of the kernel window, 0x20080000, i.e. 512<br>
 KiB above KERNVIRTADDR. It bounds the statically mapped kernel image and the early<br>
 bootstrap mappings; anything at or above it is not part of the kernel map, which is<br>
@@ -285,12 +285,12 @@ user range in the same SRAM.</p></div>
       </div>
       <div class="diff-row" id="S26">
         <a class="diff-ln" href="#S26" aria-label="Link to line 26" title="Link to line 26">26</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S27">
         <a class="diff-ln" href="#S27" aria-label="Link to line 27" title="Link to line 27">27</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_PHYSSEG_MAX		2</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_PHYSSEG_MAX		2</span></code></pre></div>
         <div class="diff-ann"><p>VM_PHYSSEG_MAX is the number of disjoint physical memory ranges the VM system<br>
 describes in physmem; two segments cover the SRAM banks this port exposes.<br>
 VM_PHYSSEG_SPARSE is an ARM-port switch honoured by the machine-dependent physmem<br>
@@ -299,7 +299,7 @@ dense array of pages, which suits a small SRAM footprint split across banks.</p>
       </div>
       <div class="diff-row has-annotation" id="S28">
         <a class="diff-ln" href="#S28" aria-label="Link to line 28" title="Link to line 28">28</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_PHYSSEG_SPARSE</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_PHYSSEG_SPARSE</span></code></pre></div>
         <div class="diff-ann"><p>VM_PHYSSEG_SPARSE selects the sparse physical-segment representation in<br>
 <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/uvm/uvm_physseg.c.html" target="_blank" rel="noopener">sys/uvm/uvm_physseg.c</a>, where segments are held in a compact list rather than a dense<br>
 array indexed by segment number. It is the right choice when the segment count is tiny<br>
@@ -307,7 +307,7 @@ and the numbers may be large, as with memory-mapped SRAM at fixed physical bases
       </div>
       <div class="diff-row has-annotation" id="S29">
         <a class="diff-ln" href="#S29" aria-label="Link to line 29" title="Link to line 29">29</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_NFREEPOOL		1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_NFREEPOOL		1</span></code></pre></div>
         <div class="diff-ann"><p>UMA free pools. VM_NFREEPOOL is the number of pools the page allocator maintains and<br>
 VM_FREEPOOL_DIRECT is the pool used for pages allocated outside a UMA zone;<br>
 VM_FREEPOOL_DEFAULT is the pool used for ordinary zone allocations. Collapsing all<br>
@@ -316,14 +316,14 @@ when there is no NUMA or device-private memory to separate.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S30">
         <a class="diff-ln" href="#S30" aria-label="Link to line 30" title="Link to line 30">30</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_FREEPOOL_DEFAULT	0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_FREEPOOL_DEFAULT	0</span></code></pre></div>
         <div class="diff-ann"><p>VM_FREEPOOL_DEFAULT names the pool that ordinary vm_page_alloc() requests draw from.<br>
 Every allocation on this port lands here, so the pool&#x27;s free lists are the only place<br>
 free pages are found; the value must be strictly less than VM_NFREEPOOL.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S31">
         <a class="diff-ln" href="#S31" aria-label="Link to line 31" title="Link to line 31">31</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_FREEPOOL_DIRECT	0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_FREEPOOL_DIRECT	0</span></code></pre></div>
         <div class="diff-ann"><p>VM_FREEPOOL_DIRECT names the pool for pages that will be accessed through the direct<br>
 map. It is set to the same index as VM_FREEPOOL_DEFAULT, which is consistent with<br>
 UMA_USE_DMAP below: since PHYS_TO_DMAP() is the identity, direct-map pages need no<br>
@@ -331,28 +331,28 @@ separate accounting.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S32">
         <a class="diff-ln" href="#S32" aria-label="Link to line 32" title="Link to line 32">32</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_NFREELIST		1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_NFREELIST		1</span></code></pre></div>
         <div class="diff-ann"><p>UMA free lists. VM_NFREELIST is the number of free lists and VM_FREELIST_DEFAULT the<br>
 one zones allocate from by default. One list means no separation by size class or<br>
 node; every allocation is served from the same list.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S33">
         <a class="diff-ln" href="#S33" aria-label="Link to line 33" title="Link to line 33">33</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_FREELIST_DEFAULT	0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_FREELIST_DEFAULT	0</span></code></pre></div>
         <div class="diff-ann"><p>VM_FREELIST_DEFAULT is the free list index that vm_page_alloc() uses when no specific<br>
 list is requested. With VM_NFREELIST equal to 1 it is the only list, so all free<br>
 pages, regardless of origin, are interchangeable.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S34">
         <a class="diff-ln" href="#S34" aria-label="Link to line 34" title="Link to line 34">34</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_NFREEORDER		9</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_NFREEORDER		9</span></code></pre></div>
         <div class="diff-ann"><p>Number of free orders kept by the page allocator: orders 0 through 8, so the largest<br>
 power-of-two run that vm_page_alloc and UMA can return is 2^8 = 256 pages, or 1 MiB.<br>
 The lists themselves live in <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/vm/vm_page.c.html" target="_blank" rel="noopener">sys/vm/vm_page.c</a>.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S35">
         <a class="diff-ln" href="#S35" aria-label="Link to line 35" title="Link to line 35">35</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_NRESERVLEVEL		0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_NRESERVLEVEL		0</span></code></pre></div>
         <div class="diff-ann"><p>VM_NRESERVLEVEL enables the reserved-page levels that keep partially used runs aside<br>
 so large contiguous allocations, such as page tables, can be satisfied later. Zero<br>
 disables the mechanism completely, which is the right trade-off when the whole kernel<br>
@@ -360,12 +360,12 @@ plus its caches must fit in a few hundred KiB of SRAM.</p></div>
       </div>
       <div class="diff-row" id="S36">
         <a class="diff-ln" href="#S36" aria-label="Link to line 36" title="Link to line 36">36</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S37">
         <a class="diff-ln" href="#S37" aria-label="Link to line 37" title="Link to line 37">37</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_KMEM_SIZE_SCALE	1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_KMEM_SIZE_SCALE	1</span></code></pre></div>
         <div class="diff-ann"><p>UMA kernel memory (kmem) autotuning. VM_KMEM_SIZE_SCALE multiplies the detected<br>
 physical memory to estimate the kmem cache size, so a scale of 1 means the estimate is<br>
 simply the amount of RAM. VM_KMEM_SIZE_MIN and VM_KMEM_SIZE_MAX clamp the result to<br>
@@ -373,52 +373,52 @@ between 64 KiB and 1 MiB, the right order of magnitude for a microcontroller por
       </div>
       <div class="diff-row has-annotation" id="S38">
         <a class="diff-ln" href="#S38" aria-label="Link to line 38" title="Link to line 38">38</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_KMEM_SIZE_MIN	(64 * 1024)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_KMEM_SIZE_MIN	(64 * 1024)</span></code></pre></div>
         <div class="diff-ann"><p>VM_KMEM_SIZE_MIN is the floor for the kmem sub-map, in bytes. vm_kmem_size_autotune()<br>
 in <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/uvm/uvm_umac.c.html" target="_blank" rel="noopener">sys/uvm/uvm_umac.c</a> will not return less than this, guaranteeing UMA has enough room<br>
 for its initial zones even if the heuristic underestimates on a small-memory system.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S39">
         <a class="diff-ln" href="#S39" aria-label="Link to line 39" title="Link to line 39">39</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_KMEM_SIZE_MAX	(1024 * 1024)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_KMEM_SIZE_MAX	(1024 * 1024)</span></code></pre></div>
         <div class="diff-ann"><p>VM_KMEM_SIZE_MAX caps the kmem sub-map at 1 MiB. The autotune code clamps to this<br>
 bound, which keeps UMA from reserving a large fraction of SRAM for zone metadata on a<br>
 device whose total memory may be only a few hundred kilobytes.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S40">
         <a class="diff-ln" href="#S40" aria-label="Link to line 40" title="Link to line 40">40</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	ZERO_REGION_SIZE	(16 * 1024)</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	ZERO_REGION_SIZE	(16 * 1024)</span></code></pre></div>
         <div class="diff-ann"><p>ZERO_REGION_SIZE is a machine-dependent tuning knob consulted by the VM code for the<br>
 size of the region used to hold zeroed pages. It is kept at 16 KiB because that region<br>
 is carved out of the same limited SRAM the kernel image lives in.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S41">
         <a class="diff-ln" href="#S41" aria-label="Link to line 41" title="Link to line 41">41</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_MAX_AUTOTUNE_MAXUSERS	16</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_MAX_AUTOTUNE_MAXUSERS	16</span></code></pre></div>
         <div class="diff-ann"><p>Caps the value the kernel derives for maxusers during autotuning. On a microcontroller<br>
 the tables scaled by maxusers, such as the process, file and vnode counts, must stay<br>
 small, so the autotuner is not allowed to grow it beyond 16.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S42">
         <a class="diff-ln" href="#S42" aria-label="Link to line 42" title="Link to line 42">42</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	VM_INITIAL_PAGEIN	16</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	VM_INITIAL_PAGEIN	16</span></code></pre></div>
         <div class="diff-ann"><p>VM_INITIAL_PAGEIN is the initial number of pages the VM page-out path targets per<br>
 scan; it is a starting point that the daemon adjusts at run time rather than a hard<br>
 limit.</p></div>
       </div>
       <div class="diff-row" id="S43">
         <a class="diff-ln" href="#S43" aria-label="Link to line 43" title="Link to line 43">43</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S44">
         <a class="diff-ln" href="#S44" aria-label="Link to line 44" title="Link to line 44">44</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Use the identity physical map as UMA&#x27;s direct map. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* Use the identity physical map as UMA&#x27;s direct map. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S45">
         <a class="diff-ln" href="#S45" aria-label="Link to line 45" title="Link to line 45">45</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	UMA_USE_DMAP</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	UMA_USE_DMAP</span></code></pre></div>
         <div class="diff-ann"><p>UMA_USE_DMAP makes UMA take its slab pages from the direct map instead of allocating<br>
 them out of the general vm_map. That is the only workable choice on this port: with no<br>
 MMU there is no way to create a new mapping, so every allocation must already be<br>
@@ -428,7 +428,7 @@ may use the conversions below instead of calling into the pmap.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S46">
         <a class="diff-ln" href="#S46" aria-label="Link to line 46" title="Link to line 46">46</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	PMAP_HAS_DMAP		1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	PMAP_HAS_DMAP		1</span></code></pre></div>
         <div class="diff-ann"><p>PMAP_HAS_DMAP set to 1 declares that this pmap supplies a working direct map, so<br>
 generic code in sys/uvm, the bus_dma layer and device drivers may call PHYS_TO_DMAP()<br>
 and DMAP_TO_PHYS() unconditionally. Setting it to 0 would force those paths onto the<br>
@@ -436,7 +436,7 @@ slower pmap_map() route, which is unavailable here.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S47">
         <a class="diff-ln" href="#S47" aria-label="Link to line 47" title="Link to line 47">47</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	PHYS_TO_DMAP(x)		((vm_offset_t)(x))</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	PHYS_TO_DMAP(x)		((vm_offset_t)(x))</span></code></pre></div>
         <div class="diff-ann"><p>Because the direct map is the identity map, both conversions are plain casts between<br>
 vm_offset_t, the kernel virtual type, and vm_paddr_t, the physical type. The corollary<br>
 is that kernel pointers are physical addresses, which is why the kernel window defined<br>
@@ -444,40 +444,40 @@ above must not overlap the memory user code is allowed to use.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S48">
         <a class="diff-ln" href="#S48" aria-label="Link to line 48" title="Link to line 48">48</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	DMAP_TO_PHYS(x)		((vm_paddr_t)(x))</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	DMAP_TO_PHYS(x)		((vm_paddr_t)(x))</span></code></pre></div>
         <div class="diff-ann"><p>DMAP_TO_PHYS() is the inverse of PHYS_TO_DMAP(), recovering a vm_paddr_t from a<br>
 direct-map address. It is likewise a no-op cast here, but it must be defined because<br>
 busdma and UMA code call it whenever PMAP_HAS_DMAP is set.</p></div>
       </div>
       <div class="diff-row" id="S49">
         <a class="diff-ln" href="#S49" aria-label="Link to line 49" title="Link to line 49">49</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S50">
         <a class="diff-ln" href="#S50" aria-label="Link to line 50" title="Link to line 50">50</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	SFBUF</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	SFBUF</span></code></pre></div>
         <div class="diff-ann"><p>SFBUF and SFBUF_MAP are optional machine-dependent feature macros; generic kernel code<br>
 guards the corresponding small-buffer paths with #ifdef, and defining them here<br>
 compiles those paths in for this port.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S51">
         <a class="diff-ln" href="#S51" aria-label="Link to line 51" title="Link to line 51">51</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	SFBUF_MAP</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	SFBUF_MAP</span></code></pre></div>
         <div class="diff-ann"><p>SFBUF_MAP turns on direct-map backing for the SFBUF buffers, so no pmap_map() call is<br>
 needed to make a buffer reachable. It depends on PMAP_HAS_DMAP being 1 and on the<br>
 identity map covering the buffers&#x27; physical pages.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S52">
         <a class="diff-ln" href="#S52" aria-label="Link to line 52" title="Link to line 52">52</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	PMAP_HAS_LARGEPAGES	0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	PMAP_HAS_LARGEPAGES	0</span></code></pre></div>
         <div class="diff-ann"><p>Declares that the pmap cannot provide large pages. Generic code that would otherwise<br>
 try to map with superpages falls back to 4 KiB pages only, which is unavoidable<br>
 without an MMU.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S53">
         <a class="diff-ln" href="#S53" aria-label="Link to line 53" title="Link to line 53">53</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	MINIDUMP_PAGE_TRACKING	0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	MINIDUMP_PAGE_TRACKING	0</span></code></pre></div>
         <div class="diff-ann"><p>Minidump support is disabled: the port does not track which pages hold interesting<br>
 data, so the minidump machinery in <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/kern/subr_minidump.c.html" target="_blank" rel="noopener">sys/kern/subr_minidump.c</a> has nothing to record.<br>
 Both the run-time and the startup tracking switches are turned off to avoid the<br>
@@ -485,19 +485,19 @@ bookkeeping cost on a port with very little RAM.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S54">
         <a class="diff-ln" href="#S54" aria-label="Link to line 54" title="Link to line 54">54</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define	MINIDUMP_STARTUP_PAGE_TRACKING 0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define	MINIDUMP_STARTUP_PAGE_TRACKING 0</span></code></pre></div>
         <div class="diff-ann"><p>MINIDUMP_STARTUP_PAGE_TRACKING is 0, so pages touched while the kernel is coming up<br>
 are not recorded for minidump purposes. Skipping startup tracking avoids the cost of a<br>
 tracking bitmap over the whole of SRAM during boot, when memory is most contended.</p></div>
       </div>
       <div class="diff-row" id="S55">
         <a class="diff-ln" href="#S55" aria-label="Link to line 55" title="Link to line 55">55</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S56">
         <a class="diff-ln" href="#S56" aria-label="Link to line 56" title="Link to line 56">56</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"><p>End of the include guard.</p></div>
       </div>
   </div>

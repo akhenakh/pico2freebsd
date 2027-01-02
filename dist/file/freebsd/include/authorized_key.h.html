@@ -96,17 +96,17 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* SPDX-License-Identifier: BSD-2-Clause */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* SPDX-License-Identifier: BSD-2-Clause */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Demo authorized key for SSH public-key authentication tests. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* Demo authorized key for SSH public-key authentication tests. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef PICO2BSD_AUTHORIZED_KEY_H</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef PICO2BSD_AUTHORIZED_KEY_H</span></code></pre></div>
         <div class="diff-ann"><p>SPDX license identifier for this header. The BSD-2-Clause tag is what the project&#x27;s<br>
 license-scan tooling reads to classify the file, so it must stay on the first line and<br>
 must not be replaced by a full license text.</p>
@@ -121,7 +121,7 @@ and cannot collide with a system header of a similar name.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define PICO2BSD_AUTHORIZED_KEY_H</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define PICO2BSD_AUTHORIZED_KEY_H</span></code></pre></div>
         <div class="diff-ann"><p>Defines the guard macro. Because the payload below is a static object definition<br>
 rather than a declaration, the guard also matters for correctness of the<br>
 one-copy-per-translation-unit expectation: without it a second inclusion would<br>
@@ -129,7 +129,7 @@ redeclare ssh_authorized_key_line in the same translation unit.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="k">static</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="n">ssh_authorized_key_line</span><span class="p">[</span><span class="p">]</span><span class="w"> </span><span class="o">=</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="k">static</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="v5:19:ssh_authorized_key_line" data-bind-kind="def">ssh_authorized_key_line</span></span><span class="p">[</span><span class="p">]</span><span class="w"> </span><span class="o">=</span></code></pre></div>
         <div class="diff-ann"><p>The payload: a single authorized_keys record stored as a NUL-terminated C string. Its<br>
 layout is the standard authorized_keys grammar - key type (ssh-rsa), a space, the<br>
 base64 blob of the SSH wire-format public key (algorithm name, exponent, modulus), a<br>
@@ -143,12 +143,12 @@ without referencing the symbol can trigger an unused-const-variable diagnostic.<
       </div>
       <div class="diff-row" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="s">&quot;</span><span class="s">ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC1ryd3NsKNFK+gNKm90VsRbq7WPUayZb0lpGh+0pPqQwqwf2op+HZBQv30XbujfmesfYGtmjJsmUn988vafUXPjj2V9quf98SeYeNM39n4Q5hdp2zhAvM/qlGjcK+aWPp5FAjPtHqLLHOUJP/nshmbKg2Imf9WM/d+b3y0qnugkHZicbXWzXfiBq3vEgSUdwiwYLmZqnIc6c0ybb38uujFnuDpgj2xgJKXZDeUwgMmMUb5VCD+Wr0aqbNUclFv9wcITu9yO3ZT/BR8/mBwf2EmLzaRKUEFhTvwmzvLjoAu34GXvoZt8b4vf0NFlfhgCUu8JWCB1tUtTVf6Jm34tJ6J demo-authorized</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="s">&quot;</span><span class="s">ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC1ryd3NsKNFK+gNKm90VsRbq7WPUayZb0lpGh+0pPqQwqwf2op+HZBQv30XbujfmesfYGtmjJsmUn988vafUXPjj2V9quf98SeYeNM39n4Q5hdp2zhAvM/qlGjcK+aWPp5FAjPtHqLLHOUJP/nshmbKg2Imf9WM/d+b3y0qnugkHZicbXWzXfiBq3vEgSUdwiwYLmZqnIc6c0ybb38uujFnuDpgj2xgJKXZDeUwgMmMUb5VCD+Wr0aqbNUclFv9wcITu9yO3ZT/BR8/mBwf2EmLzaRKUEFhTvwmzvLjoAu34GXvoZt8b4vf0NFlfhgCUu8JWCB1tUtTVf6Jm34tJ6J demo-authorized</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">;</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"><p>Closes the include guard.</p></div>
       </div>
   </div>
@@ -156,7 +156,7 @@ without referencing the symbol can trigger an unused-const-variable diagnostic.<
 </div>
 <div class="code-panel" id="view-source" data-view="source" role="tabpanel" hidden>
   
-  <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/* SPDX-License-Identifier: BSD-2-Clause */</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cm">/* Demo authorized key for SSH public-key authentication tests. */</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cp">#</span><span class="cp">ifndef PICO2BSD_AUTHORIZED_KEY_H</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cp">#</span><span class="cp">define PICO2BSD_AUTHORIZED_KEY_H</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="k">static</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="n">ssh_authorized_key_line</span><span class="p">[</span><span class="p">]</span><span class="w"> </span><span class="o">=</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="w">	</span><span class="s">&quot;</span><span class="s">ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC1ryd3NsKNFK+gNKm90VsRbq7WPUayZb0lpGh+0pPqQwqwf2op+HZBQv30XbujfmesfYGtmjJsmUn988vafUXPjj2V9quf98SeYeNM39n4Q5hdp2zhAvM/qlGjcK+aWPp5FAjPtHqLLHOUJP/nshmbKg2Imf9WM/d+b3y0qnugkHZicbXWzXfiBq3vEgSUdwiwYLmZqnIc6c0ybb38uujFnuDpgj2xgJKXZDeUwgMmMUb5VCD+Wr0aqbNUclFv9wcITu9yO3ZT/BR8/mBwf2EmLzaRKUEFhTvwmzvLjoAu34GXvoZt8b4vf0NFlfhgCUu8JWCB1tUtTVf6Jm34tJ6J demo-authorized</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">;</span></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cp">#</span><span class="cp">endif</span></span></code></pre>
+  <pre class="chroma code-block"><code><span class="sl" id="L1"><a class="line-link" href="#L1" aria-label="Link to line 1" title="Link to line 1">1</a><span class="cm">/* SPDX-License-Identifier: BSD-2-Clause */</span></span><span class="sl" id="L2"><a class="line-link" href="#L2" aria-label="Link to line 2" title="Link to line 2">2</a><span class="cm">/* Demo authorized key for SSH public-key authentication tests. */</span></span><span class="sl" id="L3"><a class="line-link" href="#L3" aria-label="Link to line 3" title="Link to line 3">3</a><span class="cp">#</span><span class="cp">ifndef PICO2BSD_AUTHORIZED_KEY_H</span></span><span class="sl" id="L4"><a class="line-link" href="#L4" aria-label="Link to line 4" title="Link to line 4">4</a><span class="cp">#</span><span class="cp">define PICO2BSD_AUTHORIZED_KEY_H</span></span><span class="sl" id="L5"><a class="line-link" href="#L5" aria-label="Link to line 5" title="Link to line 5">5</a><span class="k">static</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="n"><span class="bind-def" data-bind="v5:19:ssh_authorized_key_line" data-bind-kind="def">ssh_authorized_key_line</span></span><span class="p">[</span><span class="p">]</span><span class="w"> </span><span class="o">=</span></span><span class="sl" id="L6"><a class="line-link" href="#L6" aria-label="Link to line 6" title="Link to line 6">6</a><span class="w">	</span><span class="s">&quot;</span><span class="s">ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC1ryd3NsKNFK+gNKm90VsRbq7WPUayZb0lpGh+0pPqQwqwf2op+HZBQv30XbujfmesfYGtmjJsmUn988vafUXPjj2V9quf98SeYeNM39n4Q5hdp2zhAvM/qlGjcK+aWPp5FAjPtHqLLHOUJP/nshmbKg2Imf9WM/d+b3y0qnugkHZicbXWzXfiBq3vEgSUdwiwYLmZqnIc6c0ybb38uujFnuDpgj2xgJKXZDeUwgMmMUb5VCD+Wr0aqbNUclFv9wcITu9yO3ZT/BR8/mBwf2EmLzaRKUEFhTvwmzvLjoAu34GXvoZt8b4vf0NFlfhgCUu8JWCB1tUtTVf6Jm34tJ6J demo-authorized</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">;</span></span><span class="sl" id="L7"><a class="line-link" href="#L7" aria-label="Link to line 7" title="Link to line 7">7</a><span class="cp">#</span><span class="cp">endif</span></span></code></pre>
   
 </div>
 <div class="code-panel" id="view-commented" data-view="commented" role="tabpanel" hidden>

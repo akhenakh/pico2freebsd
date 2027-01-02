@@ -891,8 +891,10 @@
     document.head.appendChild(s);
   }
 
-  function fileHref(path) {
-    return root + "file/" + path.split("/").map(encodeURIComponent).join("/") + ".html";
+  function fileHref(path, line) {
+    var page = line ? Math.floor((line - 1) / 400) + 1 : 1;
+    var base = root + "file/" + path.split("/").map(encodeURIComponent).join("/");
+    return base + (page > 1 ? ".p" + page : "") + ".html";
   }
 
   function score(text, q) {
@@ -985,7 +987,7 @@
       a.className = "search-result" + (idx === 0 ? " selected" : "");
       var anchor = "";
       if (r.line) anchor = (r.kind === "symbol" && r.symKind === 0) ? "#fn-" + r.line : "#L" + r.line;
-      a.href = fileHref(r.path) + anchor;
+      a.href = fileHref(r.path, r.line) + anchor;
       var kind = document.createElement("span");
       kind.className = "res-kind";
       kind.textContent = r.kind === "symbol" ? (symKinds[r.symKind] || "sym") : "file";

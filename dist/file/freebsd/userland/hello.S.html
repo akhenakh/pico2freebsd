@@ -100,17 +100,17 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* Tiny ELF32 Thumb program installed as /bin/hello and loaded by execve.</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* Tiny ELF32 Thumb program installed as /bin/hello and loaded by execve.</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm"> * On entry: r0=argc, r1=argv, r2=envp (port&#x27;s flat exec ABI). */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm"> * On entry: r0=argc, r1=argv, r2=envp (port&#x27;s flat exec ABI). */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.syntax</span><span class="w"> </span><span class="no">unified</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.syntax</span><span class="w"> </span><span class="no">unified</span></code></pre></div>
         <div class="diff-ann"><p>Entry point of a minimal ELF32 Thumb binary installed as /bin/hello and executed by<br>
 the kernel&#x27;s execve(2) path. The port&#x27;s flat exec ABI hands the process three<br>
 registers on entry: r0=argc, r1=argv, r2=envp, matching the classic ARM EABI<br>
@@ -122,319 +122,319 @@ encodings used below.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb</span></code></pre></div>
         <div class="diff-ann"><p>Assemble all following instructions in the 16-bit Thumb instruction set, which is<br>
 what the ELF32 Thumb image expects the CPU to execute.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.text</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.text</span></code></pre></div>
         <div class="diff-ann"><p>Place the code in the executable .text section.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.align</span><span class="w"> </span><span class="mi">2</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.align</span><span class="w"> </span><span class="mi">2</span></code></pre></div>
         <div class="diff-ann"><p>Align the entry point to a 4-byte boundary (2^2); Thumb code is halfword-aligned<br>
 but the loader and symbol table expect the image entry to be word-aligned.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">_start</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">_start</span></code></pre></div>
         <div class="diff-ann"><p>Export _start as the global symbol the ELF header records as the program entry<br>
 point (e_entry), so execve transfers control here.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
         <div class="diff-ann"><p>Mark _start as a Thumb function so the assembler emits the correct interworking<br>
 (BX/BL) semantics for callers and the debugger.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">_start:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">_start:</span></code></pre></div>
         <div class="diff-ann"><p>Process entry label. On arrival r0=argc, r1=argv, r2=envp per the flat exec ABI.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S10">
         <a class="diff-ln" href="#S10" aria-label="Link to line 10" title="Link to line 10">10</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r6</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r6</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>Save the callee-saved registers r4-r6 and the link register lr on the stack. r4-r6<br>
 are used below to preserve argc/argv/envp across the write syscalls, and lr is<br>
 preserved because write_cstr is called with bl and returns via bx lr.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S11">
         <a class="diff-ln" href="#S11" aria-label="Link to line 11" title="Link to line 11">11</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
         <div class="diff-ann"><p>Copy argc from r0 into r4 so it survives the svc-based syscalls that clobber<br>
 argument registers.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S12">
         <a class="diff-ln" href="#S12" aria-label="Link to line 12" title="Link to line 12">12</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="no">r1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="no">r1</span></code></pre></div>
         <div class="diff-ann"><p>Copy argv from r1 into r5 for the same reason.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S13">
         <a class="diff-ln" href="#S13" aria-label="Link to line 13" title="Link to line 13">13</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="no">r2</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="no">r2</span></code></pre></div>
         <div class="diff-ann"><p>Copy envp from r2 into r6 for the same reason.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S14">
         <a class="diff-ln" href="#S14" aria-label="Link to line 14" title="Link to line 14">14</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>Set up the write(2) syscall: r0=1 selects file descriptor 1 (stdout).</p></div>
       </div>
       <div class="diff-row has-annotation" id="S15">
         <a class="diff-ln" href="#S15" aria-label="Link to line 15" title="Link to line 15">15</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">adr</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">msg</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">adr</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">msg</span></code></pre></div>
         <div class="diff-ann"><p>adr r1, msg loads the address of the banner string into r1, the syscall&#x27;s buffer<br>
 pointer.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S16">
         <a class="diff-ln" href="#S16" aria-label="Link to line 16" title="Link to line 16">16</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#43</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#43</span></code></pre></div>
         <div class="diff-ann"><p>r2=43 is the byte length of the banner literal at msg (the count passed to the<br>
 write syscall).</p></div>
       </div>
       <div class="diff-row has-annotation" id="S17">
         <a class="diff-ln" href="#S17" aria-label="Link to line 17" title="Link to line 17">17</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
         <div class="diff-ann"><p>r7=4 is the ARM EABI syscall number for write; the kernel dispatches on this<br>
 register on svc.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S18">
         <a class="diff-ln" href="#S18" aria-label="Link to line 18" title="Link to line 18">18</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>svc #0 traps into the kernel to perform write(1, msg, 43).</p></div>
       </div>
       <div class="diff-row has-annotation" id="S19">
         <a class="diff-ln" href="#S19" aria-label="Link to line 19" title="Link to line 19">19</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>Compare argc against 1; the argv[1] echo block only runs when at least one<br>
 argument was supplied.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S20">
         <a class="diff-ln" href="#S20" aria-label="Link to line 20" title="Link to line 20">20</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ble</span><span class="w">	</span><span class="mi">1</span><span class="no">f</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ble</span><span class="w">	</span><span class="mi">1</span><span class="no">f</span></code></pre></div>
         <div class="diff-ann"><p>Branch to label 1 (the envp block) when argc &lt;= 1, skipping the argv[1] output.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S21">
         <a class="diff-ln" href="#S21" aria-label="Link to line 21" title="Link to line 21">21</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>Defensive check that argv itself is non-NULL before dereferencing it.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S22">
         <a class="diff-ln" href="#S22" aria-label="Link to line 22" title="Link to line 22">22</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">beq</span><span class="w">	</span><span class="mi">1</span><span class="no">f</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">beq</span><span class="w">	</span><span class="mi">1</span><span class="no">f</span></code></pre></div>
         <div class="diff-ann"><p>If argv is NULL, jump to label 1 and skip the argv[1] block.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S23">
         <a class="diff-ln" href="#S23" aria-label="Link to line 23" title="Link to line 23">23</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"><p>Load argv[1] (the second pointer in the argv array, at offset 4 on a 32-bit<br>
 target) into r0.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S24">
         <a class="diff-ln" href="#S24" aria-label="Link to line 24" title="Link to line 24">24</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>Check that argv[1] is a non-NULL string pointer.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S25">
         <a class="diff-ln" href="#S25" aria-label="Link to line 25" title="Link to line 25">25</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">beq</span><span class="w">	</span><span class="mi">1</span><span class="no">f</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">beq</span><span class="w">	</span><span class="mi">1</span><span class="no">f</span></code></pre></div>
         <div class="diff-ann"><p>If argv[1] is NULL, jump to label 1 and skip the echo.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S26">
         <a class="diff-ln" href="#S26" aria-label="Link to line 26" title="Link to line 26">26</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">adr</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">argmsg</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">adr</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">argmsg</span></code></pre></div>
         <div class="diff-ann"><p>adr r1, argmsg loads the address of the &quot;argv1: &quot; prefix string.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S27">
         <a class="diff-ln" href="#S27" aria-label="Link to line 27" title="Link to line 27">27</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#7</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#7</span></code></pre></div>
         <div class="diff-ann"><p>r2=7 is the length of the &quot;argv1: &quot; prefix.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S28">
         <a class="diff-ln" href="#S28" aria-label="Link to line 28" title="Link to line 28">28</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>r0=1 selects stdout for the write syscall.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S29">
         <a class="diff-ln" href="#S29" aria-label="Link to line 29" title="Link to line 29">29</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
         <div class="diff-ann"><p>r7=4 selects the write syscall number.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S30">
         <a class="diff-ln" href="#S30" aria-label="Link to line 30" title="Link to line 30">30</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>svc #0 writes the &quot;argv1: &quot; prefix to stdout.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S31">
         <a class="diff-ln" href="#S31" aria-label="Link to line 31" title="Link to line 31">31</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"><p>Reload argv[1] into r0 as the argument to write_cstr (r0 was clobbered by the<br>
 prefix write).</p></div>
       </div>
       <div class="diff-row has-annotation" id="S32">
         <a class="diff-ln" href="#S32" aria-label="Link to line 32" title="Link to line 32">32</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">write_cstr</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">write_cstr</span></code></pre></div>
         <div class="diff-ann"><p>bl write_cstr writes the NUL-terminated argv[1] string to stdout, preserving lr<br>
 for the return.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S33">
         <a class="diff-ln" href="#S33" aria-label="Link to line 33" title="Link to line 33">33</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">adr</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">nl</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">adr</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">nl</span></code></pre></div>
         <div class="diff-ann"><p>adr r1, nl loads the address of the single newline byte.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S34">
         <a class="diff-ln" href="#S34" aria-label="Link to line 34" title="Link to line 34">34</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>r2=1 is the length of the newline.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S35">
         <a class="diff-ln" href="#S35" aria-label="Link to line 35" title="Link to line 35">35</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>r0=1 selects stdout.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S36">
         <a class="diff-ln" href="#S36" aria-label="Link to line 36" title="Link to line 36">36</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
         <div class="diff-ann"><p>r7=4 selects the write syscall.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S37">
         <a class="diff-ln" href="#S37" aria-label="Link to line 37" title="Link to line 37">37</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>svc #0 emits the trailing newline after argv[1].</p></div>
       </div>
       <div class="diff-row has-annotation" id="S38">
         <a class="diff-ln" href="#S38" aria-label="Link to line 38" title="Link to line 38">38</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="err">1</span><span class="err">:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="err">1</span><span class="err">:</span></code></pre></div>
         <div class="diff-ann"><p>Label 1: convergence point for the argv block and the skip paths above.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S39">
         <a class="diff-ln" href="#S39" aria-label="Link to line 39" title="Link to line 39">39</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>Check that envp itself is non-NULL before dereferencing it.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S40">
         <a class="diff-ln" href="#S40" aria-label="Link to line 40" title="Link to line 40">40</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">beq</span><span class="w">	</span><span class="mi">2</span><span class="no">f</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">beq</span><span class="w">	</span><span class="mi">2</span><span class="no">f</span></code></pre></div>
         <div class="diff-ann"><p>If envp is NULL, jump to label 2 (exit) and skip the envp[0] block.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S41">
         <a class="diff-ln" href="#S41" aria-label="Link to line 41" title="Link to line 41">41</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"><p>Load envp[0] (the first environment pointer, at offset 0) into r0.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S42">
         <a class="diff-ln" href="#S42" aria-label="Link to line 42" title="Link to line 42">42</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>Check that envp[0] is a non-NULL string pointer.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S43">
         <a class="diff-ln" href="#S43" aria-label="Link to line 43" title="Link to line 43">43</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">beq</span><span class="w">	</span><span class="mi">2</span><span class="no">f</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">beq</span><span class="w">	</span><span class="mi">2</span><span class="no">f</span></code></pre></div>
         <div class="diff-ann"><p>If envp[0] is NULL, jump to label 2 and skip the echo.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S44">
         <a class="diff-ln" href="#S44" aria-label="Link to line 44" title="Link to line 44">44</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">adr</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">envmsg</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">adr</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">envmsg</span></code></pre></div>
         <div class="diff-ann"><p>adr r1, envmsg loads the address of the &quot;envp0: &quot; prefix string.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S45">
         <a class="diff-ln" href="#S45" aria-label="Link to line 45" title="Link to line 45">45</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#7</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#7</span></code></pre></div>
         <div class="diff-ann"><p>r2=7 is the length of the &quot;envp0: &quot; prefix.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S46">
         <a class="diff-ln" href="#S46" aria-label="Link to line 46" title="Link to line 46">46</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>r0=1 selects stdout.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S47">
         <a class="diff-ln" href="#S47" aria-label="Link to line 47" title="Link to line 47">47</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
         <div class="diff-ann"><p>r7=4 selects the write syscall.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S48">
         <a class="diff-ln" href="#S48" aria-label="Link to line 48" title="Link to line 48">48</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>svc #0 writes the &quot;envp0: &quot; prefix to stdout.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S49">
         <a class="diff-ln" href="#S49" aria-label="Link to line 49" title="Link to line 49">49</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r6</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"><p>Reload envp[0] into r0 as the argument to write_cstr (r0 was clobbered by the<br>
 prefix write).</p></div>
       </div>
       <div class="diff-row has-annotation" id="S50">
         <a class="diff-ln" href="#S50" aria-label="Link to line 50" title="Link to line 50">50</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">write_cstr</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bl</span><span class="w">	</span><span class="no">write_cstr</span></code></pre></div>
         <div class="diff-ann"><p>bl write_cstr writes the NUL-terminated envp[0] string to stdout.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S51">
         <a class="diff-ln" href="#S51" aria-label="Link to line 51" title="Link to line 51">51</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">adr</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">nl</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">adr</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">nl</span></code></pre></div>
         <div class="diff-ann"><p>adr r1, nl loads the address of the single newline byte.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S52">
         <a class="diff-ln" href="#S52" aria-label="Link to line 52" title="Link to line 52">52</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>r2=1 is the length of the newline.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S53">
         <a class="diff-ln" href="#S53" aria-label="Link to line 53" title="Link to line 53">53</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>r0=1 selects stdout.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S54">
         <a class="diff-ln" href="#S54" aria-label="Link to line 54" title="Link to line 54">54</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
         <div class="diff-ann"><p>r7=4 selects the write syscall.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S55">
         <a class="diff-ln" href="#S55" aria-label="Link to line 55" title="Link to line 55">55</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>svc #0 emits the trailing newline after envp[0].</p></div>
       </div>
       <div class="diff-row has-annotation" id="S56">
         <a class="diff-ln" href="#S56" aria-label="Link to line 56" title="Link to line 56">56</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="err">2</span><span class="err">:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="err">2</span><span class="err">:</span></code></pre></div>
         <div class="diff-ann"><p>Label 2: convergence point before termination.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S57">
         <a class="diff-ln" href="#S57" aria-label="Link to line 57" title="Link to line 57">57</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>Set r0=0, the exit status passed to the exit syscall.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S58">
         <a class="diff-ln" href="#S58" aria-label="Link to line 58" title="Link to line 58">58</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>r7=1 is the ARM EABI syscall number for exit.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S59">
         <a class="diff-ln" href="#S59" aria-label="Link to line 59" title="Link to line 59">59</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>svc #0 terminates the process with status 0; the kernel reaps it and never returns<br>
 here.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S60">
         <a class="diff-ln" href="#S60" aria-label="Link to line 60" title="Link to line 60">60</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="err">3</span><span class="err">:</span><span class="w">	</span><span class="nf">b</span><span class="w">	</span><span class="mi">3</span><span class="no">b</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="err">3</span><span class="err">:</span><span class="w">	</span><span class="nf">b</span><span class="w">	</span><span class="mi">3</span><span class="no">b</span></code></pre></div>
         <div class="diff-ann"><p>Label 3: unreachable safety loop. If exit ever failed to terminate the process, this<br>
 spins forever rather than falling off the end of .text.</p></div>
       </div>
       <div class="diff-row" id="S61">
         <a class="diff-ln" href="#S61" aria-label="Link to line 61" title="Link to line 61">61</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S62">
         <a class="diff-ln" href="#S62" aria-label="Link to line 62" title="Link to line 62">62</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
         <div class="diff-ann"><p>Mark write_cstr as a Thumb function for correct interworking with the bl/bx calls.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S63">
         <a class="diff-ln" href="#S63" aria-label="Link to line 63" title="Link to line 63">63</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">write_cstr:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">write_cstr:</span></code></pre></div>
         <div class="diff-ann"><p>write_cstr: write a NUL-terminated C string from stdout. Input: r0 = pointer to the<br>
 string. It computes the length itself (no libc), then issues a single write syscall.<br>
 Clobbers r0-r2 and r7; preserves r3 only for its own use, so callers must not rely on<br>
@@ -442,116 +442,116 @@ r3 across the call.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S64">
         <a class="diff-ln" href="#S64" aria-label="Link to line 64" title="Link to line 64">64</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span></code></pre></div>
         <div class="diff-ann"><p>Move the string pointer from r0 into r3, freeing r0 to be reused as the scan<br>
 cursor.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S65">
         <a class="diff-ln" href="#S65" aria-label="Link to line 65" title="Link to line 65">65</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>Initialize the byte index r2 to 0.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S66">
         <a class="diff-ln" href="#S66" aria-label="Link to line 66" title="Link to line 66">66</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="err">4</span><span class="err">:</span><span class="w">	</span><span class="nf">ldrb</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="no">r2</span><span class="p">]</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="err">4</span><span class="err">:</span><span class="w">	</span><span class="nf">ldrb</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="no">r2</span><span class="p">]</span></code></pre></div>
         <div class="diff-ann"><p>Loop head (label 4): load the byte at [r3 + r2] into r0 (ldrb, zero-extended).</p></div>
       </div>
       <div class="diff-row has-annotation" id="S67">
         <a class="diff-ln" href="#S67" aria-label="Link to line 67" title="Link to line 67">67</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">cmp</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>Test the loaded byte against 0 to detect the string terminator.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S68">
         <a class="diff-ln" href="#S68" aria-label="Link to line 68" title="Link to line 68">68</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">beq</span><span class="w">	</span><span class="mi">5</span><span class="no">f</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">beq</span><span class="w">	</span><span class="mi">5</span><span class="no">f</span></code></pre></div>
         <div class="diff-ann"><p>If the byte is NUL, branch to label 5 with r2 holding the string length.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S69">
         <a class="diff-ln" href="#S69" aria-label="Link to line 69" title="Link to line 69">69</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">adds</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">adds</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>Otherwise increment the index and continue scanning.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S70">
         <a class="diff-ln" href="#S70" aria-label="Link to line 70" title="Link to line 70">70</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">b</span><span class="w">	</span><span class="mi">4</span><span class="no">b</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">b</span><span class="w">	</span><span class="mi">4</span><span class="no">b</span></code></pre></div>
         <div class="diff-ann"><p>Branch back to the loop head (label 4).</p></div>
       </div>
       <div class="diff-row has-annotation" id="S71">
         <a class="diff-ln" href="#S71" aria-label="Link to line 71" title="Link to line 71">71</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="err">5</span><span class="err">:</span><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="err">5</span><span class="err">:</span><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#1</span></code></pre></div>
         <div class="diff-ann"><p>Label 5: r0=1 selects stdout for the write syscall.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S72">
         <a class="diff-ln" href="#S72" aria-label="Link to line 72" title="Link to line 72">72</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">r3</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">r3</span></code></pre></div>
         <div class="diff-ann"><p>Move the saved string pointer from r3 into r1, the syscall&#x27;s buffer argument.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S73">
         <a class="diff-ln" href="#S73" aria-label="Link to line 73" title="Link to line 73">73</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">movs</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="mi">#4</span></code></pre></div>
         <div class="diff-ann"><p>r7=4 selects the write syscall; r2 already holds the computed length.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S74">
         <a class="diff-ln" href="#S74" aria-label="Link to line 74" title="Link to line 74">74</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>svc #0 writes the string bytes to stdout in one call.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S75">
         <a class="diff-ln" href="#S75" aria-label="Link to line 75" title="Link to line 75">75</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">lr</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">bx</span><span class="w">	</span><span class="no">lr</span></code></pre></div>
         <div class="diff-ann"><p>bx lr returns to the caller, using the link register saved by the bl at the call<br>
 site.</p></div>
       </div>
       <div class="diff-row" id="S76">
         <a class="diff-ln" href="#S76" aria-label="Link to line 76" title="Link to line 76">76</a>
-        <div class="diff-code"><pre class="line-code"><code></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S77">
         <a class="diff-ln" href="#S77" aria-label="Link to line 77" title="Link to line 77">77</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.align</span><span class="w"> </span><span class="mi">2</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.align</span><span class="w"> </span><span class="mi">2</span></code></pre></div>
         <div class="diff-ann"><p>Re-align to a 4-byte boundary before the read-only data so the string literals are<br>
 word-aligned.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S78">
         <a class="diff-ln" href="#S78" aria-label="Link to line 78" title="Link to line 78">78</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">msg:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">msg:</span></code></pre></div>
         <div class="diff-ann"><p>msg: the banner string emitted unconditionally at startup.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S79">
         <a class="diff-ln" href="#S79" aria-label="Link to line 79" title="Link to line 79">79</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.ascii</span><span class="w"> </span><span class="s">&quot;userland: hello from /bin/hello via execve\n&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.ascii</span><span class="w"> </span><span class="s">&quot;userland: hello from /bin/hello via execve\n&quot;</span></code></pre></div>
         <div class="diff-ann"><p>The 43-byte banner text; its length is hard-coded as r2=43 in the first write<br>
 syscall above, so the two must be kept in sync.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S80">
         <a class="diff-ln" href="#S80" aria-label="Link to line 80" title="Link to line 80">80</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">argmsg:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">argmsg:</span></code></pre></div>
         <div class="diff-ann"><p>argmsg: prefix printed before argv[1] when an argument is present.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S81">
         <a class="diff-ln" href="#S81" aria-label="Link to line 81" title="Link to line 81">81</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.ascii</span><span class="w"> </span><span class="s">&quot;argv1: &quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.ascii</span><span class="w"> </span><span class="s">&quot;argv1: &quot;</span></code></pre></div>
         <div class="diff-ann"><p>The 7-byte &quot;argv1: &quot; prefix; length matches r2=7 in the corresponding write.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S82">
         <a class="diff-ln" href="#S82" aria-label="Link to line 82" title="Link to line 82">82</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">envmsg:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">envmsg:</span></code></pre></div>
         <div class="diff-ann"><p>envmsg: prefix printed before envp[0] when an environment entry is present.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S83">
         <a class="diff-ln" href="#S83" aria-label="Link to line 83" title="Link to line 83">83</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.ascii</span><span class="w"> </span><span class="s">&quot;envp0: &quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.ascii</span><span class="w"> </span><span class="s">&quot;envp0: &quot;</span></code></pre></div>
         <div class="diff-ann"><p>The 7-byte &quot;envp0: &quot; prefix; length matches r2=7 in the corresponding write.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S84">
         <a class="diff-ln" href="#S84" aria-label="Link to line 84" title="Link to line 84">84</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">nl:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">nl:</span></code></pre></div>
         <div class="diff-ann"><p>nl: a single newline byte reused after both the argv and envp echoes.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S85">
         <a class="diff-ln" href="#S85" aria-label="Link to line 85" title="Link to line 85">85</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.ascii</span><span class="w"> </span><span class="s">&quot;\n&quot;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.ascii</span><span class="w"> </span><span class="s">&quot;\n&quot;</span></code></pre></div>
         <div class="diff-ann"><p>The one-byte newline; length matches r2=1 in the newline write syscalls.</p></div>
       </div>
   </div>

@@ -1359,6 +1359,9 @@ a.btn { text-decoration: none; display: inline-block; }
   border-radius: 3px;
 }
 .chroma .bind-def.bind-highlight { text-decoration-style: solid; }
+.fn-anchor { scroll-margin-top: 86px; }
+.sl { scroll-margin-top: 86px; }
+.sl:has(.fn-anchor.hash-target) { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 
 
 /* Function definition comments shown in call-graph cards */

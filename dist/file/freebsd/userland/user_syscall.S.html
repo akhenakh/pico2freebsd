@@ -101,12 +101,12 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* FreeBSD ARM EABI syscall stub: r7 = syscall, r0-r5 args, svc #0. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* FreeBSD ARM EABI syscall stub: r7 = syscall, r0-r5 args, svc #0. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.syntax</span><span class="w"> </span><span class="no">unified</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.syntax</span><span class="w"> </span><span class="no">unified</span></code></pre></div>
         <div class="diff-ann"><p>Userland Thumb-2 assembly providing user_syscall(), a generic wrapper that invokes an<br>
 arbitrary FreeBSD system call on ARM. It implements the ARM EABI syscall interface:<br>
 the call number is delivered in r7, up to four arguments in r0-r3, and the kernel is<br>
@@ -119,42 +119,42 @@ such as the IT block used below and for interworking between ARM and Thumb state
       </div>
       <div class="diff-row has-annotation" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb</span></code></pre></div>
         <div class="diff-ann"><p>Switches the assembler to Thumb instruction encoding (16-bit with 32-bit Thumb-2<br>
 extensions), matching the .thumb_func attribute applied to user_syscall.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.text</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.text</span></code></pre></div>
         <div class="diff-ann"><p>Places the following code in the executable text (code) section.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.align</span><span class="w"> </span><span class="mi">2</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.align</span><span class="w"> </span><span class="mi">2</span></code></pre></div>
         <div class="diff-ann"><p>Aligns the function entry to a 4-byte boundary (2^2), the standard alignment for a<br>
 Thumb function entry and for efficient branching.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">user_syscall</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.global</span><span class="w"> </span><span class="no">user_syscall</span></code></pre></div>
         <div class="diff-ann"><p>Exports the user_syscall symbol so the linker makes it visible to other<br>
 translation units; userland code calls it to make raw system calls.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S7">
         <a class="diff-ln" href="#S7" aria-label="Link to line 7" title="Link to line 7">7</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">user_syscall</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.type</span><span class="w"> </span><span class="no">user_syscall</span><span class="p">,</span><span class="w"> </span><span class="nv">%function</span></code></pre></div>
         <div class="diff-ann"><p>Tags the symbol as a function, helping the linker and debuggers treat it as<br>
 executable code rather than data.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S8">
         <a class="diff-ln" href="#S8" aria-label="Link to line 8" title="Link to line 8">8</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.thumb_func</span></code></pre></div>
         <div class="diff-ann"><p>Marks user_syscall as a Thumb function, setting the appropriate bit in the symbol<br>
 address so branches and calls to it correctly target Thumb state.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S9">
         <a class="diff-ln" href="#S9" aria-label="Link to line 9" title="Link to line 9">9</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="nl">user_syscall:</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="nl">user_syscall:</span></code></pre></div>
         <div class="diff-ann"><p>Entry point of user_syscall(). The prologue saves the callee-saved registers r4-r8 and<br>
 the link register, then shuffles the incoming arguments into the ARM syscall register<br>
 layout before trapping with svc #0. The function returns the syscall result in r0, or<br>
@@ -162,33 +162,33 @@ a negative errno on failure.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S10">
         <a class="diff-ln" href="#S10" aria-label="Link to line 10" title="Link to line 10">10</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r8</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">push</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r8</span><span class="p">,</span><span class="w"> </span><span class="no">lr</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>Prologue: push the callee-saved registers r4-r8 and lr (24 bytes). r4 and r5 are<br>
 used as temporaries below, r7 will hold the syscall number, and lr is saved so the<br>
 epilogue can return. Saving these per the ARM AAPCS preserves them for the caller.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S11">
         <a class="diff-ln" href="#S11" aria-label="Link to line 11" title="Link to line 11">11</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="w">			</span><span class="cm">/* syscall number */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r4</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="w">			</span><span class="cm">/* syscall number */</span></code></pre></div>
         <div class="diff-ann"><p>Stash the syscall number (passed in r0) into callee-saved r4, because r0 is about<br>
 to be overwritten while the arguments are shifted into place.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S12">
         <a class="diff-ln" href="#S12" aria-label="Link to line 12" title="Link to line 12">12</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#24</span><span class="p">]</span><span class="w">		</span><span class="cm">/* fifth argument (a4) */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">ldr</span><span class="w">	</span><span class="no">r5</span><span class="p">,</span><span class="w"> </span><span class="p">[</span><span class="no">sp</span><span class="p">,</span><span class="w"> </span><span class="mi">#24</span><span class="p">]</span><span class="w">		</span><span class="cm">/* fifth argument (a4) */</span></code></pre></div>
         <div class="diff-ann"><p>Load the fifth argument (a4) from the caller&#x27;s stack. Under the AAPCS only r0-r3<br>
 carry arguments, so a4 sits at [sp] on entry; the 24-byte push above moved it to<br>
 [sp, #24]. It is saved in callee-saved r5 before r3 is reused.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S13">
         <a class="diff-ln" href="#S13" aria-label="Link to line 13" title="Link to line 13">13</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="no">r4</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r7</span><span class="p">,</span><span class="w"> </span><span class="no">r4</span></code></pre></div>
         <div class="diff-ann"><p>Copy the syscall number from r4 into r7, the register the ARM kernel reads to<br>
 identify which system call to perform.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S14">
         <a class="diff-ln" href="#S14" aria-label="Link to line 14" title="Link to line 14">14</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r1</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r1</span></code></pre></div>
         <div class="diff-ann"><p>Shift the remaining arguments into the syscall argument registers: a1 (r1) to r0,<br>
 a2 (r2) to r1, a3 (r3) to r2, and a4 (held in r5) to r3. After this block r7 holds<br>
 the call number and r0-r3 hold the four arguments, exactly the layout the svc trap<br>
@@ -196,49 +196,49 @@ expects.</p></div>
       </div>
       <div class="diff-row" id="S15">
         <a class="diff-ln" href="#S15" aria-label="Link to line 15" title="Link to line 15">15</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">r2</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r1</span><span class="p">,</span><span class="w"> </span><span class="no">r2</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S16">
         <a class="diff-ln" href="#S16" aria-label="Link to line 16" title="Link to line 16">16</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="no">r3</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r2</span><span class="p">,</span><span class="w"> </span><span class="no">r3</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row" id="S17">
         <a class="diff-ln" href="#S17" aria-label="Link to line 17" title="Link to line 17">17</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="no">r5</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">mov</span><span class="w">	</span><span class="no">r3</span><span class="p">,</span><span class="w"> </span><span class="no">r5</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S18">
         <a class="diff-ln" href="#S18" aria-label="Link to line 18" title="Link to line 18">18</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">svc</span><span class="w">	</span><span class="mi">#0</span></code></pre></div>
         <div class="diff-ann"><p>Raise the supervisor call (software interrupt) to enter the kernel. The kernel<br>
 dispatches on r7 and passes r0-r3 as arguments; on return r0 holds the result and<br>
 the carry flag indicates success or error.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S19">
         <a class="diff-ln" href="#S19" aria-label="Link to line 19" title="Link to line 19">19</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">it</span><span class="w">	</span><span class="no">cs</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">it</span><span class="w">	</span><span class="no">cs</span></code></pre></div>
         <div class="diff-ann"><p>Begin a Thumb-2 If-Then block conditioned on carry set (cs). Most Thumb<br>
 instructions cannot be conditional, so IT is used to make the following<br>
 instruction execute only when the kernel signalled an error.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S20">
         <a class="diff-ln" href="#S20" aria-label="Link to line 20" title="Link to line 20">20</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">rsbcs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="w">		</span><span class="cm">/* carry =&gt; -errno */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">rsbcs</span><span class="w">	</span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="no">r0</span><span class="p">,</span><span class="w"> </span><span class="mi">#0</span><span class="w">		</span><span class="cm">/* carry =&gt; -errno */</span></code></pre></div>
         <div class="diff-ann"><p>If carry is set, compute r0 = 0 - r0, negating the kernel error code into the<br>
 negative errno that C callers expect. When carry is clear the instruction is<br>
 skipped and r0 already holds the successful result.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S21">
         <a class="diff-ln" href="#S21" aria-label="Link to line 21" title="Link to line 21">21</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r8</span><span class="p">,</span><span class="w"> </span><span class="no">pc</span><span class="p">}</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="nf">pop</span><span class="w">	</span><span class="p">{</span><span class="no">r4-r8</span><span class="p">,</span><span class="w"> </span><span class="no">pc</span><span class="p">}</span></code></pre></div>
         <div class="diff-ann"><p>Epilogue: restore r4-r8 and load the saved link register into pc, returning to the<br>
 caller with the result in r0.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S22">
         <a class="diff-ln" href="#S22" aria-label="Link to line 22" title="Link to line 22">22</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">user_syscall</span><span class="p">,</span><span class="w"> </span><span class="no">.-user_syscall</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="w">	</span><span class="na">.size</span><span class="w"> </span><span class="no">user_syscall</span><span class="p">,</span><span class="w"> </span><span class="no">.-user_syscall</span></code></pre></div>
         <div class="diff-ann"><p>Record the size of user_syscall as the distance from its start to the current<br>
 location, for symbol tables and debuggers.</p></div>
       </div>

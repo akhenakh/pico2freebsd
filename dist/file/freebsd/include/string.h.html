@@ -96,12 +96,12 @@
   <div class="diff-view" role="table" aria-label="Source with side-by-side annotations">
       <div class="diff-row" id="S1">
         <a class="diff-ln" href="#S1" aria-label="Link to line 1" title="Link to line 1">1</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cm">/* FreeBSD/RP2350 compatibility shim for contrib code including &lt;string.h&gt;. */</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cm">/* FreeBSD/RP2350 compatibility shim for contrib code including &lt;string.h&gt;. */</span></code></pre></div>
         <div class="diff-ann"></div>
       </div>
       <div class="diff-row has-annotation" id="S2">
         <a class="diff-ln" href="#S2" aria-label="Link to line 2" title="Link to line 2">2</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_STRING_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">ifndef _RP2350_STRING_H_</span></code></pre></div>
         <div class="diff-ann"><p>Whole-file role: this is a one-purpose compatibility shim, not an implementation. Its<br>
 only job is to make a #include of the standard C string header resolve, in the RP2350<br>
 build, to the kernel&#x27;s own string routines, so that contrib/ code written against the<br>
@@ -118,7 +118,7 @@ below.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S3">
         <a class="diff-ln" href="#S3" aria-label="Link to line 3" title="Link to line 3">3</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">define _RP2350_STRING_H_</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">define _RP2350_STRING_H_</span></code></pre></div>
         <div class="diff-ann"><p>Guard macro, deliberately namespaced as _RP2350_STRING_H_ rather than the conventional<br>
 _STRING_H_. Using a distinct name means this shim cannot suppress a toolchain or libc<br>
 &lt;string.h&gt; in the same translation unit, nor be suppressed by one; the two guards stay<br>
@@ -127,7 +127,7 @@ real libc header is also visible.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S4">
         <a class="diff-ln" href="#S4" aria-label="Link to line 4" title="Link to line 4">4</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/types.h&gt;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/types.h&gt;</span></code></pre></div>
         <div class="diff-ann"><p><a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/types.h.html" target="_blank" rel="noopener">sys/types.h</a> supplies the basic kernel types the string prototypes are written in terms<br>
 of, principally size_t (and the machine-dependent typedefs it pulls in). It is<br>
 included first so that <a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/libkern.h.html" target="_blank" rel="noopener">sys/libkern.h</a> below can declare its functions with fully<br>
@@ -136,7 +136,7 @@ included a kernel type header itself.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S5">
         <a class="diff-ln" href="#S5" aria-label="Link to line 5" title="Link to line 5">5</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/libkern.h&gt;</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">include</span><span class="w"> </span><span class="cpf">&lt;sys/libkern.h&gt;</span></code></pre></div>
         <div class="diff-ann"><p><a class="ref file-ref" href="https://akhenakh.github.io/freebsd-commented/file/sys/libkern.h.html" target="_blank" rel="noopener">sys/libkern.h</a> is where the substance lives: it declares the kernel&#x27;s string and memory<br>
 routines (memcpy, memmove, memset, memcmp, bcopy, bzero, strlen, strlcpy, strlcat and<br>
 the related helpers) and pulls in the architecture-specific implementations, for<br>
@@ -148,7 +148,7 @@ something else.</p></div>
       </div>
       <div class="diff-row has-annotation" id="S6">
         <a class="diff-ln" href="#S6" aria-label="Link to line 6" title="Link to line 6">6</a>
-        <div class="diff-code"><pre class="line-code"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
+        <div class="diff-code"><pre class="line-code chroma"><code><span class="cp">#</span><span class="cp">endif</span></code></pre></div>
         <div class="diff-ann"><p>End of the include guard; everything above is skipped on a second inclusion of this<br>
 header.</p></div>
       </div>
