@@ -10,7 +10,8 @@ bin=${FREEDBSD_SRC_COMMENT_BIN:-"$root/../freebsd-src-comment/bin/freebsd-src-co
 model=${ANNOTATION_MODEL:-Qwen4-35B-A3B}
 base_url=${ANNOTATION_BASE_URL:-http://127.0.0.1:11434/v1}
 version=${ANNOTATION_VERSION:-"$model"}
-index=${ANNOTATION_INDEX:-"$root/build/pico2bsd-index/data/code.sqlite"}
+index_dir=${ANNOTATION_INDEX_DIR:-"${TMPDIR:-/tmp}/pico2bsd-annotator-index"}
+index=${ANNOTATION_INDEX:-"$index_dir/data/code.sqlite"}
 priority=${ANNOTATION_PRIORITY:-"$root/scripts/annotator-content/priority.txt"}
 content=${ANNOTATION_CONTENT:-"$root/scripts/annotator-content"}
 annotations=${ANNOTATION_DIR:-"$root/annotations"}
@@ -19,13 +20,13 @@ if [ ! -x "$bin" ]; then
 	echo "freebsd-src-comment binary not found at $bin (set FREEDBSD_SRC_COMMENT_BIN)" >&2
 	exit 1
 fi
-mkdir -p "$root/build/pico2bsd-index" "$annotations"
+mkdir -p "$index_dir" "$annotations"
 
 # Build a small port-only symbol/call-graph index for the annotator prompt.
 if [ ! -f "$index" ] || [ "${REBUILD_INDEX:-1}" = 1 ]; then
 	"$bin" build \
 		-src "$root" \
-		-out "$root/build/pico2bsd-index" \
+		-out "$index_dir" \
 		-roots src,boards,freebsd \
 		-exclude freebsd/include/opt \
 		-annotations "$annotations" \
