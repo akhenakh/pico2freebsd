@@ -1428,16 +1428,6 @@ def render_home(
   </div>
 </section>
 
-<section class="section how-section">
-  <div class="section-head">
-    <div><div class="eyebrow">How it is built</div><h2>A static site with no server required</h2></div>
-  </div>
-  <div class="feature-grid">
-    <div class="feature"><h3>Annotated &amp; clickable source</h3><p>Port code is annotated with the same <code>freebsd-src-comment</code> annotator and local llama.cpp <code>Qwen4-35B-A3B</code> model used for the upstream browser, and the 39 mirrored files carry their upstream sidecars. File pages offer side-by-side annotations plus clickable symbols, signature popovers, same-variable highlighting and symbol-aware quick search.</p></div>
-    <div class="feature"><h3>Honest scope boundary</h3><p>Port-specific and patched code is rendered locally together with the 39 mirrored imported FreeBSD 15.2 kernel files; the rest of upstream stays external. Port pages carry chips for the upstream files they wrap, and boot-trace, Boot Guide and annotation references open local mirror pages when available, otherwise <code>freebsd-commented</code>.</p></div>
-    <div class="feature"><h3>Boot Guide + real trace</h3><p>The <a href="boot.html">Boot Guide</a> explains the full RP2350 port with diagrams, board selector, source drawer, shell labs and a 28-step reading path; <a href="boot-sequence.html">Follow Boot Sequence</a> is the separate real captured rp2350sim console run. The Web Demo runs the same firmware in the browser through the pinned rp2350sim WASM build and patch.</p></div>
-  </div>
-</section>
 """
     return render_page("", "Home", "home", body, "Pico2BSD port source viewer, mirrored FreeBSD 15.2 sources, RP2350 Boot Guide and captured boot trace."), body
 
