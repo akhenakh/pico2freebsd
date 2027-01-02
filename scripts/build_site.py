@@ -49,8 +49,7 @@ UPSTREAM_BASE = "https://akhenakh.github.io/freebsd-commented"
 UPSTREAM_HOME = UPSTREAM_BASE + "/"
 TRACE_LOG = SITE_DIR / "boot-trace.log"
 TRACE_JSON = SITE_DIR / "boot-trace.json"
-BOOT_GUIDE_MD = SITE_DIR / "boot-guide.md"
-BOOT_SEQUENCE_JSON = SITE_DIR / "boot-sequence.json"
+BOOT_GUIDE_TEMPLATE = SITE_DIR / "boot2.html"
 
 ROOT_FILES = ["build.sh", "run.sh", "CMakeLists.txt", "Taskfile.yml"]
 TOP_DIRS = ["src", "boards"]
@@ -1151,7 +1150,7 @@ def render_help(home: dict) -> str:
     <section id="bootguide" class="help-section">
       <h2>Boot Guide</h2>
       <p>The <a href="{root}boot.html">Boot Guide</a> is a curated reading path through how Pico2BSD boots on the RP2350: the two-core image handoff from the Pico SDK program to the FreeBSD reset vector, <code>start.S</code> and <code>mi_startup()</code>, the real FreeBSD SYSINIT walk with the port's own handlers, no-MMU VM/UMA, the Cortex-M33 timer and ULE scheduler, MPU/PSP userland, imported FreeBSD networking, the CYW43439 raw bridge, flash-backed SSH host keys, kernel SSH-2 and the interactive <code>/dev/console</code> shell.</p>
-      <p>The guide has explanatory prose followed by an ordered <strong>Boot and reading sequence</strong>. Each step opens the local source file at the relevant line and offers a direct <strong>Read annotated</strong> link when a sidecar exists. Guide prose and sequence summaries link source paths and <code>path:line</code> references to local port or mirrored upstream pages (and to <code>freebsd-commented</code> only for files outside the mirror).</p>
+      <p>The guide has explanatory prose, board and packet-flow diagrams, a source map with an in-page source drawer, build/SSH commands and shell labs, followed by an ordered <strong>Boot and reading sequence</strong>. Each step opens local port or mirrored upstream source in the drawer or viewer, with an <strong>Annotated</strong> link where a sidecar exists. The line-by-line console capture remains on its own <a href="{root}boot-sequence.html">Follow the boot sequence</a> page.</p>
     </section>
 
     <section id="boot" class="help-section">
@@ -1191,7 +1190,7 @@ def render_help(home: dict) -> str:
     <section id="pipeline" class="help-section">
       <h2>How it is built</h2>
       <ul class="help-list">
-        <li><code>scripts/build_site.py</code> collects the port files plus the 39 mirrored upstream files under <code>sys/</code>, loads the <code>annotations/</code> sidecars, aligns comments to original lines with the same diffview rules as <code>freebsd-src-comment</code>, highlights source with Pygments using Chroma-compatible token classes, renders pages (including <code>boot.html</code> from <code>scripts/site/boot-guide.md</code> + <code>boot-sequence.json</code> and the captured boot trace), and writes <code>data/search.js</code>. Static assets (CSS, JS, Iosevka font, Beastie) are vendored under <code>scripts/site/assets/</code> from the same design as <code>freebsd-src-comment</code>.</li>
+        <li><code>scripts/build_site.py</code> collects the port files plus the 39 mirrored upstream files under <code>sys/</code>, loads the <code>annotations/</code> sidecars, aligns comments to original lines with the same diffview rules as <code>freebsd-src-comment</code>, highlights source with Pygments using Chroma-compatible token classes, renders pages (including <code>boot.html</code> from the self-contained <code>scripts/site/boot2.html</code> template and the separate captured boot trace), and writes <code>data/search.js</code>. Static assets (CSS, JS, Iosevka font, Beastie) are vendored under <code>scripts/site/assets/</code> from the same design as <code>freebsd-src-comment</code>.</li>
         <li>Annotations are generated with <code>freebsd-src-comment annotate -provider openaicompat -base-url http://127.0.0.1:11434/v1 -model Qwen4-35B-A3B -annotation-version Qwen4-35B-A3B ...</code> against the local llama.cpp server and a port-only SQLite index built from this repository; sidecars are committed under <code>annotations/</code>.</li>
         <li><code>scripts/build_wasm_dist.sh</code> applies the minimal <code>scripts/rp2350sim-pico2bsd.patch</code> (Pico2BSD board, browser-local CYW43439 responder, keep the CYW43439 model in the browser) to the pinned upstream rp2350sim snapshot (hardware-parity fixes included), builds the Shirei UI into <code>dist/demo/</code>, injects <code>rp2350simDefaults</code>, and preserves the viewer at the site root.</li>
         <li>The GitHub Pages workflow checks out the same pinned rp2350sim commit, rebuilds the viewer, rebuilds the WASM demo and deploys <code>dist/</code>.</li>
@@ -1203,229 +1202,28 @@ def render_help(home: dict) -> str:
     return render_page(root, "Help", "help", body, "How the Pico2BSD source viewer, boot trace and WASM demo work.")
 
 
-_INLINE_MD_RE = re.compile(r"`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)]+)\)")
-
-
-def _render_markdown_inline(
-    text: str,
-    root: str,
-    local_paths: tuple[str, ...],
-    file_lines: dict[str, int],
-) -> str:
-    parts: list[str] = []
-    pos = 0
-    for m in _INLINE_MD_RE.finditer(text):
-        if m.start() > pos:
-            parts.append(_linkify_annotation_text(text[pos : m.start()], root, local_paths, file_lines))
-        if m.group(1) is not None:
-            inner = _linkify_annotation_text(m.group(1), root, local_paths, file_lines)
-            parts.append(f"<code>{inner}</code>")
-        elif m.group(2) is not None:
-            parts.append(
-                "<strong>"
-                + _render_markdown_inline(m.group(2), root, local_paths, file_lines)
-                + "</strong>"
-            )
-        else:
-            label = _render_markdown_inline(m.group(3), root, local_paths, file_lines)
-            url = m.group(4)
-            if url.startswith(("http://", "https://")):
-                parts.append(
-                    f'<a href="{esc(url)}" target="_blank" rel="noopener">{label}</a>'
-                )
-            else:
-                parts.append(f'<a href="{esc(url)}">{label}</a>')
-        pos = m.end()
-    if pos < len(text):
-        parts.append(_linkify_annotation_text(text[pos:], root, local_paths, file_lines))
-    return "".join(parts)
-
-
-def render_markdown_doc(
-    md_text: str,
-    root: str,
-    local_paths: tuple[str, ...],
-    file_lines: dict[str, int],
-) -> str:
-    """Small Markdown subset renderer for the curated boot guide."""
-    out: list[str] = []
-    para: list[str] = []
-    list_kind = ""
-    list_items: list[str] = []
-
-    def flush_para() -> None:
-        nonlocal para
-        if para:
-            text = " ".join(para)
-            out.append(
-                "<p>"
-                + _render_markdown_inline(text, root, local_paths, file_lines)
-                + "</p>"
-            )
-            para = []
-
-    def flush_list() -> None:
-        nonlocal list_kind, list_items
-        if list_kind:
-            items = "".join(
-                "<li>"
-                + _render_markdown_inline(item, root, local_paths, file_lines)
-                + "</li>"
-                for item in list_items
-            )
-            out.append(f"<{list_kind}>{items}</{list_kind}>")
-            list_kind = ""
-            list_items = []
-
-    for raw in md_text.splitlines():
-        line = raw.rstrip()
-        if not line.strip():
-            flush_para()
-            flush_list()
-            continue
-        hm = re.match(r"^(#{1,4})\s+(.*)$", line)
-        if hm:
-            flush_para()
-            flush_list()
-            level = len(hm.group(1))
-            out.append(
-                f"<h{level}>"
-                + _render_markdown_inline(hm.group(2), root, local_paths, file_lines)
-                + f"</h{level}>"
-            )
-            continue
-        um = re.match(r"^-\s+(.*)$", line)
-        if um:
-            flush_para()
-            if list_kind != "ul":
-                flush_list()
-                list_kind = "ul"
-            list_items.append(um.group(1))
-            continue
-        om = re.match(r"^\d+\.\s+(.*)$", line)
-        if om:
-            flush_para()
-            if list_kind != "ol":
-                flush_list()
-                list_kind = "ol"
-            list_items.append(om.group(1))
-            continue
-        if list_kind:
-            list_items[-1] += " " + line.strip()
-            continue
-        para.append(line.strip())
-    flush_para()
-    flush_list()
-    return "\n".join(out)
-
-
 def render_boot_guide(
     files: list[dict],
     local_paths: tuple[str, ...],
     file_lines: dict[str, int],
 ) -> str:
-    guide_md = BOOT_GUIDE_MD.read_text(encoding="utf-8")
-    steps = json.loads(BOOT_SEQUENCE_JSON.read_text(encoding="utf-8"))
-    by_path = {f["path"]: f for f in files}
-    guide_html = render_markdown_doc(guide_md, "", local_paths, file_lines)
-    step_html: list[str] = []
-    unique_files: set[str] = set()
-    annotated_files: set[str] = set()
-    for num, step in enumerate(steps, 1):
-        path = step["file"]
-        f = by_path.get(path)
-        line = int(step.get("line", 0) or 0)
-        missing = f is None
-        has_annotation = bool(f and f.get("has_annotation"))
-        unique_files.add(path)
-        if has_annotation:
-            annotated_files.add(path)
-        badges = f'<span class="stage">{esc(step["stage"])}</span>'
-        if has_annotation:
-            badges += ' <span class="badge annotated">Annotated</span>'
-        if missing:
-            badges += ' <span class="badge missing">Not in this tree</span>'
-            base_href = "#"
-            href = "#"
-        else:
-            page = file_page_for_line(f["lines"], line)
-            base_href = local_page_rel(path, page)
-            href = base_href + (f"#L{line}" if line else "")
-        summary_html = _render_markdown_inline(
-            step.get("summary", ""), "", local_paths, file_lines
-        )
-        if missing:
-            title_html = esc(step["title"])
-            links = ""
-            lines_html = ""
-        else:
-            title_html = f'<a href="{href}">{esc(step["title"])}</a>'
-            annotated_link = (
-                f'<a class="link strong" href="{base_href}#annotated">Read annotated</a>'
-                if has_annotation
-                else ""
-            )
-            links = (
-                '<span class="seq-links">'
-                f'<a class="link" href="{href}">Read source</a>{annotated_link}'
-                "</span>"
-            )
-            lines_html = f'<span class="muted">{f["lines"]:,} lines</span>'
-        step_html.append(
-            f"""    <li class="seq-step{' seq-missing' if missing else ''}" id="step-{num}">
-      <div class="seq-num">{num}</div>
-      <div class="seq-body">
-        <div class="seq-meta">
-          {badges}
-        </div>
-        <h3>{title_html}</h3>
-        <p class="seq-summary">{summary_html}</p>
-        <div class="seq-file">
-          <code>{esc(path)}</code>
-          {links}
-          {lines_html}
-        </div>
-      </div>
-    </li>"""
-        )
-    annotated_unique = len(annotated_files)
-    body = f"""
-<header class="page-head">
-  <div class="eyebrow">Path 01 · Guided reading</div>
-  <h1>How Pico2BSD boots on the RP2350</h1>
-  <p class="page-lede">From the RP2350 boot ROM and the two-core image handoff to <code>mi_startup()</code>, the SYSINIT walk, no-MMU VM/UMA, the Cortex-M33 scheduler, unprivileged Thumb userland, imported FreeBSD networking, kernel SSH-2 and the <code>/dev/console</code> shell. Every numbered step links to local port or mirrored upstream source, with annotated views where available.</p>
-  <div class="page-meta">
-    <span class="pill">{len(steps)} sequence steps</span>
-    <span class="pill">{annotated_unique} of {len(unique_files)} files annotated</span>
-    <span class="pill">RP2350 · Cortex-M33 · no MMU</span>
-    <a class="pill" href="boot-sequence.html">Follow captured Pico2BSD boot →</a>
-  </div>
-</header>
+    """Render the self-contained Boot Guide page from scripts/site/boot2.html.
 
-<article class="prose">
-{guide_html}
-</article>
-
-<section class="sequence" id="sequence">
-  <div class="section-head">
-    <div>
-      <div class="eyebrow">Ordered walkthrough</div>
-      <h2>Boot and reading sequence</h2>
-    </div>
-    <span class="muted">{annotated_unique} of {len(unique_files)} files annotated</span>
-  </div>
-  <ol class="sequence-list">
-{chr(10).join(step_html)}
-  </ol>
-</section>
-"""
-    return render_page(
-        "",
-        "Boot Guide",
-        "bootguide",
-        body,
-        "Guided reading path through how Pico2BSD boots on the RP2350, from reset and mi_startup() through VM/UMA, scheduler, userland, networking, SSH and shell.",
-    )
+    The template carries its own CSS/JS and source excerpts; build_site only
+    injects which repository paths exist locally and which carry annotation
+    sidecars so links open local viewer pages instead of external URLs.
+    """
+    template = BOOT_GUIDE_TEMPLATE.read_text(encoding="utf-8")
+    local_map = {f["path"]: True for f in files}
+    ann_map = {f["path"]: True for f in files if f.get("has_annotation")}
+    local_json = json.dumps(local_map, separators=(",", ":"))
+    ann_json = json.dumps(ann_map, separators=(",", ":"))
+    for placeholder in ("/*__PICO2BSD_LOCAL__*/{}", "/*__PICO2BSD_ANNOTATED__*/{}"):
+        if template.count(placeholder) != 1:
+            raise SystemExit(f"boot guide template missing {placeholder}")
+    template = template.replace("/*__PICO2BSD_LOCAL__*/{}", local_json)
+    template = template.replace("/*__PICO2BSD_ANNOTATED__*/{}", ann_json)
+    return template
 
 
 def render_home(files: list[dict], boot: dict, upstream_highlights: list[str]) -> tuple[str, str]:

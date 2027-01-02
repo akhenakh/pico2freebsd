@@ -180,7 +180,7 @@
       ]
     },
     "9": {
-      "note": "VM SYSINIT initialized FreeBSD vm_page/vm_phys and UMA over SRAM; 61 free pages remained in the final image: 61 * 4 KiB = 244 KiB.",
+      "note": "VM SYSINIT initialized FreeBSD vm_page/vm_phys and UMA over SRAM; v_page_count reports 61 managed 4 KiB pages (244 KiB) in the arena, with the live free count smaller once UMA, mbufs and sshd allocate (check vmstat).",
       "refs": [
         {
           "path": "freebsd/sys/arm/rp2350/vm_stubs.c",

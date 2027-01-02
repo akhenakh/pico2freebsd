@@ -252,7 +252,7 @@
           <span class="trace-line-toggle" aria-hidden="true">▸</span>
         </summary>
         <div class="trace-detail">
-          <p class="trace-note">VM SYSINIT initialized FreeBSD vm_page/vm_phys and UMA over SRAM; 61 free pages remained in the final image: 61 * 4 KiB = 244 KiB.</p>
+          <p class="trace-note">VM SYSINIT initialized FreeBSD vm_page/vm_phys and UMA over SRAM; v_page_count reports 61 managed 4 KiB pages (244 KiB) in the arena, with the live free count smaller once UMA, mbufs and sshd allocate (check vmstat).</p>
           <div class="trace-refs">
             <a class="trace-ref" href="file/freebsd/sys/arm/rp2350/vm_stubs.c.p2.html#L434" title="freebsd/sys/arm/rp2350/vm_stubs.c:434 (port source in this viewer)"><span class="trace-ref-fn">rp2350_vm_init()</span><code class="trace-ref-path">freebsd/sys/arm/rp2350/vm_stubs.c:434</code></a>
             <a class="trace-ref" href="file/sys/vm/vm_page.c.p6.html#L2008" title="sys/vm/vm_page.c:2008 (mirrored upstream source in this viewer)"><span class="trace-ref-fn">vm_page_alloc()</span><code class="trace-ref-path">sys/vm/vm_page.c:2008</code></a>

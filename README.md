@@ -186,20 +186,22 @@ mirrors of the 39 imported FreeBSD 15.2 kernel sources:
   anchors, and symbol entries in quick search. References to the mirrored files open
   locally at the exact line; other unmodified FreeBSD references link to
   [akhenakh.github.io/freebsd-commented](https://akhenakh.github.io/freebsd-commented/).
-- **Boot Guide** (`boot.html`) — a curated reading path through how Pico2BSD
-  boots on the RP2350: the boot ROM and two-core image handoff from the Pico
-  SDK program to `start.S`/`mi_startup()`, the real FreeBSD SYSINIT walk with
-  port handlers, no-MMU VM/UMA, TIMER0/SysTick + ULE scheduler, MPU/PSP
-  userland, imported FreeBSD networking, the CYW43439 raw bridge, DHCP/DNS,
-  flash-backed host keys, kernel SSH-2 and the interactive `/dev/console`
-  shell. Prose sections are followed by a 28-step ordered sequence linking
-  each step to local port or mirrored upstream source, `path:line` references
-  and annotated views where available; source content lives in
-  `scripts/site/boot-guide.md` and `scripts/site/boot-sequence.json`.
-- **Boot Sequence** — a real rp2350sim console capture of the final
-  `build/freebsd.elf` image, with collapsible lines, explanations and local
-  port/mirror / external upstream source references; chronological companion
-  to the Boot Guide.
+- **Boot Guide** (`boot.html`) — a self-contained developer guide through how
+  Pico2BSD works: board diagrams for Pico 2 W and Waveshare
+  RP2350B-Plus-W, the boot ROM and two-core image handoff from the Pico SDK
+  program to `start.S`/`mi_startup()`, the real FreeBSD SYSINIT walk with port
+  handlers, no-MMU VM/UMA, TIMER0/SysTick + ULE scheduler, MPU/PSP userland,
+  the console/USB path, imported FreeBSD networking with an interactive
+  packet-flow player, kernel SSH-2 and the interactive `/dev/console` shell.
+  Prose sections are followed by a 28-step ordered sequence with an in-page
+  source drawer, source-map chips, build/SSH commands and shell labs; links
+  open local viewer pages (and `freebsd-commented` only for files outside the
+  local mirror). Source template lives in `scripts/site/boot2.html`
+  (`scripts/build_site.py` injects the local-file/annotation maps).
+- **Boot Sequence** — a separate real rp2350sim console capture of the final
+  `build/freebsd.elf` image (`boot-sequence.html`), with collapsible lines,
+  explanations and local port/mirror / external upstream source references;
+  linked from the Boot Guide rather than embedded in it.
 - **Web Demo** (`dist/demo/`) — the real `rp2350sim` Shirei UI compiled to
   WebAssembly with the final firmware, preconfigured for `pico2bsd` on the
   **Console** tab. It runs FreeBSD 15.2 on core 0 with the raw CYW43439 bridge
@@ -332,7 +334,8 @@ dist/                      GitHub Pages site: source viewer + boot.html/boot-seq
                            demo/ WASM rp2350sim UI, firmware/pico2bsd.elf
 .github/workflows/pages.yml  rebuilds viewer + wasm UI and deploys dist/ to GitHub Pages
 scripts/                   build_site.py + code_symbols.py + site/ (viewer generator,
-                           C symbol/binding analyzer, assets, boot guide + trace);
+                           C symbol/binding analyzer, assets, boot2.html guide template,
+                           boot trace);
                            annotate_pico2bsd.sh + annotator-content/ (AI annotations);
                            fetch_freebsd.sh; build_wasm_dist.sh/patch; UF2 helper;
                            provision_keys.py; final SSH/flash tests
